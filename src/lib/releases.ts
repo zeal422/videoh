@@ -22,6 +22,17 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.31.1',
+    date: '2026-11-29',
+    highlights: [
+      'Ten redundant comments were removed from the editor core and its tests with no behavior change',
+      'The ClipView gesture catch and its ignore marker stay, because the catch also covers argument evaluation and store lookup',
+      'The comment audit report now uses the correct 99.8964 percent keep share and states its 10,617-row, 302-file inventory scope',
+      'Every audit finding now carries a confidence value, and all six debate links resolve to copied evidence',
+      'The report validation records the merged ledger, 365 baseline hashes, and the 302 files with inventoried comments',
+    ],
+  },
+  {
     version: '0.31.0',
     date: '2026-11-28',
     highlights: [

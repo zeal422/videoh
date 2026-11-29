@@ -643,7 +643,7 @@ diff results-a.txt <tree-b>/results-b.txt
 
 ## Coverage residual register
 
-This register lists every branch path the coverage report counts uncovered at the current 0.31.0
+This register lists every branch path the coverage report counts uncovered at the current 0.31.1
 gate. It is generated from `coverage/coverage-final.json`; the number of entries equals the report
 uncovered count. Reasons are class-b intentional, class-c unreachable, or not prioritized. The 0.31.0
 pending-install lifetime and review-fix work regenerated the line and column keys after the coordination

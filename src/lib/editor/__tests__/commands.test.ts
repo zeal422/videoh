@@ -529,7 +529,7 @@ describe('tracks', () => {
   })
 
   it('addTrack with atIndex inserts at an exact z-position (drop-between-tracks)', () => {
-    const { doc } = makeDoc() // [V1, A1]
+    const { doc } = makeDoc()
     const next = applyCommand(doc, { type: 'addTrack', kind: 'video', atIndex: 1 })
     // The new video sits below V1, so bottom-to-top numbering makes it V1 and
     // renames the old top lane V2 (0.18.0).
@@ -550,7 +550,7 @@ describe('tracks', () => {
   })
 
   it('appends audio below and renumbers top-to-bottom (0.18.0)', () => {
-    const { doc } = makeDoc() // [V1, A1]
+    const { doc } = makeDoc()
     const next = applyCommand(doc, { type: 'addTrack', kind: 'audio' })
     expect(next.project.tracks.map((t) => `${t.kind}:${t.name}`)).toEqual([
       'video:V1',
@@ -609,7 +609,7 @@ describe('tracks', () => {
   })
 
   it('previews the renumbered insert name at a boundary (0.18.0)', () => {
-    const { doc } = makeDoc() // [V1, A1]
+    const { doc } = makeDoc()
     expect(
       previewInsertTrackName(doc, 'audio', {
         type: 'after',

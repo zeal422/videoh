@@ -57,7 +57,5 @@ export function writeTheme(
   try {
     if (id === DEFAULT_THEME) storage.removeItem(THEME_STORAGE_KEY)
     else storage.setItem(THEME_STORAGE_KEY, id)
-  } catch {
-    // Ignore write failures.
-  }
+  } catch {}
 }

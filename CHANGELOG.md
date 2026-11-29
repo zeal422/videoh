@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.31.1] - 2026-11-29
+
+### Changed
+
+- Removed ten verified redundant comments from `theme.ts` and the commands, workspace, and timeline panel tests. The `theme.ts` empty catch now collapses to `} catch {}`. No assertions, test counts, or production behavior changed.
+- Retained the outer `ClipView.tsx` gesture catch and its `// ignore` marker. The catch is redundant for command failures that `applyTransient` already swallows, but it also covers argument evaluation, property access, and store lookup.
+- Corrected the comment audit report: the keep share is 99.8964 percent, the unit is one comment block, the 10,617 rows cover 302 files, and the 63 scanned files without rows plus the CSS and shell body exclusions are stated. Added confidence values to all 11 findings, repaired the six debate links and validation claims, and recorded the merged ledger and 365 baseline hashes.
+
+### Tests and docs
+
+- Verified the Track A edits with the affected tests, docs drift, and the full `bun run check` gate: 139 files and 4,007 tests, with format, lint, typecheck, and build green. No test count changed.
+- Updated the release notes, changelog, roadmap, and the coverage register's current version. No other docs changed because the release has no behavior or count change.
+
 ## [0.31.0] - 2026-11-28
 
 ### Fixed

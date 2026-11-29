@@ -162,7 +162,7 @@ describe('immutable update helpers', () => {
     expect(clamped.sizes.media).toBe(PANEL_BOUNDS.media.max)
 
     const same = withSize(ws, 'media', ws.sizes.media)
-    expect(same).toBe(ws) // no-op returns the same object
+    expect(same).toBe(ws)
   })
 
   it('withSize clamps the source panel too (the new workspace panel)', () => {
@@ -185,7 +185,6 @@ describe('sanitizeWorkspace', () => {
     expect(ws.sizes.media).toBe(PANEL_BOUNDS.media.max)
     expect(ws.sizes.source).toBe(PANEL_BOUNDS.source.max)
     expect(ws.sizes.inspector).toBe(PANEL_BOUNDS.inspector.min)
-    // Below min → clamped to min.
     expect(ws.sizes.timeline).toBe(PANEL_BOUNDS.timeline.min)
   })
 

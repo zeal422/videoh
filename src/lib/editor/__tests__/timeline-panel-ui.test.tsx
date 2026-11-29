@@ -957,7 +957,7 @@ describe('drag commit path (transient gesture -> one undo entry)', () => {
     editorStore.getState().commitTransient()
 
     const after = editorStore.getState()
-    expect(after.past.length).toBe(before + 1) // ONE undo entry per gesture
+    expect(after.past.length).toBe(before + 1)
     const clip = after.doc.project.tracks[0].clips[0]
     expect(clip.start).toBe(4)
   })
@@ -1096,7 +1096,7 @@ describe('drag commit path (transient gesture -> one undo entry)', () => {
     for (const start of [2, 3, 4, 5]) {
       editorStore.getState().applyTransient({ type: 'moveClip', clipId: 'clip_x', trackId, start })
     }
-    expect(editorStore.getState().past.length).toBe(before) // still nothing
+    expect(editorStore.getState().past.length).toBe(before)
     editorStore.getState().commitTransient()
     expect(editorStore.getState().past.length).toBe(before + 1)
   })
@@ -1417,7 +1417,7 @@ describe('lane-drop routing by placement mode (0.7.2)', () => {
     )
     expect(useEditorStore.getState().doc.project.tracks).toHaveLength(1)
     expect(useEditorStore.getState().doc.project.tracks[0].clips).toHaveLength(0)
-    expect(useEditorStore.getState().past).toHaveLength(0) // nothing written
+    expect(useEditorStore.getState().past).toHaveLength(0)
   })
 
   it('a wrong-kind lane drop toasts and writes NOTHING in overwrite mode', () => {
@@ -1457,7 +1457,7 @@ describe('lane-drop routing by placement mode (0.7.2)', () => {
     const tracks = useEditorStore.getState().doc.project.tracks
     expect(tracks[0].clips).toHaveLength(0)
     expect(tracks[1].clips).toHaveLength(0) // NOT relocated onto the audio lane
-    expect(useEditorStore.getState().past).toHaveLength(0) // nothing written
+    expect(useEditorStore.getState().past).toHaveLength(0)
   })
 
   it('insert mode refuses a sub-floor placement span before anything is written', () => {
