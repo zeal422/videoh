@@ -44,6 +44,7 @@ import {
 import { useWorkspaceStore } from '@/lib/editor/workspace-store'
 import {
   clearAutosave,
+  hasPendingInstall,
   initAutosave,
   initAutosaveCoordination,
   readValidAutosave,
@@ -308,11 +309,14 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
     })
   }, [])
 
-  // A paused tab cannot autosave, and a failed autosave has not reached the
-  // shared slot, so warn before an unload discards either state.
+  // A paused tab cannot autosave, a failed autosave has not reached the shared
+  // slot, and a pending install has not finished saving either. An edit during
+  // the retry interval moves the status back to pending while the install is
+  // still owed, so check the obligation at unload time rather than only at
+  // mount.
   useEffect(() => {
-    if (!autosavePaused && autosaveStatus !== 'error') return
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!autosavePaused && autosaveStatus !== 'error' && !hasPendingInstall()) return
       event.preventDefault()
       event.returnValue = ''
     }

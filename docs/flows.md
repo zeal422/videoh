@@ -944,14 +944,23 @@ Stable hooks used across flows and tests:
   aborts before installation. The import holds the incoming project's shared `ProjectLock` from
   before its claim shard through the registry append, so a clean in another tab cannot take the
   exclusive lock during that window. Before `installProject` the import writes one claim shard
-  carrying its install id. After the install succeeds it records that id durably, then writes the
-  imported doc to the shared autosave slot while holding ownership. The payload is serialized
-  from the live doc after the registry append lands, so an edit made during the append reaches the
-  slot instead of being overwritten by older JSON; if the slot write then loses a race with a newer
-  edit, the tab reports pending rather than saved. A bundle slot write and every retry of it are
-  scoped to the imported project: if another project becomes live during the append, the import
-  records the install and leaves that project's slot alone, and a retry is dropped once its project
-  is no longer live, so neither can report the newer project saved. If a bookkeeping step after
+  carrying its install id. The install is marked pending immediately after `installProject` and
+  before registry or slot work, so a failed append, marker, or slot write leaves a recoverable
+  obligation. After the install succeeds it appends the registry and then writes the imported doc
+  to the shared autosave slot while holding ownership; a live pending record clears only after that
+  slot write succeeds, while a non-live record clears after its registry append. The direct write passes the captured document as its stale-write snapshot,
+  so an edit made while the write waits supersedes the older JSON instead of saving it: the record
+  stays pending and the tab never reports the edited document saved. A bundle slot write and every
+  retry of it are scoped to the imported project: if another project becomes live during the
+  append, the import records that install and leaves the newer project's slot alone. Post-install
+  status changes, broadcasts, slot writes, and retry timers also require the fresh installed
+  project token and the coordination generation captured at import start. A newer project in the
+  same mount finishes only the older install's registry obligation; a torn-down mount performs no
+  new post-install bookkeeping and schedules no new work. An append still queued for the autosave
+  section sees the captured-generation check and is skipped, with its pending record left for the
+  remount; an append already committed inside the section may be replayed idempotently by that
+  recovery. A stale exit resumes only its own pause request and never announces a saved
+  project; a successful live import may notify peers. If a bookkeeping step after
   `installProject` fails, the import keeps the installed project and its live media URLs and returns
   opened with a warning, because the project already replaced the live doc. A failure before any
   payload exists retries from a fresh serialization of the live doc, so clearing the failure
@@ -964,20 +973,49 @@ Stable hooks used across flows and tests:
   holds an install-tagged claim shard, history is marked unknown first, so recovery keeps those
   shards instead of treating another project's completed install as an orphan. An append that would
   exceed the registry bounds, or whose write fails, marks history unknown for the same reason. A
-  pending install is also mirrored durably as a bounded per-project map, so recovery keeps every
-  claim across a reload until its append lands; startup restores every record and retries it, and a
-  slot write flushes only its own project's record. The map's read-modify-write runs inside the
-  autosave section, and an append clears only the install it captured, so a newer install for the
-  same project survives an older append's cleanup. A retry that finishes after a newer edit leaves
-  autosave pending instead of reporting the newer document saved. A restored retry whose live doc is another
-  project only appends the install record and leaves that session's slot alone, so finishing the
-  bookkeeping cannot overwrite the saved session it booted beside. The cost is explicit: if the
-  imported project's first slot write never landed, a reload that boots another project completes
-  the bookkeeping but cannot restore the imported project from autosave, which is why the failed
-  write says that closing the tab before the retry saves can lose the imported project. Retry
-  freshness compares document
-  content without the serialization timestamp, so an unchanged document is still retried after a
-  failed attempt instead of being dropped as stale.
+  pending install is also mirrored durably as a bounded per-project map, so recovery keeps its
+  claim across a reload until the install is registered; for a live import the record also waits
+  for the slot that names it. Startup restores every record and retries it. A record whose project
+  is not live is appended and cleared without touching another project's slot, while the live
+  project's record is written to that slot and cleared only by the successful write. A same-id
+  replacement's own slot write never appends or clears the old install record; the registry-only
+  path is the only one allowed to append and clear it. A direct import slot write that returns
+  superseded stays pending and queues a fresh pending pass, which serializes the edited live doc
+  and clears the record only after the slot succeeds. Each record
+  carries the installed project's replaceDoc epoch and creating tab id when they are known, so a
+  same-id replacement document takes the registry-only path instead of consuming the old install.
+  A full reload has a new tab id, so a different document opened after it cannot complete the old
+  install; an in-page remount keeps the tab id and still recovers. Records created before 0.31.0
+  without the tab id or token epoch keep the project-id fallback. A failed import
+  fence requests a slot-only retry even when no registry work remains, the slot budget is per project identity (project id plus replaceDoc epoch), and a live pass defers while a transient gesture is active. The mirror
+  replaces a record only while
+  the importing tab still owns this mount and the claimed owner record and epoch, so a stale tab
+  cannot overwrite a newer import's durable record; an older continuation that no longer matches
+  the in-memory install id neither appends nor clears. An in-page remount re-arms durable records
+  plus any surviving in-memory fallback; a refused durable mirror can still be recovered in page,
+  while a full reload cannot reconstruct an import whose JSON never reached the slot, which is why
+  the failed write says that closing the tab before the retry saves can lose the imported project.
+  Each pending install has its own five-attempt budget, every attempt charge rechecks the cap, and
+  one retry pass consumes at most one attempt per install even when registry and slot work both
+  run. Slot-only work has a separate budget per project identity (project id plus replaceDoc epoch),
+  and a slot request made during a running pass is carried to its successor with the document epoch it was made for. A live pass consumes its attempt
+  before preparing the payload, so a serialization failure or a fail-closed storage refusal counts;
+  replaced, capped, stale-generation, and skipped-target work does not. Every live pending pass
+  serializes the current document and allocates a fresh write sequence, so neither a newly inserted
+  install nor a same install can be stranded by an older sequence. A pass that starts while a
+  transient gesture is active defers without consuming an attempt, and a gesture that starts
+  before the write boundary makes the write superseded and refunds its charge. A queued project id is a registry hint, not a slot obligation: only a live pending install or an explicit slot request writes the live slot. A queued slot-only request is bound to its epoch and is dropped after a same-id replacement. A stale payload retry rescans eligible registry work, an ordinary save rejected by a no-op gesture is requeued, a payload retry superseded again while its snapshot is still live keeps a successor, a gesture supersede does not charge the payload budget, a temporary peer pause refunds the interrupted live or slot-only attempt and rearms after resume, a successful slot write resets that project's slot-only budget, a registry-only retarget drops the previous target's slot obligation, an early rejection transfers a still-live deferred slot request, the registry append revalidates the pending id and generation, a guarded append that finds its record cleared or replaced stops without an autosave error and leaves the replacement record untouched, the import rechecks the mount generation after the peer pause, before each media and font write, and after the project lock, and a stale-token exit resolves only its own pause. Every retry completion,
+  including a payload-only one, rescans the pending map and arms a successor while any install
+  still has attempts; an exhausted install keeps its durable record and its budget, while another
+  install starts a fresh chain, and a stale slot target skips only its own slot work. Enqueueing keeps the live project's slot target: a
+  non-live request cannot replace it, while a newer live request still wins. A registry-only
+  retarget may drop the previous target's slot obligation, but while project A remains live a
+  registry-only request for project B keeps A's target and does not apply B's slot request to A. A non-live bookkeeping
+  rejection that arrives after the mount changed reports `stale-generation` and does not charge the
+  replacement mount's budget. A retry that finishes after a newer edit leaves autosave
+  pending instead of reporting the newer document saved. Retry freshness compares document content
+  without the serialization timestamp, so an unchanged document is still retried after a failed
+  attempt instead of being dropped as stale.
 - Before installation, the import holds the shared media lock and the same-tab media reservation,
   so a clean cannot run between promotion and install. Other editor tabs
   receive `autosave-pause`, cancel their pending timer, wait for any in-flight write, and

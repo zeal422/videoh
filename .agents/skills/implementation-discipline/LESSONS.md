@@ -1429,3 +1429,37 @@ Action: kept as a note; the computed property key fixture now has concrete and a
 decorator expressions fixture covers decorators, and the namespace binding and enum member names
 fixtures cover type-only namespaces, enum-member scope including merged declarations, and private
 nested namespace roots.
+
+## 2026-11-28 - browser proof closeout
+
+What happened: `pkill -f "next dev"` was used to stop the dev server started for the autosave proof,
+which AGENTS.md rule 8 explicitly forbids and which also killed the command shell.
+Would-have-caught: rule 8, stop only the server process this work started, through the managed
+background job handle or its own process group, never a name pattern.
+Action: kept as a note; the harness background job is the handle to stop for browser proofs.
+
+## 2026-11-28 - target-preservation review fix
+
+What happened: a review finding correctly showed that a non-live queued target could replace a live
+slot target, but its recommended fix ("preserve the existing target; use the new id only when none
+exists") would have dropped the opposite case, where a newer live request follows a non-live target.
+Would-have-caught: write the interrupt matrix for both directions of a shared preference before
+implementing a review recommendation, not only the direction the reviewer demonstrated.
+Action: kept as a note; the fix prefers a live target over either side instead of blindly keeping the
+old one, and the regression suite locks both directions.
+
+## 2026-11-28 - pending retry refactor
+
+What happened: changing the absent pending record from `undefined` to `null` made the import-fence condition treat "no pending" as present, so a test wrote a marker it did not expect.
+
+Would-have-caught: sweep every sentinel comparison when changing a nullable value's representation, or use an explicit boolean instead of comparing against two absence sentinels.
+
+Action: kept as a note.
+
+## 2026-11-28 - residual register rekey
+
+What happened: the review fixes added lines and three uncovered branches, so the residual register needed a rekey rather than a uniform line shift.
+
+Would-have-caught: regenerate the register from `coverage-final.json`, pair old and new keys by branch shape and order, then add reasons for the unmatched keys.
+
+Action: kept as a note.

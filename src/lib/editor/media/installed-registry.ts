@@ -22,14 +22,15 @@ const REGISTRY_KEY = 'web-video-editor:installed-installs:v1'
  */
 const HISTORY_LOST_KEY = 'web-video-editor:installed-history-lost:v1'
 /**
- * Installs that completed locally but whose registry append has not been
- * confirmed, keyed by project. Written alongside the in-memory pending install
- * so a reload before registration still protects the claim: recovery keeps the
- * shard until the append lands. One project's entry is cleared when its append
- * is confirmed.
+ * Installs that completed locally but whose autosave persistence is not
+ * finished, keyed by project. Written alongside the in-memory pending install
+ * so a reload before registration still protects the claim. A record for a
+ * project that is not live clears after its registry append; the live project's
+ * record clears only after the matching autosave slot write succeeds.
  */
 const PENDING_INSTALL_KEY = 'web-video-editor:pending-install:v1'
 const INSTALL_ID_PATTERN = /^install-[A-Za-z0-9-]{1,80}$/
+const TAB_ID_PATTERN = /^tab-[A-Za-z0-9-]{1,80}$/
 const PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
 const MAX_PROJECTS = 2048
 const MAX_INSTALLS_PER_PROJECT = 2048
@@ -130,15 +131,34 @@ export function readInstalledRegistry(): InstalledRegistry | null {
   return state.status === 'missing' ? emptyRegistry() : state.registry
 }
 
+/**
+ * An import that has not finished persisting yet. For a project that is not
+ * live, the registry append completes it. For the live project, the record
+ * outlives the append and clears only after the autosave slot names the
+ * install, so a failed slot write stays recoverable across a remount.
+ */
 export interface PendingInstallRecord {
   projectId: string
   installId: string
   hadInstallClaims: boolean
+  /**
+   * The installed project's replaceDoc epoch. When present, a project id match
+   * with a different epoch is a replacement document, not this install, so the
+   * record takes the registry-only path.
+   */
+  tokenEpoch?: number
+  /**
+   * The tab that created the record. A full reload gets a new tab id, so a
+   * different document in the reloaded editor cannot complete this install.
+   */
+  tabId?: string
 }
 
 interface PendingInstallEntry {
   installId: string
   hadInstallClaims: boolean
+  tokenEpoch?: number
+  tabId?: string
 }
 
 interface PendingInstallMap {
@@ -188,9 +208,21 @@ function readPendingInstallMap(): PendingInstallMap | null {
       if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
       const entry = value as Partial<PendingInstallEntry>
       if (typeof entry.installId !== 'string' || !INSTALL_ID_PATTERN.test(entry.installId)) continue
+      const tokenEpoch =
+        typeof entry.tokenEpoch === 'number' &&
+        Number.isSafeInteger(entry.tokenEpoch) &&
+        entry.tokenEpoch >= 0
+          ? entry.tokenEpoch
+          : undefined
+      const tabId =
+        typeof entry.tabId === 'string' && TAB_ID_PATTERN.test(entry.tabId)
+          ? entry.tabId
+          : undefined
       map[projectId] = {
         installId: entry.installId,
         hadInstallClaims: entry.hadInstallClaims === true,
+        ...(tokenEpoch !== undefined ? { tokenEpoch } : {}),
+        ...(tabId !== undefined ? { tabId } : {}),
       }
     }
     return map
@@ -199,14 +231,29 @@ function readPendingInstallMap(): PendingInstallMap | null {
   }
 }
 
-/** Every durable pending install. */
-export function readPendingInstallRecords(): PendingInstallRecord[] {
+/**
+ * Every durable pending install. `includeTab` is for the in-memory restore
+ * path, which needs the creating tab id to reject a different reloaded editor.
+ */
+/** Whether a durable matching record is present, absent, or unreadable. */
+export function readPendingInstallStatus(
+  projectId: string,
+  installId: string,
+): 'present' | 'absent' | 'unreadable' {
+  const map = readPendingInstallMap()
+  if (!map) return 'unreadable'
+  return map[projectId]?.installId === installId ? 'present' : 'absent'
+}
+
+export function readPendingInstallRecords(includeTab = false): PendingInstallRecord[] {
   const map = readPendingInstallMap()
   if (!map) return []
   return Object.keys(map).map((projectId) => ({
     projectId,
     installId: map[projectId].installId,
     hadInstallClaims: map[projectId].hadInstallClaims,
+    ...(map[projectId].tokenEpoch !== undefined ? { tokenEpoch: map[projectId].tokenEpoch } : {}),
+    ...(includeTab && map[projectId].tabId !== undefined ? { tabId: map[projectId].tabId } : {}),
   }))
 }
 
@@ -225,6 +272,8 @@ export function writePendingInstallRecord(record: PendingInstallRecord): boolean
   map[record.projectId] = {
     installId: record.installId,
     hadInstallClaims: record.hadInstallClaims,
+    ...(record.tokenEpoch !== undefined ? { tokenEpoch: record.tokenEpoch } : {}),
+    ...(record.tabId !== undefined ? { tabId: record.tabId } : {}),
   }
   try {
     store.setItem(PENDING_INSTALL_KEY, JSON.stringify(map))

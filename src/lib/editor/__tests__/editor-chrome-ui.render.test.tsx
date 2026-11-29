@@ -284,6 +284,20 @@ describe('status bar', () => {
       '2 video tracks · 1 audio track',
     )
   })
+
+  it('shows autosaving while an import retry is pending', () => {
+    useEditorStore.setState({ autosaveStatus: 'pending' })
+    render(<StatusBar />)
+
+    expect(screen.getByText(/Autosaving/)).toBeInTheDocument()
+  })
+
+  it('shows autosave off after an import retry fails', () => {
+    useEditorStore.setState({ autosaveStatus: 'error' })
+    render(<StatusBar />)
+
+    expect(screen.getByText('Autosave off')).toBeInTheDocument()
+  })
 })
 
 describe('transport clock', () => {

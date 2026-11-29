@@ -786,10 +786,11 @@ export async function recoverOrphanedClaimShards(projectId: string): Promise<Cla
       warning: 'Saved-copy records could not be read, so no recovery was attempted.',
     }
   }
-  // A pending install has not been registered yet: its shard is not an
-  // orphan, and recovery must not retire it before the append lands. The
-  // durable record survives a reload; the in-memory one is checked by the
-  // clean entry path before recovery runs.
+  // A pending install has not finished persisting: its registry append or the
+  // autosave slot that names it may still be owed. Its shard is not an orphan,
+  // and recovery must not retire it before the obligation clears. The durable
+  // record survives a reload; the in-memory one is checked by the clean entry
+  // path before recovery runs.
   if (hasPendingInstallFor(projectId)) {
     return {
       removed: 0,

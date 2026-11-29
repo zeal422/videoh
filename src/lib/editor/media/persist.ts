@@ -316,7 +316,7 @@ export async function cleanUnusedMedia(input: {
   lock: ProjectLock | null
   cleanBlocked: boolean
   referenced: () => ReadonlySet<string>
-  /** True while an imported project's install record still awaits its write. */
+  /** True while an imported project still awaits its registry or slot write. */
   pendingInstall?: () => boolean
   /**
    * Checked inside the same-tab clean flag, immediately before the deletes. The

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const toastMock = vi.hoisted(() => vi.fn())
+const pendingInstallMock = vi.hoisted(() => ({ value: false }))
 vi.mock('@/hooks/use-toast', () => ({ toast: toastMock }))
 
 const listUnusedMock = vi.hoisted(() => vi.fn())
@@ -27,7 +28,7 @@ vi.mock('@/lib/editor/media/media-store', () => ({
 vi.mock('@/lib/editor/project-io', () => ({ currentProjectLock: () => ({}) }))
 vi.mock('@/lib/editor/persistence', () => ({
   readAutosave: () => null,
-  hasPendingInstall: () => false,
+  hasPendingInstall: () => pendingInstallMock.value,
 }))
 
 import { StorageDialog } from '@/components/editor/StorageDialog'
@@ -36,6 +37,7 @@ import { useEditorStore } from '../store'
 
 beforeEach(() => {
   useEditorStore.setState({ doc: createDoc(), mediaCleanBlockReason: null })
+  pendingInstallMock.value = false
   supportedMock.mockReturnValue(true)
   listUnusedMock.mockResolvedValue({
     candidates: [{ hash: 'a'.repeat(64), size: 2_000_000 }],
@@ -62,6 +64,36 @@ describe('StorageDialog', () => {
     renderDialog()
     expect(await screen.findByText(/cannot store media/i)).toBeInTheDocument()
     expect(screen.queryByTestId('storage-clean')).not.toBeInTheDocument()
+  })
+
+  it('reads the pending-install state after Clean starts', async () => {
+    // Exercise the callback the dialog passes at clean time, not just the
+    // refusal copy: the obligation appears while Clean waits, after the
+    // confirmation opened.
+    let releaseClean!: () => void
+    const cleanGate = new Promise<void>((resolve) => {
+      releaseClean = resolve
+    })
+    cleanMock.mockImplementation(async (input: { pendingInstall?: () => boolean }) => {
+      await cleanGate
+      return input.pendingInstall?.()
+        ? { status: 'pending' }
+        : { status: 'ran', report: { deleted: [], reclaimed: 0 } }
+    })
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-usage')).toHaveTextContent('2.0 KB'))
+    fireEvent.click(screen.getByTestId('storage-clean'))
+    fireEvent.click(screen.getByTestId('storage-clean-confirm'))
+    await waitFor(() => expect(cleanMock).toHaveBeenCalledTimes(1))
+    // The value appears only after Clean started. A callback captured at
+    // confirmation would still see false here.
+    pendingInstallMock.value = true
+    releaseClean()
+    await waitFor(() => expect(toastMock).toHaveBeenCalled())
+    expect(typeof cleanMock.mock.calls[0][0].pendingInstall).toBe('function')
+    const toast = toastMock.mock.calls[0]?.[0] as { description?: string }
+    expect(toast.description).toMatch(/has not finished saving/i)
+    expect(toast.description).not.toMatch(/wait a moment/i)
   })
 
   it('lists the usage and requires a confirmation before cleaning', async () => {

@@ -47,7 +47,7 @@ const REFUSALS: Record<MediaCleanRefusal, string> = {
   unsupported: 'Stored media is unavailable in this browser.',
   activity: 'Wait for the current import to finish, then try again.',
   pending:
-    'The imported project is still saving its install record. Wait a moment, then try again.',
+    'The imported project has not finished saving, so stored media cannot be cleaned safely. Keep this tab open. Editing the project starts a new save attempt if the automatic retries have stopped.',
   unclaimed:
     'This project opened without a saved-copy record. A save clears this only when it references or claims every stored asset; otherwise use Clear All Stored Media.',
   claims:

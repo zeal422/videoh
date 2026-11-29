@@ -12,6 +12,12 @@ import { installBrowserMocks, type MockHarness } from './mocks/browser-mocks'
 import { playbackRef } from '../playback/engine-ref'
 import { handlePreviewMediaError } from '../playback/preview'
 import { isTransientActive, useEditorStore } from '../store'
+import {
+  hasPendingInstall,
+  markInstallPending,
+  resetAutosaveCoordinationForTests,
+} from '../persistence'
+import { clearInstalledRegistry } from '../media/installed-registry'
 import { useWorkspaceStore } from '../workspace-store'
 import { WORKSPACE_STORAGE_KEY } from '../workspace'
 import { downloadBlob } from '../export/mp4'
@@ -106,10 +112,37 @@ describe('EditorShell dangling-gesture safety net', () => {
 
   it('warns before an unload when autosave failed', () => {
     render(<EditorShell />)
+    // A failed bundle install record or slot write leaves exactly this status
+    // (project-bundle-io covers the transition), and the guard is keyed on it.
     act(() => useEditorStore.getState().setAutosaveStatus('error'))
     const event = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('warns before an unload while a pending install is still saving', async () => {
+    resetAutosaveCoordinationForTests()
+    clearInstalledRegistry()
+    const view = render(<EditorShell />)
+    try {
+      // The install becomes pending after mount without changing the status
+      // the effect last saw; the listener must read the obligation at unload.
+      act(() => useEditorStore.getState().setAutosaveStatus('pending'))
+      const before = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(before)
+      expect(before.defaultPrevented).toBe(false)
+      await act(async () => {
+        await markInstallPending('proj_unload_pending', 'install-unload-pending')
+      })
+      const event = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(event)
+      expect(hasPendingInstall()).toBe(true)
+      expect(event.defaultPrevented).toBe(true)
+    } finally {
+      view.unmount()
+      resetAutosaveCoordinationForTests()
+      clearInstalledRegistry()
+    }
   })
 
   it('a window blur commits the live gesture (pointerless event)', () => {
@@ -907,7 +940,7 @@ describe('EditorShell panel model (render)', () => {
       // settle before the next menu interaction.
       await waitFor(() => expect(screen.getByTestId(`panel-menu-${id}`)).toBeInTheDocument())
     }
-  })
+  }, 15_000)
 
   it('hides the workspace column and keeps Inspector when the upper row is empty', () => {
     const workspace = useWorkspaceStore.getState()

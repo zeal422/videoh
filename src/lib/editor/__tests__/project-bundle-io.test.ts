@@ -6,7 +6,9 @@ import {
   assertBundleFitsBlob,
   bumpProjectGeneration,
   discardPendingBundleExport,
+  currentProjectLock,
   exportProjectBundle,
+  installProject,
   openBundleFile,
   prepareProjectBundle,
 } from '../project-io'
@@ -23,14 +25,20 @@ import {
   writeMediaClaim,
   writeMediaFile,
 } from '../media/media-store'
+import { cleanUnusedMedia } from '../media/persist'
+import { ProjectLock } from '../media/project-lock'
 import {
   AUTOSAVE_LOCK_NAME,
+  claimAutosaveOwnership,
   hasPendingInstall,
   initAutosave,
+  initAutosaveCoordination,
   markInstallPending,
   queueAutosaveRetry,
+  queuePendingInstallRetry,
   resetAutosaveCoordinationForTests,
   readAutosave,
+  rotateTabIdForTests,
 } from '../persistence'
 import {
   clearInstalledRegistry,
@@ -41,6 +49,7 @@ import {
   recordInstalledImport,
 } from '../media/installed-registry'
 import { fontFamilyForId } from '../fonts'
+import * as persistence from '../persistence'
 import {
   BUNDLE_MANIFEST_PATH,
   BUNDLE_MAX_BLOB_BYTES,
@@ -60,20 +69,31 @@ const probeState = vi.hoisted(() => ({
   calls: 0,
   hold: null as Promise<void> | null,
 }))
-const serializeState = vi.hoisted(() => ({ fail: false, unique: false, stamp: 0 }))
+const serializeState = vi.hoisted(() => ({
+  fail: false,
+  unique: false,
+  stamp: 0,
+  calls: 0,
+  after: null as (() => void) | null,
+}))
 
 vi.mock('../serialization', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../serialization')>()
   return {
     ...actual,
     serializeDoc: (doc: Doc) => {
+      serializeState.calls += 1
       if (serializeState.fail) throw new Error('serialize failed')
-      return actual.serializeDoc(
+      const result = actual.serializeDoc(
         doc,
         serializeState.unique
           ? new Date(1_700_000_000_000 + serializeState.stamp++).toISOString()
           : undefined,
       )
+      // Lets a test land an edit at the exact serialization boundary.
+      const after = serializeState.after
+      if (after) after()
+      return result
     },
   }
 })
@@ -130,6 +150,67 @@ const sessionStorageMock = localStorageMock()
 
 function pendingFor(projectId: string) {
   return readPendingInstallRecords().find((record) => record.projectId === projectId) ?? null
+}
+
+/**
+ * Gates the durable pending-install mirror at the operation itself, not at a
+ * fixed AUTOSAVE_LOCK_NAME call index. The in-memory record is set before the
+ * section request, so the first section seen while a pending install exists is
+ * markInstallPending's mirror. `settled` lets a caller fail fast when the
+ * import finishes without ever reaching that operation.
+ */
+function createPendingMirrorGate(): {
+  reached: Promise<void>
+  release: () => void
+  restore: () => void
+} {
+  const locks = navigator.locks as unknown as FakeLockManager
+  const original = locks.request.bind(locks)
+  let armed = true
+  let released = false
+  let releaseGate!: () => void
+  const gate = new Promise<void>((resolve) => {
+    releaseGate = resolve
+  })
+  let reachedResolve!: () => void
+  const reached = new Promise<void>((resolve) => {
+    reachedResolve = resolve
+  })
+  locks.request = ((
+    name: string,
+    options: never,
+    callback: (lock: object | null) => Promise<unknown>,
+  ) => {
+    if (name === AUTOSAVE_LOCK_NAME && armed && hasPendingInstall()) {
+      armed = false
+      reachedResolve()
+      return gate.then(() => original(name, options, callback))
+    }
+    return original(name, options, callback)
+  }) as typeof locks.request
+  return {
+    reached,
+    release: () => {
+      if (released) return
+      released = true
+      releaseGate()
+    },
+    restore: () => {
+      releaseGate()
+      locks.request = original as typeof locks.request
+    },
+  }
+}
+
+/** Seeds a pending install as an owner does, so the durable mirror lands. */
+async function ownPendingInstall(
+  projectId: string,
+  installId: string,
+  hadInstallClaims = false,
+): Promise<void> {
+  const claim = await claimAutosaveOwnership()
+  expect(claim.ok).toBe(true)
+  await markInstallPending(projectId, installId, hadInstallClaims)
 }
 
 function bundleDoc(media: MediaAsset[], fonts: ProjectFont[] = []): Doc {
@@ -255,6 +336,8 @@ beforeEach(() => {
   serializeState.fail = false
   serializeState.unique = false
   serializeState.stamp = 0
+  serializeState.calls = 0
+  serializeState.after = null
   zipReads.paths.length = 0
 })
 
@@ -1010,7 +1093,7 @@ describe('bundle import (0.28.0)', () => {
       expect(await ensureProjectMedia(PROJECT)).toBe('ready')
       const installId = newInstallId()
       await writeMediaClaim(PROJECT, [otherHash], installId)
-      await markInstallPending(PROJECT, installId, true)
+      await ownPendingInstall(PROJECT, installId, true)
       expect(pendingFor(PROJECT)?.installId).toBe(installId)
       // The slot still holds the session that was open before the import: the
       // failed slot write is exactly what makes the pending install durable.
@@ -1054,8 +1137,8 @@ describe('bundle import (0.28.0)', () => {
       const installB = newInstallId()
       await writeMediaClaim(PROJECT, [hashA], installA)
       await writeMediaClaim(OTHER, [hashB], installB)
-      await markInstallPending(PROJECT, installA, true)
-      await markInstallPending(OTHER, installB, true)
+      await ownPendingInstall(PROJECT, installA, true)
+      await ownPendingInstall(OTHER, installB, true)
       expect(pendingFor(PROJECT)?.installId).toBe(installA)
       expect(pendingFor(OTHER)?.installId).toBe(installB)
       // A reload drops the in-memory records but keeps the durable map.
@@ -1164,7 +1247,7 @@ describe('bundle import (0.28.0)', () => {
         autosaveStatus: 'idle',
       })
       const installId = newInstallId()
-      await markInstallPending(PROJECT, installId, false)
+      await ownPendingInstall(PROJECT, installId, false)
       // A reload drops the in-memory pending install but keeps storage.
       resetAutosaveCoordinationForTests()
       unsubscribe = initAutosave()
@@ -1196,7 +1279,7 @@ describe('bundle import (0.28.0)', () => {
       const live = bundleDoc([])
       useEditorStore.setState({ doc: live, autosaveStatus: 'idle' })
       const installId = newInstallId()
-      await markInstallPending(PROJECT, installId, false)
+      await ownPendingInstall(PROJECT, installId, false)
       // A reload drops the in-memory pending install but keeps storage.
       resetAutosaveCoordinationForTests()
       unsubscribe = initAutosave()
@@ -1224,7 +1307,7 @@ describe('bundle import (0.28.0)', () => {
       const live = bundleDoc([])
       useEditorStore.setState({ doc: live, autosaveStatus: 'idle' })
       const installId = newInstallId()
-      await markInstallPending(PROJECT, installId, false)
+      await ownPendingInstall(PROJECT, installId, false)
       // A reload drops the in-memory record but keeps the durable one.
       resetAutosaveCoordinationForTests()
       const edited = { ...live }
@@ -1260,8 +1343,11 @@ describe('bundle import (0.28.0)', () => {
       expect(await ensureProjectMedia(PROJECT)).toBe('ready')
       const oldId = newInstallId()
       await writeMediaClaim(PROJECT, [hash], oldId)
-      await markInstallPending(PROJECT, oldId, true)
+      await ownPendingInstall(PROJECT, oldId, true)
       resetAutosaveCoordinationForTests()
+      // The remount reclaims the shared slot before the retry resumes.
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
       const locks = navigator.locks as unknown as FakeLockManager
       let release!: () => void
       const hold = new Promise<void>((resolve) => {
@@ -1276,8 +1362,9 @@ describe('bundle import (0.28.0)', () => {
       await held
       await replacement
       await vi.advanceTimersByTimeAsync(0)
-      // The old append completes, but the newer record still owns the project.
-      expect(readInstalledRegistry()?.[PROJECT] ?? []).toContain(oldId)
+      // The old continuation no longer owns the pending record, so it appends
+      // and clears nothing. The newer record still owns the project.
+      expect(readInstalledRegistry()?.[PROJECT] ?? []).not.toContain(oldId)
       expect(pendingFor(PROJECT)?.installId).toBe(newId)
       expect(hasPendingInstall()).toBe(true)
     } finally {
@@ -1520,5 +1607,542 @@ describe('bundle import (0.28.0)', () => {
     expect(readInstalledRegistry()?.[PROJECT] ?? []).toHaveLength(0)
     // Promoted bytes stay for the clean action.
     expect(await readMediaFile(PROJECT, asset.contentHash!)).not.toBeNull()
+  })
+})
+
+describe('bundle import persistence lifetime (0.31.0)', () => {
+  it('recovers the direct write failure after teardown and remount', async () => {
+    vi.useFakeTimers()
+    let stopCoordination: (() => void) | null = null
+    let unsubscribe: (() => void) | null = null
+    let failSlot = true
+    try {
+      // No channel: the pause handshake is local, so the import does not wait
+      // on a broadcast timer that fake timers never advance.
+      vi.stubGlobal('BroadcastChannel', undefined)
+      vi.stubGlobal('localStorage', {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          if (failSlot && key === 'web-video-editor:autosave:v1') throw new Error('quota')
+          storage.set(key, value)
+        },
+        removeItem: (key: string) => void storage.delete(key),
+        clear: () => void storage.clear(),
+      })
+      const file = await bundleFile(bundleDoc([]))
+      stopCoordination = initAutosaveCoordination()
+      unsubscribe = initAutosave()
+      const outcome = await openBundleFile(file)
+      expect(outcome.status).toBe('opened')
+      // The install registered before the failed slot write, and the direct
+      // path also leaves a recoverable obligation.
+      expect(readInstalledRegistry()?.[PROJECT] ?? []).toHaveLength(1)
+      expect(readAutosave()).toBeNull()
+      expect(pendingFor(PROJECT)?.installId).toBeTruthy()
+      expect(hasPendingInstall()).toBe(true)
+      // Teardown cancels the queued retry.
+      unsubscribe()
+      unsubscribe = null
+      stopCoordination()
+      stopCoordination = null
+      failSlot = false
+      // Remount saves the imported project with no further edit.
+      stopCoordination = initAutosaveCoordination()
+      unsubscribe = initAutosave()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).not.toBeNull()
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe(PROJECT)
+      expect(pendingFor(PROJECT)).toBeNull()
+      expect(hasPendingInstall()).toBe(false)
+      expect(useEditorStore.getState().autosaveStatus).toBe('saved')
+    } finally {
+      unsubscribe?.()
+      stopCoordination?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('writes a same-project edit to the slot and clears the pending record', async () => {
+    vi.useFakeTimers()
+    let stopCoordination: (() => void) | null = null
+    let unsubscribe: (() => void) | null = null
+    try {
+      vi.stubGlobal('BroadcastChannel', undefined)
+      stopCoordination = initAutosaveCoordination()
+      unsubscribe = initAutosave()
+      const file = await bundleFile(bundleDoc([]))
+      serializeState.after = () => {
+        serializeState.after = null
+        const current = useEditorStore.getState().doc
+        useEditorStore.setState({
+          doc: { ...current, project: { ...current.project, name: 'Edited during write' } },
+          autosaveStatus: 'pending',
+        })
+      }
+      const outcome = await openBundleFile(file)
+      expect(outcome.status).toBe('opened')
+      // The captured snapshot is stale, so the direct write is refused and the
+      // obligation stays pending.
+      expect(readAutosave()).toBeNull()
+      expect(pendingFor(PROJECT)?.installId).toBeTruthy()
+      expect(hasPendingInstall()).toBe(true)
+      expect(useEditorStore.getState().autosaveStatus).toBe('pending')
+      // With autosave subscribed and storage working, the edit reaches the slot
+      // and the install record clears without another edit.
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.name).toBe('Edited during write')
+      expect(pendingFor(PROJECT)).toBeNull()
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      unsubscribe?.()
+      stopCoordination?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not run stale work after teardown and recovers on the same live document', async () => {
+    vi.useFakeTimers()
+    let stopCoordination: (() => void) | null = null
+    let unsubscribe: (() => void) | null = null
+    const mirror = createPendingMirrorGate()
+    try {
+      vi.stubGlobal('BroadcastChannel', undefined)
+      const file = await bundleFile(bundleDoc([]))
+      stopCoordination = initAutosaveCoordination()
+      const opening = openBundleFile(file)
+      const first = await Promise.race([
+        mirror.reached.then(() => 'reached' as const),
+        opening.then(() => 'settled' as const),
+      ])
+      expect(first).toBe('reached')
+      // Tear the editor down while the pending mirror waits for the section.
+      stopCoordination()
+      stopCoordination = null
+      mirror.release()
+      const outcome = await opening
+      expect(outcome.status).toBe('opened')
+      expect(readAutosave()).toBeNull()
+      // No timer was armed into the disposed coordination generation.
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(9_100)
+      expect(readAutosave()).toBeNull()
+      // The post-mirror guard returns before the registry append, so a stale
+      // mount performs no post-teardown bookkeeping at all.
+      expect(readInstalledRegistry()?.[PROJECT]).toBeUndefined()
+      expect(hasPendingInstall()).toBe(true)
+      // Remount the same live document with no edit: the in-memory record
+      // survives, and the retry finishes the registry append and slot write.
+      stopCoordination = initAutosaveCoordination()
+      unsubscribe = initAutosave()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.[PROJECT] ?? []).toHaveLength(1)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe(PROJECT)
+      expect(pendingFor(PROJECT)).toBeNull()
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      mirror.restore()
+      unsubscribe?.()
+      stopCoordination?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not append a stale install when a newer same-project install owns the record', async () => {
+    const file = await bundleFile(bundleDoc([]))
+    const mirror = createPendingMirrorGate()
+    try {
+      const opening = openBundleFile(file)
+      const first = await Promise.race([
+        mirror.reached.then(() => 'reached' as const),
+        opening.then(() => 'settled' as const),
+      ])
+      expect(first).toBe('reached')
+      // A newer install for the same project replaces the pending record while
+      // the older mirror waits.
+      const newer = markInstallPending(PROJECT, 'install-newer', true)
+      mirror.release()
+      const outcome = await opening
+      await newer
+      expect(outcome.status).toBe('opened')
+      // The older continuation must not append its superseded install id.
+      expect(readInstalledRegistry()?.[PROJECT] ?? []).toEqual([])
+      expect(pendingFor(PROJECT)?.installId).toBe('install-newer')
+      expect(hasPendingInstall()).toBe(true)
+    } finally {
+      mirror.restore()
+    }
+  })
+
+  it('skips the registry append when a newer install owns the pending record', async () => {
+    const file = await bundleFile(bundleDoc([]))
+    const mirror = createPendingMirrorGate()
+    let releaseRegistry!: () => void
+    const registryGate = new Promise<void>((resolve) => {
+      releaseRegistry = resolve
+    })
+    let registryReached!: () => void
+    const reached = new Promise<void>((resolve) => {
+      registryReached = resolve
+    })
+    const original = persistence.recordInstallUnderLock
+    const spy = vi
+      .spyOn(persistence, 'recordInstallUnderLock')
+      .mockImplementation(async (...args) => {
+        registryReached()
+        await registryGate
+        return original(...args)
+      })
+    try {
+      const opening = openBundleFile(file)
+      const first = await Promise.race([
+        mirror.reached.then(() => 'reached' as const),
+        opening.then(() => 'settled' as const),
+      ])
+      expect(first).toBe('reached')
+      mirror.release()
+      const second = await Promise.race([
+        reached.then(() => 'reached' as const),
+        opening.then(() => 'settled' as const),
+      ])
+      expect(second).toBe('reached')
+      const staleInstall = pendingFor(PROJECT)?.installId
+      expect(staleInstall).toBeTruthy()
+      // A newer install replaces the pending record while the append waits.
+      await markInstallPending(PROJECT, 'install-newer-record')
+      releaseRegistry()
+      const outcome = await opening
+      expect(outcome.status).toBe('opened')
+      expect(readInstalledRegistry()?.[PROJECT] ?? []).not.toContain(staleInstall)
+      expect(pendingFor(PROJECT)?.installId).toBe('install-newer-record')
+      // A pending record replaced or cleared while the append waited is not an
+      // append failure; the install must not be reported as unsaved.
+      expect(outcome.warnings.some((warning) => warning.includes('install record'))).toBe(false)
+    } finally {
+      mirror.restore()
+      releaseRegistry()
+      spy.mockRestore()
+    }
+  })
+
+  it('does not let a reloaded editor complete an older install with a different document', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      const projectDoc = { ...live, project: { ...live.project, id: PROJECT } }
+      useEditorStore.setState({ doc: projectDoc })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const epoch = useEditorStore.getState().projectEpoch
+      await markInstallPending(PROJECT, 'install-old-page', false, epoch)
+      // A full reload drops the in-memory coordination, keeps the durable
+      // record, and gets a new tab identity.
+      resetAutosaveCoordinationForTests()
+      rotateTabIdForTests()
+      const other = {
+        ...projectDoc,
+        project: { ...projectDoc.project, name: 'Other copy' },
+      }
+      useEditorStore.setState({ doc: other })
+      const unsubscribe = initAutosave()
+      try {
+        await vi.advanceTimersByTimeAsync(3_100)
+        expect(readAutosave()).toBeNull()
+        expect(readInstalledRegistry()?.[PROJECT]).toContain('install-old-page')
+        expect(pendingFor(PROJECT)).toBeNull()
+      } finally {
+        unsubscribe()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps every imported claim hash after a refused pending mirror, failed slot, and lock loss', async () => {
+    const asset = await videoAsset()
+    const file = await bundleFile(bundleDoc([asset]))
+    const claimedHash = asset.contentHash!
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        // Block only the pending mirror and the autosave slot. The registry
+        // append, owner record, and import marker still land.
+        if (key === 'web-video-editor:pending-install:v1') throw new Error('mirror blocked')
+        if (key === 'web-video-editor:autosave:v1') throw new Error('slot blocked')
+        storage.set(key, value)
+      },
+      removeItem: (key: string) => void storage.delete(key),
+      clear: () => void storage.clear(),
+    })
+    const outcome = await openBundleFile(file)
+    expect(outcome.status).toBe('opened')
+    // The registry append succeeded; the pending mirror and slot write did not.
+    const registeredInstallId = readInstalledRegistry()?.[PROJECT]?.[0]
+    expect(registeredInstallId).toBeTruthy()
+    expect(pendingFor(PROJECT)).toBeNull()
+    expect(hasPendingInstall()).toBe(true)
+    expect(await readMediaFile(PROJECT, claimedHash, 'media')).not.toBeNull()
+    // The importing tab goes away: its in-memory pending record and its shared
+    // lock are lost, and no durable mirror exists to restore either.
+    resetAutosaveCoordinationForTests()
+    currentProjectLock()?.dispose()
+    for (let i = 0; i < 10; i += 1) await Promise.resolve()
+    expect(hasPendingInstall()).toBe(false)
+    // A second tab runs the real Clean path under its own project lock.
+    const cleanLock = await ProjectLock.acquire(PROJECT)
+    try {
+      const cleaned = await cleanUnusedMedia({
+        projectId: PROJECT,
+        lock: cleanLock,
+        cleanBlocked: false,
+        referenced: () => new Set<string>(),
+        pendingInstall: hasPendingInstall,
+      })
+      expect(cleaned.status).toBe('ran')
+    } finally {
+      cleanLock.dispose()
+    }
+    expect(await readMediaFile(PROJECT, claimedHash, 'media')).not.toBeNull()
+    const shards = (await readMediaClaimShards(PROJECT))?.shards ?? []
+    expect(shards).toHaveLength(1)
+    expect(shards[0]?.installId).toBe(registeredInstallId)
+  })
+
+  it('keeps imported claims when the registry append, mirror, and slot all fail', async () => {
+    const asset = await videoAsset()
+    const file = await bundleFile(bundleDoc([asset]))
+    const claimedHash = asset.contentHash!
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (key === 'web-video-editor:pending-install:v1') throw new Error('mirror blocked')
+        if (key === 'web-video-editor:autosave:v1') throw new Error('slot blocked')
+        if (key === 'web-video-editor:installed-installs:v1') throw new Error('registry blocked')
+        storage.set(key, value)
+      },
+      removeItem: (key: string) => void storage.delete(key),
+      clear: () => void storage.clear(),
+    })
+    const outcome = await openBundleFile(file)
+    expect(outcome.status).toBe('opened')
+    // No durable registry, mirror, or slot landed; only the history-lost marker
+    // and the install-tagged claim shard survive.
+    expect(readInstalledRegistry()?.[PROJECT] ?? []).toEqual([])
+    expect(pendingFor(PROJECT)).toBeNull()
+    expect(hasPendingInstall()).toBe(true)
+    expect(isInstallHistoryLost()).toBe(true)
+    expect(await readMediaFile(PROJECT, claimedHash, 'media')).not.toBeNull()
+    // The importing tab goes away and loses its in-memory record and lock.
+    resetAutosaveCoordinationForTests()
+    currentProjectLock()?.dispose()
+    for (let i = 0; i < 10; i += 1) await Promise.resolve()
+    expect(hasPendingInstall()).toBe(false)
+    // Another tab runs the real Clean path under its own project lock.
+    const cleanLock = await ProjectLock.acquire(PROJECT)
+    try {
+      const cleaned = await cleanUnusedMedia({
+        projectId: PROJECT,
+        lock: cleanLock,
+        cleanBlocked: false,
+        referenced: () => new Set<string>(),
+        pendingInstall: hasPendingInstall,
+      })
+      expect(cleaned.status).toBe('ran')
+    } finally {
+      cleanLock.dispose()
+    }
+    // The history-lost marker keeps recovery from retiring the shard, so Clean
+    // retains the asset and the claim.
+    expect(await readMediaFile(PROJECT, claimedHash, 'media')).not.toBeNull()
+    const shards = (await readMediaClaimShards(PROJECT))?.shards ?? []
+    expect(shards).toHaveLength(1)
+    expect(shards[0]?.installId).toBeTruthy()
+  })
+
+  it('cancels before claiming when the mount changes during probing', async () => {
+    const asset = await videoAsset()
+    const file = await bundleFile(bundleDoc([asset]))
+    let releaseProbe!: () => void
+    probeState.hold = new Promise<void>((resolve) => {
+      releaseProbe = resolve
+    })
+    const pauseSpy = vi.spyOn(persistence, 'pauseOtherAutosaveTabs')
+    const claimSpy = vi.spyOn(persistence, 'claimAutosaveOwnership')
+    try {
+      const opening = openBundleFile(file)
+      await vi.waitFor(() => expect(probeState.calls).toBe(1))
+      // The editor remounts while the media probe waits. The import's captured
+      // generation is stale before it can claim ownership or pause peers.
+      resetAutosaveCoordinationForTests()
+      releaseProbe()
+      const outcome = await opening
+      expect(outcome.status).toBe('cancelled')
+      expect(claimSpy).not.toHaveBeenCalled()
+      expect(pauseSpy).not.toHaveBeenCalled()
+      expect(readAutosave()).toBeNull()
+      expect(readInstalledRegistry()?.[PROJECT]).toBeUndefined()
+    } finally {
+      releaseProbe()
+      probeState.hold = null
+      claimSpy.mockRestore()
+      pauseSpy.mockRestore()
+    }
+  })
+
+  it('cancels when the mount changes during the peer pause', async () => {
+    const file = await bundleFile(bundleDoc([]))
+    let releasePause!: () => void
+    const pauseGate = new Promise<void>((resolve) => {
+      releasePause = resolve
+    })
+    let pauseReached!: () => void
+    const reached = new Promise<void>((resolve) => {
+      pauseReached = resolve
+    })
+    const pauseSpy = vi
+      .spyOn(persistence, 'pauseOtherAutosaveTabs')
+      .mockImplementation(async () => {
+        pauseReached()
+        await pauseGate
+        return { ok: true, requestId: 'pause-generation-test' }
+      })
+    try {
+      const opening = openBundleFile(file)
+      const first = await Promise.race([
+        reached.then(() => 'reached' as const),
+        opening.then(() => 'settled' as const),
+      ])
+      expect(first).toBe('reached')
+      resetAutosaveCoordinationForTests()
+      releasePause()
+      const outcome = await opening
+      expect(outcome.status).toBe('cancelled')
+      expect(readAutosave()).toBeNull()
+      expect(readInstalledRegistry()?.[PROJECT]).toBeUndefined()
+    } finally {
+      releasePause()
+      pauseSpy.mockRestore()
+    }
+  })
+
+  it('returns cancelled when teardown cancels a failed pause', async () => {
+    const file = await bundleFile(bundleDoc([]))
+    let releasePause!: () => void
+    const pauseGate = new Promise<void>((resolve) => {
+      releasePause = resolve
+    })
+    let pauseReached!: () => void
+    const reached = new Promise<void>((resolve) => {
+      pauseReached = resolve
+    })
+    const pauseSpy = vi
+      .spyOn(persistence, 'pauseOtherAutosaveTabs')
+      .mockImplementation(async () => {
+        pauseReached()
+        await pauseGate
+        return {
+          ok: false,
+          reason: 'This tab closed during the autosave pause.',
+          requestId: 'pause-failed',
+        }
+      })
+    try {
+      const opening = openBundleFile(file)
+      const first = await Promise.race([
+        reached.then(() => 'reached' as const),
+        opening.then(() => 'settled' as const),
+      ])
+      expect(first).toBe('reached')
+      resetAutosaveCoordinationForTests()
+      releasePause()
+      const outcome = await opening
+      expect(outcome.status).toBe('cancelled')
+    } finally {
+      releasePause()
+      pauseSpy.mockRestore()
+    }
+  })
+
+  it('counts live serialization failures against the five-attempt budget', async () => {
+    vi.useFakeTimers()
+    let unsubscribe: (() => void) | null = null
+    let failSlot = true
+    try {
+      vi.stubGlobal('BroadcastChannel', undefined)
+      vi.stubGlobal('localStorage', {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          if (failSlot && key === 'web-video-editor:autosave:v1') throw new Error('quota')
+          storage.set(key, value)
+        },
+        removeItem: (key: string) => void storage.delete(key),
+        clear: () => void storage.clear(),
+      })
+      const file = await bundleFile(bundleDoc([]))
+      const outcome = await openBundleFile(file)
+      expect(outcome.status).toBe('opened')
+      expect(pendingFor(PROJECT)?.installId).toBeTruthy()
+      failSlot = false
+      // The live payload never reaches the write: every pass fails while
+      // preparing it, and that failure consumes the pass's one attempt.
+      const serializationsBeforeRetries = serializeState.calls
+      serializeState.fail = true
+      unsubscribe = initAutosave()
+      for (let pass = 0; pass < 6; pass += 1) {
+        await vi.advanceTimersByTimeAsync(3_100)
+      }
+      expect(serializeState.calls - serializationsBeforeRetries).toBe(5)
+      expect(readAutosave()).toBeNull()
+      expect(hasPendingInstall()).toBe(true)
+      // Restoring serialization does not buy the capped install another try.
+      serializeState.fail = false
+      const serializationsAtCap = serializeState.calls
+      queuePendingInstallRetry(PROJECT)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(serializeState.calls).toBe(serializationsAtCap)
+      expect(readAutosave()).toBeNull()
+      expect(hasPendingInstall()).toBe(true)
+    } finally {
+      unsubscribe?.()
+      serializeState.fail = false
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears a stranded install and resolves its own pause', async () => {
+    const file = await bundleFile(bundleDoc([]))
+    const mirror = createPendingMirrorGate()
+    const pauseSpy = vi
+      .spyOn(persistence, 'pauseOtherAutosaveTabs')
+      .mockResolvedValue({ ok: true, requestId: 'pause-stale-exit' })
+    const resumeSpy = vi.spyOn(persistence, 'resumeAutosaveTabs')
+    try {
+      const opening = openBundleFile(file)
+      const first = await Promise.race([
+        mirror.reached.then(() => 'reached' as const),
+        opening.then(() => 'settled' as const),
+      ])
+      expect(first).toBe('reached')
+      // Another project becomes live through the real install entrypoint while
+      // the pending mirror waits.
+      const live = createDoc()
+      installProject({ ...live, project: { ...live.project, id: 'proj_newer' } })
+      mirror.release()
+      const outcome = await opening
+      expect(outcome.status).toBe('opened')
+      // The older install finishes its registry obligation without touching the
+      // newer project's slot and without stranding its record.
+      expect(readInstalledRegistry()?.[PROJECT] ?? []).toHaveLength(1)
+      expect(pendingFor(PROJECT)).toBeNull()
+      expect(hasPendingInstall()).toBe(false)
+      expect(readAutosave()).toBeNull()
+      expect(useEditorStore.getState().doc.project.id).toBe('proj_newer')
+      // The stale exit resolves exactly this import's pause.
+      expect(resumeSpy).toHaveBeenCalledTimes(1)
+      expect(resumeSpy).toHaveBeenCalledWith('pause-stale-exit')
+    } finally {
+      mirror.restore()
+      pauseSpy.mockRestore()
+      resumeSpy.mockRestore()
+    }
   })
 })

@@ -43,9 +43,13 @@ import { mimeTypeForName } from './media/rehydrate'
 import { newInstallId, readInstalledRegistryState } from './media/installed-registry'
 import {
   claimAutosaveOwnership,
+  currentCoordinationGeneration,
+  finishNonLivePendingInstall,
+  isCurrentCoordinationGeneration,
   markAutosaveImported,
   markInstallPending,
   pauseOtherAutosaveTabs,
+  pendingInstallMatches,
   queueAutosaveRetry,
   queuePendingInstallRetry,
   recordInstallUnderLock,
@@ -1248,6 +1252,10 @@ function durationForImport(probed: number, serialized: number): number {
  */
 export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
   const loadId = bumpProjectGeneration()
+  // The mount that started this import owns every post-install write. A
+  // teardown or remount invalidates it, and a replacement session must not see
+  // this import's status changes, broadcasts, slot writes, or retry timers.
+  const coordinationGeneration = currentCoordinationGeneration()
   const probedUrls: string[] = []
   let activityStarted = false
   let claimId: string | null = null
@@ -1259,9 +1267,76 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
   // Bookkeeping values the post-install catch needs: they live inside the try
   // block, but a failure after the install must still report a successful open.
   let installedContext: { projectId: string; installId: string; warnings: string[] } | null = null
+  // installProject advances the project generation, so a token captured after
+  // it identifies the installed project while an ordinary edit keeps it valid.
+  let installedToken: ProjectToken | null = null
   let hadInstallClaims = true
   let preparedLock: ProjectLock | null = null
   let aborted = false
+
+  const generationCurrent = (): boolean => isCurrentCoordinationGeneration(coordinationGeneration)
+  const tokenCurrent = (): boolean =>
+    installedToken !== null && isProjectTokenCurrent(installedToken)
+  // The install id, not only the project id, owns the pending record: an older
+  // import continuation must never clear or schedule work for a newer install
+  // that replaced it.
+  const installOwnsPendingRecord = (): boolean =>
+    installedContext !== null &&
+    pendingInstallMatches(installedContext.projectId, installedContext.installId)
+  // A stale installed token in a current mount means a newer project took the
+  // live slot. Finish the captured install's registry obligation without
+  // touching any slot, then hand an unfinished append to the scoped retry.
+  const finishInstallRegistryObligation = async (): Promise<void> => {
+    if (!installedContext || !generationCurrent() || !installOwnsPendingRecord()) return
+    const outcome = await finishNonLivePendingInstall({
+      projectId: installedContext.projectId,
+      installId: installedContext.installId,
+      hadInstallClaims,
+      ...(installedToken !== null ? { tokenEpoch: installedToken.epoch } : {}),
+    })
+    if (!generationCurrent() || !installOwnsPendingRecord()) return
+    if (outcome === 'retained-live' || outcome === 'append-failed') {
+      queuePendingInstallRetry(installedContext.projectId)
+    }
+  }
+
+  const resolvePause = (): void => {
+    if (pauseRequestId === null) return
+    resumeAutosaveTabs(pauseRequestId)
+    pauseRequestId = null
+  }
+
+  // One handoff for every post-install boundary. Each call rechecks the fresh
+  // predicates after its own await. A stale mount returns without bookkeeping;
+  // a stale project finishes only the captured install's registry obligation
+  // and resolves this import's pause.
+  const staleImportExit = async (
+    warnings: string[],
+    checkPending = false,
+  ): Promise<{ status: 'opened'; warnings: string[] } | null> => {
+    if (!generationCurrent()) {
+      resolvePause()
+      return { status: 'opened', warnings }
+    }
+    if (!tokenCurrent()) {
+      resolvePause()
+      await finishInstallRegistryObligation()
+      return { status: 'opened', warnings }
+    }
+    if (checkPending && !installOwnsPendingRecord()) {
+      resolvePause()
+      await finishInstallRegistryObligation()
+      return { status: 'opened', warnings }
+    }
+    return null
+  }
+
+  // Synchronous form of the same check, used immediately after an await so a
+  // replacement cannot slip between the check and the next shared write.
+  const staleNow = (checkPending = false): boolean =>
+    !generationCurrent() || !tokenCurrent() || (checkPending && !installOwnsPendingRecord())
+
+  const importStale = (): boolean => !isCurrentProjectLoad(loadId) || !generationCurrent()
 
   const abortPreInstall = async (): Promise<void> => {
     if (aborted) return
@@ -1273,8 +1348,10 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
     preparedLock = null
     // Release ownership first: a resumed tab rechecks the record, so it must
     // see this import's claim gone (unless a newer import still holds it).
-    if (ownershipEpoch !== null) releaseAutosaveOwnership(ownershipEpoch)
-    if (pauseRequestId) resumeAutosaveTabs(pauseRequestId)
+    if (ownershipEpoch !== null) {
+      releaseAutosaveOwnership(ownershipEpoch, coordinationGeneration)
+    }
+    resolvePause()
   }
 
   // A cancelled probe loop has not taken ownership or written anything yet, so
@@ -1412,7 +1489,7 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
       })
     }
 
-    if (!isCurrentProjectLoad(loadId)) {
+    if (!isCurrentProjectLoad(loadId) || !generationCurrent()) {
       for (const url of probedUrls) URL.revokeObjectURL(url)
       return { status: 'cancelled', warnings: [] }
     }
@@ -1420,14 +1497,26 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
     const claim = await claimAutosaveOwnership()
     if (!claim.ok) throw new BundleImportError(claim.reason)
     ownershipEpoch = claim.epoch
+    // The mount can change while the claim waits for its section. Do not pause
+    // peer tabs for an import whose editor is already gone.
+    if (!isCurrentProjectLoad(loadId) || !generationCurrent()) {
+      await abortPreInstall()
+      for (const url of probedUrls) URL.revokeObjectURL(url)
+      return { status: 'cancelled', warnings: [] }
+    }
     const pause = await pauseOtherAutosaveTabs()
     // Record the request before checking the result: tabs that acknowledged
     // must be resumed even when another tab timed out.
     pauseRequestId = pause.requestId
+    if (!isCurrentProjectLoad(loadId) || !generationCurrent()) {
+      await abortPreInstall()
+      for (const url of probedUrls) URL.revokeObjectURL(url)
+      return { status: 'cancelled', warnings: [] }
+    }
     if (!pause.ok) throw new BundleImportError(pause.reason)
 
     preparedLock = await ensureProjectLock(doc, { forInstall: true })
-    if (!preparedLock || !isCurrentProjectLoad(loadId)) {
+    if (!preparedLock || !isCurrentProjectLoad(loadId) || !generationCurrent()) {
       await abortPreInstall()
       for (const url of probedUrls) URL.revokeObjectURL(url)
       return { status: 'cancelled', warnings: [] }
@@ -1435,7 +1524,7 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
 
     const activity = await beginMediaActivityWhenIdle()
     activityStarted = true
-    if (!isCurrentProjectLoad(loadId)) {
+    if (!isCurrentProjectLoad(loadId) || !generationCurrent()) {
       await abortPreInstall()
       for (const url of probedUrls) URL.revokeObjectURL(url)
       return { status: 'cancelled', warnings: [] }
@@ -1463,12 +1552,22 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
       hadInstallClaims = await hasAnyInstallClaims()
     }
     for (const pair of media) {
+      if (importStale()) {
+        await abortPreInstall()
+        for (const url of probedUrls) URL.revokeObjectURL(url)
+        return { status: 'cancelled', warnings: [] }
+      }
       await writeMediaFile(doc.project.id, pair.entry.sha256, pair.asset.file!, 'media')
     }
     for (const font of fonts) {
+      if (importStale()) {
+        await abortPreInstall()
+        for (const url of probedUrls) URL.revokeObjectURL(url)
+        return { status: 'cancelled', warnings: [] }
+      }
       await writeMediaFile(doc.project.id, font.entry.sha256, font.file, 'fonts')
     }
-    if (!isCurrentProjectLoad(loadId)) {
+    if (!isCurrentProjectLoad(loadId) || !generationCurrent()) {
       await abortPreInstall()
       for (const url of probedUrls) URL.revokeObjectURL(url)
       return { status: 'cancelled', warnings: [] }
@@ -1492,7 +1591,7 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
     claimId = await writeMediaClaim(doc.project.id, collectMediaHashes(hydrated), installId)
     const stagedFonts = await stageProjectFontFaces(hydrated, activity)
     warnings.push(...stagedFonts.warnings)
-    if (!isCurrentProjectLoad(loadId)) {
+    if (!isCurrentProjectLoad(loadId) || !generationCurrent()) {
       await abortPreInstall()
       for (const url of probedUrls) URL.revokeObjectURL(url)
       return { status: 'cancelled', warnings: [] }
@@ -1504,67 +1603,67 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
     installProject(hydrated, stagedFonts)
     installed = true
     installedContext = { projectId: doc.project.id, installId, warnings }
+    // installProject advances the project generation, so this fresh token
+    // identifies the installed project for every post-install check while the
+    // captured coordination generation still identifies this mount.
+    installedToken = currentProjectToken()
+    // The obligation exists from the moment the project is live. A failed
+    // registry append, marker, or slot write must survive teardown and remount,
+    // and only a successful slot write clears it.
+    await markInstallPending(doc.project.id, installId, hadInstallClaims, installedToken?.epoch)
+    if (staleNow(true)) return (await staleImportExit(warnings, true))!
     let recorded = false
     try {
-      recorded = await recordInstallUnderLock(doc.project.id, installId, hadInstallClaims)
+      recorded = await recordInstallUnderLock(
+        doc.project.id,
+        installId,
+        hadInstallClaims,
+        coordinationGeneration,
+      )
     } catch {
       recorded = false
     }
     if (!recorded) {
-      if (useEditorStore.getState().doc.project.id === doc.project.id) {
-        useEditorStore.getState().setAutosaveStatus('error')
-      }
-      await markInstallPending(doc.project.id, installId, hadInstallClaims)
+      if (staleNow(true)) return (await staleImportExit(warnings, true))!
+      useEditorStore.getState().setAutosaveStatus('error')
       // One retry covers both paths: it serializes at fire time, writes the
       // slot only while the imported project is still live, and otherwise
       // finishes the registry append without touching another project's slot.
-      queuePendingInstallRetry(doc.project.id)
+      if (installOwnsPendingRecord()) queuePendingInstallRetry(doc.project.id)
       warnings.push(
         'The project was imported, but its install record could not be saved yet. Autosave will retry; keep this tab open. Closing it before the retry saves can lose the imported project.',
       )
       return { status: 'opened', warnings }
     }
+    if (staleNow(true)) return (await staleImportExit(warnings, true))!
     markAutosaveImported()
     // Another project may have become live while the record was appended. Its
     // slot belongs to that project, so the imported snapshot must not replace
-    // it. The install record is already durable at this point.
-    if (useEditorStore.getState().doc.project.id !== doc.project.id) {
-      return { status: 'opened', warnings }
-    }
+    // it. The pending record is finished without touching the slot.
+    if (staleNow(true)) return (await staleImportExit(warnings, true))!
     let slot: 'saved' | 'read-only' | 'error' | 'superseded' = 'error'
     let writtenDoc: Doc | null = null
     try {
       // Compare the doc reference after the write, not its text: every
       // serialization stamps a fresh `savedAt`, which would read as an edit.
+      // Passing the captured doc also lets the write refuse a stale snapshot
+      // instead of consuming the install or reporting the edited document
+      // saved.
       writtenDoc = useEditorStore.getState().doc
       slot = await writeAutosaveCooperatively(
         JSON.stringify(serializeDoc(writtenDoc)),
         undefined,
         doc.project.id,
         doc.project.id,
+        writtenDoc,
       )
     } catch {
       slot = 'error'
     }
-    if (slot !== 'saved' && slot !== 'superseded') {
-      // Retry from the live doc, not the captured JSON: an edit made while the
-      // write was blocked must not be replaced by this older snapshot.
-      useEditorStore.getState().setAutosaveStatus('error')
-      queuePendingInstallRetry(doc.project.id)
-      warnings.push(
-        'The project was imported, but the shared autosave copy could not be updated yet. Autosave will retry; keep this tab open. Closing it before the retry saves can lose the imported project.',
-      )
-    } else if (slot === 'superseded') {
-      // A newer write for this project won, or another project became live
-      // while this write was queued. A replaced coordination record returns
-      // 'read-only' and takes the retry branch above, so this arm is a genuine
-      // supersession. Only a newer write for this project means this doc saved.
-      if (useEditorStore.getState().doc.project.id === doc.project.id) {
-        const store = useEditorStore.getState()
-        store.setAutosaveStatus('saved')
-        store.markAutosaved()
-      }
-    } else {
+    // The mount can change while the write waits. The pending record survives
+    // for the remount, and this continuation owns nothing else.
+    if (staleNow()) return (await staleImportExit(warnings))!
+    if (slot === 'saved') {
       // This write won, but an edit may have landed while it was in flight.
       // Reporting saved while the live doc differs would mark a newer unsaved
       // document as safe, so report pending and let the scheduled save finish.
@@ -1575,10 +1674,25 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
         store.setAutosaveStatus('saved')
         store.markAutosaved()
       }
+    } else if (slot === 'superseded') {
+      // A superseded write proves nothing about the live document: it may hold
+      // a newer edit, or the install may still be owed. Never report saved from
+      // the project id alone.
+      useEditorStore.getState().setAutosaveStatus('pending')
+      if (installOwnsPendingRecord()) queuePendingInstallRetry(doc.project.id)
+    } else {
+      // Retry from the live doc, not the captured JSON: an edit made while the
+      // write was blocked must not be replaced by this older snapshot.
+      useEditorStore.getState().setAutosaveStatus('error')
+      if (installOwnsPendingRecord()) queuePendingInstallRetry(doc.project.id)
+      warnings.push(
+        'The project was imported, but the shared autosave copy could not be updated yet. Autosave will retry; keep this tab open. Closing it before the retry saves can lose the imported project.',
+      )
     }
     return { status: 'opened', warnings }
   } catch (error) {
     if (installed && installedContext) {
+      if (staleNow()) return (await staleImportExit(installedContext.warnings))!
       // The project already replaced the live doc and the probed URLs are its
       // media now. A bookkeeping failure must not revoke them or report the
       // open as failed: keep the installed project and ask for a save retry.
@@ -1587,21 +1701,17 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
         useEditorStore.getState().setAutosaveStatus('error')
       }
       markAutosaveImported()
-      await markInstallPending(
-        installedContext.projectId,
-        installedContext.installId,
-        hadInstallClaims,
-      )
       // The payload may never have been serialized (or the write never ran):
       // retry from the live doc so clearing the failure completes the registry
-      // append and the slot write with no further edit.
-      queuePendingInstallRetry()
+      // append and the slot write with no further edit. The pending record was
+      // created immediately after the install, so it is not marked again here.
+      if (installOwnsPendingRecord()) queuePendingInstallRetry(installedContext.projectId)
       installedContext.warnings.push(
         'The project was opened, but its save record could not be completed. Autosave will retry; keep this tab open. Closing it before the retry saves can lose the imported project.',
       )
       return { status: 'opened', warnings: installedContext.warnings }
     }
-    const superseded = !installAttempted && !isCurrentProjectLoad(loadId)
+    const superseded = !installAttempted && (!isCurrentProjectLoad(loadId) || !generationCurrent())
     await abortPreInstall()
     for (const url of probedUrls) URL.revokeObjectURL(url)
     if (superseded) return { status: 'cancelled', warnings: [] }

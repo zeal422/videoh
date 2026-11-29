@@ -5,10 +5,13 @@ import {
   AUTOSAVE_LOCK_NAME,
   claimAutosaveOwnership,
   clearAutosave,
+  currentCoordinationGeneration,
+  finishNonLivePendingInstall,
   hasPendingInstall,
   initAutosave,
   initAutosaveCoordination,
   isAutosavePaused,
+  markAutosaveImported,
   markInstallPending,
   pauseOtherAutosaveTabs,
   queueAutosaveRetry,
@@ -17,13 +20,18 @@ import {
   readValidAutosave,
   recordInstallUnderLock,
   releaseAutosaveOwnership,
+  rotateTabIdForTests,
   requireAutosaveImportFence,
   resetAutosaveCoordinationForTests,
   resumeAutosaveTabs,
   setAutosaveCancel,
   writeAutosaveCooperatively,
 } from '../persistence'
-import { readInstalledRegistry, readPendingInstallRecords } from '../media/installed-registry'
+import {
+  readInstalledRegistry,
+  readPendingInstallRecords,
+  writePendingInstallRecord,
+} from '../media/installed-registry'
 import { useEditorStore } from '../store'
 import { createDoc } from '../factories'
 import { parseSerializedDoc, serializeDoc } from '../serialization'
@@ -86,8 +94,27 @@ function writeRecord(record: {
   )
 }
 
-function readRecord(): { tabId: string; epoch: number } {
-  return JSON.parse(storage.get(OWNER_KEY)!) as { tabId: string; epoch: number }
+function readRecord(): { tabId: string; epoch: number; heartbeatAt: number } {
+  return JSON.parse(storage.get(OWNER_KEY)!) as {
+    tabId: string
+    epoch: number
+    heartbeatAt: number
+  }
+}
+
+/**
+ * Seeds a pending install the way a bundle import does: the writing tab owns
+ * the shared slot, which the durable mirror verifies before it replaces the
+ * map. Tests that simulate a reload need the durable copy.
+ */
+async function ownPendingInstall(
+  projectId: string,
+  installId: string,
+  hadInstallClaims = false,
+): Promise<void> {
+  const claim = await claimAutosaveOwnership()
+  expect(claim.ok).toBe(true)
+  await markInstallPending(projectId, installId, hadInstallClaims)
 }
 
 beforeEach(() => {
@@ -471,7 +498,7 @@ describe('autosave ownership (0.28.0)', () => {
       expect(await writeAutosaveCooperatively(json)).toBe('error')
       // The pending install is durable, while its marker and slot are owed.
       expect(readInstalledRegistry()?.['proj_fence_retry']).toContain('install-fence-retry')
-      expect(hasPendingInstall()).toBe(false)
+      expect(hasPendingInstall()).toBe(true)
       expect(readAutosave()).toBeNull()
       failFence = false
       await vi.advanceTimersByTimeAsync(3_100)
@@ -668,6 +695,8 @@ describe('autosave ownership (0.28.0)', () => {
   })
 
   it('writes a pending install record only inside the autosave lock', async () => {
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
     const locks = navigator.locks as unknown as FakeLockManager
     let release!: () => void
     const hold = new Promise<void>((resolve) => {
@@ -2880,7 +2909,7 @@ describe('autosave IndexedDB fallback (0.29.0)', () => {
   })
 
   it('writes the durable pending marker when coordination is available', async () => {
-    await expect(markInstallPending('proj_a', 'install-test-1')).resolves.toBeUndefined()
+    await ownPendingInstall('proj_a', 'install-test-1')
     expect(hasPendingInstall()).toBe(true)
     expect(readPendingInstallRecords()).toEqual([
       { projectId: 'proj_a', installId: 'install-test-1', hadInstallClaims: false },
@@ -3820,7 +3849,7 @@ describe('autosave branch matrix (0.29.0)', () => {
     vi.useFakeTimers()
     const live = createDoc()
     useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
-    await markInstallPending('proj_other', 'install-other-1')
+    await ownPendingInstall('proj_other', 'install-other-1')
     expect(readPendingInstallRecords()).toContainEqual({
       projectId: 'proj_other',
       installId: 'install-other-1',
@@ -3866,7 +3895,7 @@ describe('autosave branch matrix (0.29.0)', () => {
     useEditorStore.setState({
       doc: { ...live, project: { ...live.project, id: 'proj_pending_2' } },
     })
-    await markInstallPending('proj_pending_2', 'install-live-2')
+    await ownPendingInstall('proj_pending_2', 'install-live-2')
     const attempted: string[] = []
     let registryAtSlotWrite: string[] | null = null
     vi.stubGlobal('localStorage', {
@@ -3889,8 +3918,14 @@ describe('autosave branch matrix (0.29.0)', () => {
       expect(attempted).toContain(AUTOSAVE_KEY)
       expect(registryAtSlotWrite).toContain('install-live-2')
       expect(readAutosave()).toBeNull()
-      expect(hasPendingInstall()).toBe(false)
-      expect(readPendingInstallRecords()).toEqual([])
+      // The registry append alone does not finish the obligation: the slot
+      // write is still owed, so the record survives the failure.
+      expect(hasPendingInstall()).toBe(true)
+      expect(readPendingInstallRecords()).toContainEqual({
+        projectId: 'proj_pending_2',
+        installId: 'install-live-2',
+        hadInstallClaims: false,
+      })
     } finally {
       cleanup()
     }
@@ -3999,7 +4034,7 @@ describe('autosave branch matrix (0.29.0)', () => {
       },
     })
     try {
-      queuePendingInstallRetry('proj_live')
+      queuePendingInstallRetry('proj_live', undefined, undefined, true)
       await vi.advanceTimersByTimeAsync(3_100)
       // The other project's append succeeded and was cleared, then the live
       // slot write failed with no pending install left to retry.
@@ -4400,7 +4435,7 @@ describe('autosave branch matrix (0.29.0)', () => {
     try {
       const live = createDoc()
       useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
-      await markInstallPending('proj_other', 'install-no-serial')
+      await ownPendingInstall('proj_other', 'install-no-serial')
       vi.stubGlobal('navigator', {})
       vi.stubGlobal('indexedDB', undefined)
       queuePendingInstallRetry('proj_other')
@@ -5635,6 +5670,1925 @@ describe('autosave transient handoff (0.29.6)', () => {
     } finally {
       autosave()
       coordination()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('autosave pending-install lifetime (0.31.0)', () => {
+  it('recovers a live pending install after registration, slot failure, teardown, and remount', async () => {
+    vi.useFakeTimers()
+    let stopCoordination: (() => void) | null = null
+    let stopAutosave: (() => void) | null = null
+    let failSlot = true
+    try {
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (failSlot && key === AUTOSAVE_KEY) throw new Error('quota')
+          storage.set(key, value)
+        },
+      })
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_recover' } },
+        autosaveStatus: 'idle',
+      })
+      await ownPendingInstall('proj_recover', 'install-recover')
+      stopCoordination = initAutosaveCoordination()
+      stopAutosave = initAutosave()
+      await vi.advanceTimersByTimeAsync(3_100)
+      // The registry append landed before the failed slot write, and the
+      // registry append alone does not finish the obligation.
+      expect(readInstalledRegistry()?.['proj_recover']).toContain('install-recover')
+      expect(readAutosave()).toBeNull()
+      expect(hasPendingInstall()).toBe(true)
+      // Teardown cancels the queued retry.
+      stopAutosave()
+      stopAutosave = null
+      stopCoordination()
+      stopCoordination = null
+      failSlot = false
+      // Remount restores the durable record and saves with no further edit.
+      stopCoordination = initAutosaveCoordination()
+      stopAutosave = initAutosave()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).not.toBeNull()
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_recover')
+      expect(hasPendingInstall()).toBe(false)
+      expect(useEditorStore.getState().autosaveStatus).toBe('saved')
+    } finally {
+      stopAutosave?.()
+      stopCoordination?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a stale owner write against a newer durable pending record', async () => {
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    if (!claim.ok) return
+    // The current owner already has a newer install pending for this project.
+    expect(
+      writePendingInstallRecord({
+        projectId: 'proj_stale_owner',
+        installId: 'install-newer-owner',
+        hadInstallClaims: false,
+      }),
+    ).toBe(true)
+    // Another tab took over the slot with a newer epoch.
+    writeRecord({ tabId: 'other-tab', epoch: claim.epoch + 1 })
+    await markInstallPending('proj_stale_owner', 'install-stale-owner')
+    // The stale callback must not replace or delete the owner's durable record.
+    expect(readPendingInstallRecords()).toEqual([
+      {
+        projectId: 'proj_stale_owner',
+        installId: 'install-newer-owner',
+        hadInstallClaims: false,
+      },
+    ])
+    expect(hasPendingInstall()).toBe(true)
+  })
+
+  it('keeps the in-memory fallback when the owner record is missing', async () => {
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    storage.delete(OWNER_KEY)
+    await markInstallPending('proj_missing_owner', 'install-missing-owner')
+    expect(hasPendingInstall()).toBe(true)
+    expect(readPendingInstallRecords()).toEqual([])
+  })
+
+  it('lets the current owner replace an older durable pending id', async () => {
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    await markInstallPending('proj_replace', 'install-old', true)
+    await markInstallPending('proj_replace', 'install-new', false)
+    expect(readPendingInstallRecords()).toEqual([
+      { projectId: 'proj_replace', installId: 'install-new', hadInstallClaims: false },
+    ])
+  })
+
+  it('allocates a fresh sequence for a live pending pass after a newer commit', async () => {
+    vi.useFakeTimers()
+    const cleanup = initAutosaveCoordination()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_seq' } } })
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      // A newer write commits at a sequence far above the retry's stored one.
+      expect(await writeAutosaveCooperatively(json, 100)).toBe('saved')
+      await markInstallPending('proj_seq', 'install-seq')
+      const fresh = {
+        ...live,
+        project: { ...live.project, id: 'proj_seq', name: 'Fresh sequence content' },
+      }
+      useEditorStore.setState({ doc: fresh })
+      queuePendingInstallRetry('proj_seq', 1)
+      await vi.advanceTimersByTimeAsync(3_100)
+      // The live pass serializes the current document, so it allocates a
+      // current sequence instead of looping on the superseded one. The newer
+      // name proves this write landed instead of the seq-100 seed.
+      expect(hasPendingInstall()).toBe(false)
+      expect(readPendingInstallRecords()).toEqual([])
+      expect(parseSerializedDoc(readAutosave()!).doc.project.name).toBe('Fresh sequence content')
+      expect(useEditorStore.getState().autosaveStatus).toBe('saved')
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives an install inserted during another install fifth attempt a fresh chain', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      await markInstallPending('proj_a', 'install-a')
+      let registryWrites = 0
+      let inserted = false
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key.includes('installed-installs')) {
+            registryWrites += 1
+            if (registryWrites === 5) {
+              inserted = true
+              // The newer install arrives during the older install's fifth
+              // attempt, after its registry write started.
+              void markInstallPending('proj_b', 'install-b')
+            }
+            if (registryWrites <= 5) throw new Error('quota')
+          }
+          storage.set(key, value)
+        },
+      })
+      queuePendingInstallRetry('proj_a')
+      for (let pass = 0; pass < 6; pass += 1) {
+        await vi.advanceTimersByTimeAsync(3_100)
+      }
+      expect(inserted).toBe(true)
+      // The older install stays capped and durable, while the newer install
+      // receives its own budget and completes.
+      expect(readInstalledRegistry()?.['proj_b']).toContain('install-b')
+      expect(hasPendingInstall()).toBe(true)
+      expect(readPendingInstallRecords()).toEqual([
+        { projectId: 'proj_a', installId: 'install-a', hadInstallClaims: false },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts fail-closed pending attempts and stops at the cap', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
+      await markInstallPending('proj_closed', 'install-closed')
+      vi.stubGlobal('navigator', {})
+      vi.stubGlobal('indexedDB', undefined)
+      queuePendingInstallRetry('proj_closed')
+      for (let pass = 0; pass < 6; pass += 1) {
+        await vi.advanceTimersByTimeAsync(3_100)
+      }
+      // Restoring serialization must not buy the capped install another try.
+      vi.stubGlobal('navigator', { locks: new FakeLockManager() })
+      queuePendingInstallRetry('proj_closed')
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.['proj_closed']).toBeUndefined()
+      expect(hasPendingInstall()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retains a pending install for its slot when the project becomes live during bookkeeping', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
+      await markInstallPending('proj_target', 'install-target')
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      queuePendingInstallRetry('proj_target')
+      // The retry fires and waits for the section while the project is not
+      // live yet.
+      await vi.advanceTimersByTimeAsync(3_100)
+      // A running pass keeps its object and timer: a new request must not
+      // preempt it, because the completion rescans the map.
+      queuePendingInstallRetry('proj_target')
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_target' } },
+      })
+      release()
+      await held
+      // The registry append was skipped for the newly live install; the next
+      // pass writes its slot and clears it.
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_target')
+      expect(hasPendingInstall()).toBe(false)
+      expect(readPendingInstallRecords()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not arm a retry after the mount is torn down', async () => {
+    vi.useFakeTimers()
+    let stop: (() => void) | null = null
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_disposed' } },
+      })
+      await markInstallPending('proj_disposed', 'install-disposed')
+      stop = initAutosaveCoordination()
+      stop()
+      stop = null
+      // An in-flight import can finish after teardown and still ask for a
+      // retry. The record survives for the remount; the timer must not.
+      queuePendingInstallRetry('proj_disposed')
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(9_100)
+      expect(readAutosave()).toBeNull()
+      expect(hasPendingInstall()).toBe(true)
+    } finally {
+      stop?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('returns clear outcomes for missing and replaced pending records', async () => {
+    await expect(
+      finishNonLivePendingInstall({
+        projectId: 'proj_absent',
+        installId: 'install-absent',
+        hadInstallClaims: false,
+      }),
+    ).resolves.toBe('cleared')
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    await ownPendingInstall('proj_owner', 'install-current')
+    await expect(
+      finishNonLivePendingInstall({
+        projectId: 'proj_owner',
+        installId: 'install-older',
+        hadInstallClaims: false,
+      }),
+    ).resolves.toBe('replaced')
+    expect(hasPendingInstall()).toBe(true)
+  })
+
+  it('fails non-live bookkeeping closed when a serializing section is unavailable', async () => {
+    await markInstallPending('proj_closed_helper', 'install-closed-helper')
+    vi.stubGlobal('navigator', {})
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const request: { onerror?: () => void } = {}
+        queueMicrotask(() => request.onerror?.())
+        return request
+      },
+    })
+    const pending = {
+      projectId: 'proj_closed_helper',
+      installId: 'install-closed-helper',
+      hadInstallClaims: false,
+    }
+    await expect(finishNonLivePendingInstall(pending)).resolves.toBe('append-failed')
+    // A record that is already gone is not a persistence invocation at all.
+    await expect(
+      finishNonLivePendingInstall({
+        projectId: 'proj_gone',
+        installId: 'install-gone',
+        hadInstallClaims: false,
+      }),
+    ).resolves.toBe('replaced')
+  })
+
+  it('reports a stale generation when the mount changes while bookkeeping waits', async () => {
+    vi.useFakeTimers()
+    try {
+      await markInstallPending('proj_stale_gen', 'install-stale-gen')
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      const pending = {
+        projectId: 'proj_stale_gen',
+        installId: 'install-stale-gen',
+        hadInstallClaims: false,
+      }
+      const outcome = finishNonLivePendingInstall(pending)
+      await Promise.resolve()
+      await Promise.resolve()
+      resetAutosaveCoordinationForTests()
+      release()
+      await held
+      await expect(outcome).resolves.toBe('stale-generation')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a capped install without consuming another attempt', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      await markInstallPending('proj_capped_helper', 'install-capped-helper')
+      let registryWrites = 0
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key.includes('installed-installs')) {
+            registryWrites += 1
+            throw new Error('quota')
+          }
+          storage.set(key, value)
+        },
+      })
+      queuePendingInstallRetry('proj_capped_helper')
+      for (let pass = 0; pass < 5; pass += 1) {
+        await vi.advanceTimersByTimeAsync(3_100)
+      }
+      expect(registryWrites).toBe(5)
+      await expect(
+        finishNonLivePendingInstall({
+          projectId: 'proj_capped_helper',
+          installId: 'install-capped-helper',
+          hadInstallClaims: false,
+        }),
+      ).resolves.toBe('append-failed')
+      // A capped record must not attempt a sixth append: both the cap check
+      // and the registry write count stay where the fifth pass left them.
+      expect(registryWrites).toBe(5)
+      expect(hasPendingInstall()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rechecks the cap at the charge boundary for concurrent bookkeeping', async () => {
+    const live = createDoc()
+    useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    await markInstallPending('proj_race_capped', 'install-race-capped')
+    let registryWrites = 0
+    vi.stubGlobal('localStorage', {
+      ...localStorageMock,
+      setItem: (key: string, value: string) => {
+        if (key.includes('installed-installs')) {
+          registryWrites += 1
+          throw new Error('quota')
+        }
+        storage.set(key, value)
+      },
+    })
+    const record = {
+      projectId: 'proj_race_capped',
+      installId: 'install-race-capped',
+      hadInstallClaims: false,
+    }
+    // Four failed bookkeeping calls leave the fifth attempt.
+    for (let pass = 0; pass < 4; pass += 1) {
+      await expect(finishNonLivePendingInstall(record)).resolves.toBe('append-failed')
+    }
+    expect(registryWrites).toBe(4)
+    // Hold the section so both calls pass the entry check at four attempts.
+    const locks = navigator.locks as unknown as FakeLockManager
+    let release!: () => void
+    const hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+    const first = finishNonLivePendingInstall(record)
+    const second = finishNonLivePendingInstall(record)
+    release()
+    await held
+    await expect(first).resolves.toBe('append-failed')
+    await expect(second).resolves.toBe('append-failed')
+    // The fifth attempt appends once; the stale second call must not charge a
+    // sixth or write a sixth registry record.
+    expect(registryWrites).toBe(5)
+    expect(hasPendingInstall()).toBe(true)
+  })
+
+  it('keeps a live slot retry when the fence fails and only capped installs remain', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      const liveDoc = { ...live, project: { ...live.project, id: 'proj_fence_slot' } }
+      useEditorStore.setState({ doc: liveDoc })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      await markInstallPending('proj_fence_capped', 'install-fence-capped')
+      // Fail five registry appends so the only remaining obligation is B's slot.
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key.includes('installed-installs')) throw new Error('quota')
+          storage.set(key, value)
+        },
+      })
+      for (let pass = 0; pass < 5; pass += 1) {
+        await finishNonLivePendingInstall({
+          projectId: 'proj_fence_capped',
+          installId: 'install-fence-capped',
+          hadInstallClaims: false,
+        })
+      }
+      expect(hasPendingInstall()).toBe(true)
+      // Restore registry storage and fail only the import marker.
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key === IMPORT_KEY) throw new Error('quota')
+          storage.set(key, value)
+        },
+      })
+      requireAutosaveImportFence('proj_fence_slot')
+      const json = JSON.stringify(serializeDoc(liveDoc))
+      await expect(writeAutosaveCooperatively(json)).resolves.toBe('error')
+      expect(readAutosave()).toBeNull()
+      // A slot-only retry is armed even though no registry work is eligible.
+      vi.stubGlobal('localStorage', localStorageMock)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_fence_slot')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('carries a slot request made during a running pending pass to its successor', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      const liveDoc = { ...live, project: { ...live.project, id: 'proj_next_slot' } }
+      useEditorStore.setState({ doc: liveDoc })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      await markInstallPending('proj_next_registry', 'install-next-registry')
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      queuePendingInstallRetry('proj_next_registry')
+      // The pass runs and waits for the section on the other project.
+      await vi.advanceTimersByTimeAsync(3_100)
+      // The live project now owes a slot with no pending record to rescan.
+      queuePendingInstallRetry('proj_next_slot', 7, undefined, true)
+      // A second request without a sequence must still be preserved.
+      queuePendingInstallRetry('proj_next_slot', undefined, undefined, true)
+      release()
+      await held
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_next_slot')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not let a same-id replacement consume an older install record', async () => {
+    const live = createDoc()
+    const projectDoc = { ...live, project: { ...live.project, id: 'proj_epoch' } }
+    useEditorStore.setState({ doc: projectDoc })
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    const epoch = useEditorStore.getState().projectEpoch
+    await markInstallPending('proj_epoch', 'install-epoch', false, epoch)
+    const replacement = {
+      ...projectDoc,
+      project: { ...projectDoc.project, name: 'Replacement' },
+    }
+    useEditorStore.getState().replaceDoc(replacement)
+    // The replacement's own save writes its slot but must not append or clear
+    // the old install, whose document is no longer live.
+    const json = JSON.stringify(serializeDoc(replacement))
+    await expect(
+      writeAutosaveCooperatively(json, undefined, 'proj_epoch', 'proj_epoch', replacement),
+    ).resolves.toBe('saved')
+    expect(hasPendingInstall()).toBe(true)
+    expect(readInstalledRegistry()?.['proj_epoch']).toBeUndefined()
+    // The import continuation can finish it on the registry-only path.
+    await expect(
+      finishNonLivePendingInstall({
+        projectId: 'proj_epoch',
+        installId: 'install-epoch',
+        hadInstallClaims: false,
+        tokenEpoch: epoch,
+      }),
+    ).resolves.toBe('cleared')
+    expect(readInstalledRegistry()?.['proj_epoch']).toContain('install-epoch')
+    expect(hasPendingInstall()).toBe(false)
+    expect(parseSerializedDoc(readAutosave()!).doc.project.name).toBe('Replacement')
+  })
+
+  it('defers a live pending retry while a transient gesture is active', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      const liveDoc = { ...live, project: { ...live.project, id: 'proj_transient' } }
+      useEditorStore.setState({ doc: liveDoc })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const epoch = useEditorStore.getState().projectEpoch
+      await markInstallPending('proj_transient', 'install-transient', false, epoch)
+      queuePendingInstallRetry('proj_transient')
+      useEditorStore.getState().beginTransient(1)
+      // Five deferrals must not consume the install's five attempts.
+      for (let pass = 0; pass < 5; pass += 1) {
+        await vi.advanceTimersByTimeAsync(3_100)
+      }
+      expect(readAutosave()).toBeNull()
+      expect(hasPendingInstall()).toBe(true)
+      useEditorStore.getState().commitTransient()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_transient')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('caps a slot-only retry per project without closing another project', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      const liveDoc = { ...live, project: { ...live.project, id: 'proj_slot_cap' } }
+      useEditorStore.setState({ doc: liveDoc })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key === AUTOSAVE_KEY) throw new Error('quota')
+          storage.set(key, value)
+        },
+      })
+      queuePendingInstallRetry('proj_slot_cap', undefined, undefined, true)
+      for (let pass = 0; pass < 5; pass += 1) {
+        await vi.advanceTimersByTimeAsync(3_100)
+      }
+      expect(readAutosave()).toBeNull()
+      // Restoring storage does not buy the capped slot another attempt, but
+      // another project's pending append still runs.
+      vi.stubGlobal('localStorage', localStorageMock)
+      await markInstallPending('proj_slot_cap_registry', 'install-slot-cap-registry')
+      queuePendingInstallRetry('proj_slot_cap', undefined, undefined, true)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).toBeNull()
+      expect(readInstalledRegistry()?.['proj_slot_cap_registry']).toContain(
+        'install-slot-cap-registry',
+      )
+      // A successful direct write satisfies the project's earlier slot
+      // obligation, so a later slot-only retry starts with a fresh budget.
+      const saved = useEditorStore.getState().doc
+      await expect(
+        writeAutosaveCooperatively(
+          JSON.stringify(serializeDoc(saved)),
+          undefined,
+          'proj_slot_cap',
+          'proj_slot_cap',
+          saved,
+        ),
+      ).resolves.toBe('saved')
+      const newer = { ...saved, project: { ...saved.project, name: 'After cap' } }
+      useEditorStore.setState({ doc: newer })
+      queuePendingInstallRetry('proj_slot_cap', undefined, undefined, true)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.name).toBe('After cap')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts a fresh payload chain for a different project', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_chain_a' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const jsonA = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        queueAutosaveRetry(jsonA, 1, 'proj_chain_a')
+      }
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_chain_b' } },
+      })
+      const jsonB = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      queueAutosaveRetry(jsonB, 2, 'proj_chain_b')
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_chain_b')
+      expect(storage.has(IMPORT_KEY)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives a same-id replacement a fresh slot budget', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      const projectId = 'proj_slot_epoch'
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: projectId } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key === AUTOSAVE_KEY) throw new Error('quota')
+          storage.set(key, value)
+        },
+      })
+      queuePendingInstallRetry(projectId, undefined, undefined, true)
+      for (let pass = 0; pass < 5; pass += 1) {
+        await vi.advanceTimersByTimeAsync(3_100)
+      }
+      expect(readAutosave()).toBeNull()
+      vi.stubGlobal('localStorage', localStorageMock)
+      const replacement = {
+        ...live,
+        project: { ...live.project, id: projectId, name: 'Replacement document' },
+      }
+      const nextEpoch = useEditorStore.getState().projectEpoch + 1
+      useEditorStore.setState({ doc: replacement, projectEpoch: nextEpoch })
+      queuePendingInstallRetry(projectId, undefined, undefined, true)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.name).toBe('Replacement document')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps slot budgets separate for two live projects', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_slot_budget_a' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key === AUTOSAVE_KEY) throw new Error('quota')
+          storage.set(key, value)
+        },
+      })
+      queuePendingInstallRetry('proj_slot_budget_a', undefined, undefined, true)
+      for (let pass = 0; pass < 5; pass += 1) {
+        await vi.advanceTimersByTimeAsync(3_100)
+      }
+      expect(readAutosave()).toBeNull()
+      vi.stubGlobal('localStorage', localStorageMock)
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_slot_budget_b' } },
+      })
+      queuePendingInstallRetry('proj_slot_budget_b', undefined, undefined, true)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_slot_budget_b')
+      expect(storage.has(IMPORT_KEY)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retires the import fence when a non-live pending record clears', async () => {
+    const live = createDoc()
+    const projectId = 'proj_fence_retire'
+    useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: projectId } } })
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    const staleEpoch = useEditorStore.getState().projectEpoch + 1
+    await markInstallPending(projectId, 'install-fence-retire', false, staleEpoch)
+    requireAutosaveImportFence(projectId)
+    await expect(
+      finishNonLivePendingInstall({
+        projectId,
+        installId: 'install-fence-retire',
+        hadInstallClaims: false,
+        tokenEpoch: staleEpoch,
+      }),
+    ).resolves.toBe('cleared')
+    vi.stubGlobal('localStorage', {
+      ...localStorageMock,
+      setItem: (key: string, value: string) => {
+        if (key === IMPORT_KEY) throw new Error('marker blocked')
+        storage.set(key, value)
+      },
+    })
+    const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+    await expect(
+      writeAutosaveCooperatively(json, 5, undefined, projectId, useEditorStore.getState().doc),
+    ).resolves.toBe('saved')
+  })
+
+  it('does not arm a retry when coordination is disposed', async () => {
+    vi.useFakeTimers()
+    const cleanup = initAutosaveCoordination()
+    try {
+      cleanup()
+      const before = vi.getTimerCount()
+      const live = createDoc()
+      const json = JSON.stringify(
+        serializeDoc({ ...live, project: { ...live.project, id: 'proj_disposed' } }),
+      )
+      queueAutosaveRetry(json, 1, 'proj_disposed')
+      expect(vi.getTimerCount()).toBe(before)
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
+  it('retains a live record when the fail-closed section cannot run', async () => {
+    const live = createDoc()
+    const projectId = 'proj_failclosed_live'
+    useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: projectId } } })
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    await markInstallPending(projectId, 'install-failclosed-live')
+    vi.stubGlobal('navigator', {})
+    vi.stubGlobal('indexedDB', undefined)
+    await expect(
+      finishNonLivePendingInstall({
+        projectId,
+        installId: 'install-failclosed-live',
+        hadInstallClaims: false,
+      }),
+    ).resolves.toBe('retained-live')
+    expect(readInstalledRegistry()?.[projectId]).toBeUndefined()
+    expect(hasPendingInstall()).toBe(true)
+  })
+
+  it('retains a live record when the section request is rejected', async () => {
+    const live = createDoc()
+    const projectId = 'proj_rejected_live'
+    useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: projectId } } })
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    await markInstallPending(projectId, 'install-rejected-live')
+    vi.stubGlobal('navigator', {
+      locks: { request: () => Promise.reject(new Error('lock request failed')) },
+    })
+    await expect(
+      finishNonLivePendingInstall({
+        projectId,
+        installId: 'install-rejected-live',
+        hadInstallClaims: false,
+      }),
+    ).resolves.toBe('retained-live')
+    expect(readInstalledRegistry()?.[projectId]).toBeUndefined()
+    expect(hasPendingInstall()).toBe(true)
+  })
+
+  it('returns replaced for a fail-closed older install', async () => {
+    const live = createDoc()
+    const projectId = 'proj_failclosed_replaced'
+    useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: projectId } } })
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    await markInstallPending(projectId, 'install-old')
+    await markInstallPending(projectId, 'install-new')
+    vi.stubGlobal('navigator', {})
+    vi.stubGlobal('indexedDB', undefined)
+    await expect(
+      finishNonLivePendingInstall({
+        projectId,
+        installId: 'install-old',
+        hadInstallClaims: false,
+      }),
+    ).resolves.toBe('replaced')
+    expect(readInstalledRegistry()?.[projectId]).toBeUndefined()
+  })
+
+  it('defers a non-live record owned by a fresh peer', async () => {
+    const live = createDoc()
+    const projectId = 'proj_peer_owner'
+    useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: projectId } } })
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    const staleEpoch = useEditorStore.getState().projectEpoch + 1
+    await markInstallPending(projectId, 'install-peer-owner', false, staleEpoch)
+    rotateTabIdForTests()
+    const record = {
+      projectId,
+      installId: 'install-peer-owner',
+      hadInstallClaims: false,
+      tokenEpoch: staleEpoch,
+    }
+    await expect(finishNonLivePendingInstall(record)).resolves.toBe('retained-owner')
+    expect(readInstalledRegistry()?.[projectId]).toBeUndefined()
+    expect(hasPendingInstall()).toBe(true)
+    storage.delete(OWNER_KEY)
+    await expect(finishNonLivePendingInstall(record)).resolves.toBe('cleared')
+    expect(readInstalledRegistry()?.[projectId]).toContain('install-peer-owner')
+    expect(hasPendingInstall()).toBe(false)
+  })
+
+  it('defers a slot-only retry while a restore banner is open', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      const projectId = 'proj_restore_banner'
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: projectId } },
+        pendingRestore: { doc: live, warnings: [] },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      expect(useEditorStore.getState().pendingRestore).not.toBeNull()
+      queuePendingInstallRetry(projectId, undefined, undefined, true)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).toBeNull()
+      useEditorStore.setState({ pendingRestore: null })
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe(projectId)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('converts a failed payload retry into a pending pass when registry work remains', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_payload_live' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      await markInstallPending('proj_payload_registry', 'install-payload-registry')
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key === AUTOSAVE_KEY) throw new Error('quota')
+          storage.set(key, value)
+        },
+      })
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      queueAutosaveRetry(json, undefined, 'proj_payload_live')
+      await vi.advanceTimersByTimeAsync(3_100)
+      // The failed slot write converts to a pending pass, which appends the
+      // other project's eligible record even though its own slot still fails.
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.['proj_payload_registry']).toContain(
+        'install-payload-registry',
+      )
+      expect(readAutosave()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a write after the mount is torn down', async () => {
+    const stop = initAutosaveCoordination()
+    stop()
+    await expect(writeAutosaveCooperatively('{"after":true}')).resolves.toBe('read-only')
+    expect(readAutosave()).toBeNull()
+  })
+
+  it('retries an ordinary slot write with no pending install when its fence fails', async () => {
+    vi.useFakeTimers()
+    const live = createDoc()
+    useEditorStore.setState({
+      doc: { ...live, project: { ...live.project, id: 'proj_fence_plain' } },
+    })
+    requireAutosaveImportFence('proj_fence_plain')
+    let failFence = true
+    vi.stubGlobal('localStorage', {
+      ...localStorageMock,
+      setItem: (key: string, value: string) => {
+        if (failFence && key === IMPORT_KEY) throw new Error('quota')
+        storage.set(key, value)
+      },
+    })
+    const cleanup = initAutosaveCoordination()
+    try {
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      expect(await writeAutosaveCooperatively(json)).toBe('error')
+      failFence = false
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(storage.get(IMPORT_KEY)).toBeTruthy()
+      expect(readAutosave()).not.toBeNull()
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
+  it('reschedules a combined pending retry after a superseding live save', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('BroadcastChannel', undefined)
+    const live = createDoc()
+    useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_combo' } } })
+    await markInstallPending('proj_combo_other', 'install-combo')
+    const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+    queueAutosaveRetry(json, 1, 'proj_combo')
+    const cleanup = initAutosaveCoordination()
+    try {
+      expect(await writeAutosaveCooperatively(json, 2)).toBe('saved')
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.['proj_combo_other']).toContain('install-combo')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not mirror a pending record that a newer install replaced', async () => {
+    const pendingWrites: string[] = []
+    vi.stubGlobal('localStorage', {
+      ...localStorageMock,
+      setItem: (key: string, value: string) => {
+        if (key === 'web-video-editor:pending-install:v1') pendingWrites.push(value)
+        storage.set(key, value)
+      },
+    })
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    const locks = navigator.locks as unknown as FakeLockManager
+    let release!: () => void
+    const hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+    // Two installs for the same project queue their mirrors back to back. The
+    // older mirror must observe the newer record and write nothing.
+    const first = markInstallPending('proj_replace_mid', 'install-first')
+    const second = markInstallPending('proj_replace_mid', 'install-second', true)
+    release()
+    await held
+    await Promise.all([first, second])
+    // The stale mirror never writes its record; a final-map check alone would
+    // pass even if the second write overwrote a first one.
+    expect(pendingWrites.every((value) => !value.includes('install-first'))).toBe(true)
+    expect(readPendingInstallRecords()).toEqual([
+      { projectId: 'proj_replace_mid', installId: 'install-second', hadInstallClaims: true },
+    ])
+  })
+
+  it('leaves a queued pending pass untouched when asked with no target', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
+      await markInstallPending('proj_merge', 'install-merge')
+      queuePendingInstallRetry('proj_merge')
+      // A no-target request keeps the queued pass and its timer.
+      queuePendingInstallRetry()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.['proj_merge']).toContain('install-merge')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a live slot target when a non-live pending pass is queued', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_target_live' } },
+      })
+      await ownPendingInstall('proj_target_other', 'install-target-other')
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      queueAutosaveRetry(json, 1, 'proj_target_live')
+      queuePendingInstallRetry('proj_target_other')
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.['proj_target_other']).toContain('install-target-other')
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_target_live')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a live slot target when a non-live target follows it', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_target_live_2' } },
+      })
+      await ownPendingInstall('proj_target_b', 'install-target-b')
+      queuePendingInstallRetry('proj_target_live_2', undefined, undefined, true)
+      await ownPendingInstall('proj_target_c', 'install-target-c')
+      queuePendingInstallRetry('proj_target_c')
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.['proj_target_b']).toContain('install-target-b')
+      expect(readInstalledRegistry()?.['proj_target_c']).toContain('install-target-c')
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_target_live_2')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('lets a live request replace a queued non-live target', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_target_live_3' } },
+      })
+      await ownPendingInstall('proj_target_b2', 'install-target-b2')
+      queuePendingInstallRetry('proj_target_b2')
+      queuePendingInstallRetry('proj_target_live_3', undefined, undefined, true)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.['proj_target_b2']).toContain('install-target-b2')
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_target_live_3')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not charge a remounted install for a stale pre-entry rejection', async () => {
+    await markInstallPending('proj_remount', 'install-remount')
+    const pending = {
+      projectId: 'proj_remount',
+      installId: 'install-remount',
+      hadInstallClaims: false,
+    }
+    let rejectLock!: (error: Error) => void
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: () =>
+          new Promise<never>((_resolve, reject) => {
+            rejectLock = reject
+          }),
+      },
+    })
+    const stale = finishNonLivePendingInstall(pending)
+    vi.stubGlobal('navigator', { locks: new FakeLockManager() })
+    resetAutosaveCoordinationForTests()
+    await markInstallPending('proj_remount', 'install-remount')
+    rejectLock(new Error('lock request failed'))
+    await expect(stale).resolves.toBe('stale-generation')
+    // The stale rejection must not consume one of the remount's five attempts:
+    // four fail-closed invocations leave the fifth to complete the append.
+    vi.stubGlobal('navigator', {})
+    vi.stubGlobal('indexedDB', undefined)
+    for (let pass = 0; pass < 4; pass += 1) {
+      await expect(finishNonLivePendingInstall(pending)).resolves.toBe('append-failed')
+    }
+    vi.stubGlobal('navigator', { locks: new FakeLockManager() })
+    await expect(finishNonLivePendingInstall(pending)).resolves.toBe('cleared')
+    expect(readInstalledRegistry()?.['proj_remount']).toContain('install-remount')
+  })
+
+  it('skips a snapshot record that a newer install replaced mid-pass', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
+      await markInstallPending('proj_a', 'install-a')
+      await markInstallPending('proj_b', 'install-b')
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      queuePendingInstallRetry('proj_a')
+      // The pass snapshots both records, then waits for the section on A.
+      await vi.advanceTimersByTimeAsync(3_100)
+      const replacement = markInstallPending('proj_b', 'install-b2')
+      release()
+      await held
+      await replacement
+      await vi.advanceTimersByTimeAsync(0)
+      // A was appended; the replaced B is skipped from the stale snapshot.
+      expect(readInstalledRegistry()?.['proj_a']).toContain('install-a')
+      expect(readInstalledRegistry()?.['proj_b'] ?? []).not.toContain('install-b')
+      expect(hasPendingInstall()).toBe(true)
+      // The successor consumes the newer B record.
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.['proj_b']).toContain('install-b2')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops a pass whose coordination is reset while bookkeeping waits', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
+      await markInstallPending('proj_reset_pass', 'install-reset-pass')
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      queuePendingInstallRetry('proj_reset_pass')
+      await vi.advanceTimersByTimeAsync(3_100)
+      resetAutosaveCoordinationForTests()
+      release()
+      await held
+      await vi.advanceTimersByTimeAsync(9_100)
+      // The replaced coordination owns no slot write, registry append, or
+      // successor timer.
+      expect(readAutosave()).toBeNull()
+      expect(storage.get(IMPORT_KEY)).toBeUndefined()
+      expect(readInstalledRegistry()?.['proj_reset_pass'] ?? []).not.toContain('install-reset-pass')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports no slot for a project that changed during its live pass', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_switch' } },
+      })
+      await markInstallPending('proj_switch', 'install-switch')
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      queuePendingInstallRetry('proj_switch')
+      // The pass serializes its snapshot, then waits for the section.
+      await vi.advanceTimersByTimeAsync(3_100)
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_other' } },
+      })
+      release()
+      await held
+      await vi.advanceTimersByTimeAsync(0)
+      // The stale snapshot cannot write or clear the changed project's slot,
+      // and the captured obligation stays pending for the successor.
+      expect(readAutosave()).toBeNull()
+      expect(hasPendingInstall()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a safe stale durable record when the clear is refused after a save', async () => {
+    vi.useFakeTimers()
+    let cleanup: (() => void) | null = null
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_clear_fail' } },
+        autosaveStatus: 'idle',
+      })
+      await ownPendingInstall('proj_clear_fail', 'install-clear-fail')
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        removeItem: (key: string) => {
+          if (key === 'web-video-editor:pending-install:v1') throw new Error('blocked')
+          storage.delete(key)
+        },
+        setItem: (key: string, value: string) => {
+          if (key === 'web-video-editor:pending-install:v1') throw new Error('blocked')
+          storage.set(key, value)
+        },
+      })
+      cleanup = initAutosave()
+      await vi.advanceTimersByTimeAsync(3_100)
+      // The slot saved and the in-memory obligation cleared, so this tab's
+      // clean gate opens. The refused durable clear leaves a safe record that
+      // a later start retries idempotently.
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_clear_fail')
+      expect(hasPendingInstall()).toBe(false)
+      expect(readPendingInstallRecords()).toContainEqual({
+        projectId: 'proj_clear_fail',
+        installId: 'install-clear-fail',
+        hadInstallClaims: false,
+      })
+    } finally {
+      cleanup?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('arms a pending successor when a payload retry completes with pending work', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: 'proj_live' } } })
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+          if (key === AUTOSAVE_KEY) {
+            // A pending install arrives after the payload slot section commits
+            // but before the retry's completion microtask runs.
+            queueMicrotask(() => {
+              void markInstallPending('proj_inserted', 'install-inserted')
+            })
+          }
+        },
+      })
+      queueAutosaveRetry(json)
+      await vi.advanceTimersByTimeAsync(3_100)
+      for (let i = 0; i < 20; i += 1) await Promise.resolve()
+      // The payload slot is saved, but the inserted record still owes its
+      // registry append and has no timer of its own.
+      expect(hasPendingInstall()).toBe(true)
+      expect(readInstalledRegistry()?.['proj_inserted']).toBeUndefined()
+      // The completion rescans the map and arms the pending successor.
+      await vi.advanceTimersByTimeAsync(3_100)
+      for (let i = 0; i < 20; i += 1) await Promise.resolve()
+      expect(readInstalledRegistry()?.['proj_inserted']).toContain('install-inserted')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('lets a replacement slot retry past a capped stale-epoch record', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_epoch_slot' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const liveEpoch = useEditorStore.getState().projectEpoch
+      await markInstallPending('proj_epoch_slot', 'install-stale-epoch', false, liveEpoch + 1)
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key.includes('installed-installs')) throw new Error('quota')
+          storage.set(key, value)
+        },
+      })
+      const stale = {
+        projectId: 'proj_epoch_slot',
+        installId: 'install-stale-epoch',
+        hadInstallClaims: false,
+        tokenEpoch: liveEpoch + 1,
+      }
+      for (let pass = 0; pass < 5; pass += 1) {
+        await expect(finishNonLivePendingInstall(stale)).resolves.toBe('append-failed')
+      }
+      vi.stubGlobal('localStorage', localStorageMock)
+      queuePendingInstallRetry('proj_epoch_slot', undefined, undefined, true)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_epoch_slot')
+      expect(hasPendingInstall()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not write a live slot from a bare queued project id', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_bare_target' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      await markInstallPending('proj_bare_registry', 'install-bare-registry')
+      queuePendingInstallRetry('proj_bare_target')
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.['proj_bare_registry']).toContain('install-bare-registry')
+      expect(readAutosave()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refunds a live attempt when a gesture supersedes the write', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_refund' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const epoch = useEditorStore.getState().projectEpoch
+      await markInstallPending('proj_refund', 'install-refund', false, epoch)
+      queuePendingInstallRetry('proj_refund')
+      const locks = navigator.locks as unknown as FakeLockManager
+      for (let pass = 0; pass < 5; pass += 1) {
+        let release!: () => void
+        const hold = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+        await vi.advanceTimersByTimeAsync(3_100)
+        useEditorStore.getState().beginTransient(1)
+        release()
+        await held
+        await vi.advanceTimersByTimeAsync(0)
+        useEditorStore.getState().commitTransient()
+      }
+      expect(readAutosave()).toBeNull()
+      expect(hasPendingInstall()).toBe(true)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_refund')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refunds a live attempt when a peer pause cancels the write', async () => {
+    vi.useFakeTimers()
+    let stop: (() => void) | null = null
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_pause_refund' } },
+      })
+      stop = initAutosaveCoordination()
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      await markInstallPending('proj_pause_refund', 'install-pause-refund')
+      const other = new FakeChannel(AUTOSAVE_CHANNEL_NAME)
+      const locks = navigator.locks as unknown as FakeLockManager
+      const requestSpy = vi.spyOn(locks, 'request')
+      const lockRequests = () =>
+        requestSpy.mock.calls.filter(([name]) => name === AUTOSAVE_LOCK_NAME).length
+      queuePendingInstallRetry('proj_pause_refund')
+      for (let pass = 0; pass < 5; pass += 1) {
+        let releasePass!: () => void
+        const passHold = new Promise<void>((resolve) => {
+          releasePass = resolve
+        })
+        const heldPass = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => passHold)
+        const before = lockRequests()
+        await vi.advanceTimersByTimeAsync(3_100)
+        for (let i = 0; i < 100 && lockRequests() <= before; i += 1) await Promise.resolve()
+        expect(lockRequests()).toBeGreaterThan(before)
+        // The pass has already charged its attempt and is waiting here. Only
+        // now suppress the direct resume save, then interrupt the write.
+        useEditorStore.setState({
+          pendingRestore: { doc: useEditorStore.getState().doc, warnings: [] },
+        })
+        other.postMessage({ type: 'pause', requestId: `pause-refund-${pass}` })
+        expect(isAutosavePaused()).toBe(true)
+        releasePass()
+        await heldPass
+        for (let i = 0; i < 10; i += 1) await Promise.resolve()
+        expect(readAutosave()).toBeNull()
+        expect(hasPendingInstall()).toBe(true)
+        other.postMessage({ type: 'resume', requestId: `pause-refund-${pass}` })
+        expect(isAutosavePaused()).toBe(false)
+        useEditorStore.setState({ pendingRestore: null })
+      }
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_pause_refund')
+      expect(hasPendingInstall()).toBe(false)
+      requestSpy.mockRestore()
+    } finally {
+      stop?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('refunds a slot-only attempt when a peer pause cancels the write', async () => {
+    vi.useFakeTimers()
+    let stop: (() => void) | null = null
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_pause_slot' } },
+      })
+      stop = initAutosaveCoordination()
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const other = new FakeChannel(AUTOSAVE_CHANNEL_NAME)
+      const locks = navigator.locks as unknown as FakeLockManager
+      const requestSpy = vi.spyOn(locks, 'request')
+      const lockRequests = () =>
+        requestSpy.mock.calls.filter(([name]) => name === AUTOSAVE_LOCK_NAME).length
+      queuePendingInstallRetry('proj_pause_slot', undefined, undefined, true)
+      for (let pass = 0; pass < 5; pass += 1) {
+        let releasePass!: () => void
+        const passHold = new Promise<void>((resolve) => {
+          releasePass = resolve
+        })
+        const heldPass = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => passHold)
+        const before = lockRequests()
+        await vi.advanceTimersByTimeAsync(3_100)
+        for (let i = 0; i < 100 && lockRequests() <= before; i += 1) await Promise.resolve()
+        expect(lockRequests()).toBeGreaterThan(before)
+        useEditorStore.setState({
+          pendingRestore: { doc: useEditorStore.getState().doc, warnings: [] },
+        })
+        other.postMessage({ type: 'pause', requestId: `pause-slot-refund-${pass}` })
+        expect(isAutosavePaused()).toBe(true)
+        releasePass()
+        await heldPass
+        for (let i = 0; i < 10; i += 1) await Promise.resolve()
+        expect(readAutosave()).toBeNull()
+        other.postMessage({ type: 'resume', requestId: `pause-slot-refund-${pass}` })
+        expect(isAutosavePaused()).toBe(false)
+        useEditorStore.setState({ pendingRestore: null })
+      }
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_pause_slot')
+      requestSpy.mockRestore()
+    } finally {
+      stop?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps import scope when a gesture requeues a payload retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      const projectId = 'proj_gesture_scope'
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: projectId } } })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      requireAutosaveImportFence(projectId)
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      queueAutosaveRetry(json, 1, projectId, true, true)
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      await vi.advanceTimersByTimeAsync(3_000)
+      useEditorStore.getState().beginTransient(1)
+      release()
+      await held
+      for (let i = 0; i < 10; i += 1) await Promise.resolve()
+      useEditorStore.getState().commitTransient()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).not.toBeNull()
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key === IMPORT_KEY) throw new Error('marker blocked')
+          storage.set(key, value)
+        },
+      })
+      await expect(
+        writeAutosaveCooperatively(json, 2, undefined, projectId, useEditorStore.getState().doc),
+      ).resolves.toBe('saved')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not scope an ordinary payload retry as an import', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_ordinary_retry' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      queueAutosaveRetry(json, 1, 'proj_ordinary_retry')
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_ordinary_retry')
+      expect(storage.has(IMPORT_KEY)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not broadcast imported after a takeover', async () => {
+    const cleanup = initAutosaveCoordination()
+    const other = new FakeChannel(AUTOSAVE_CHANNEL_NAME)
+    try {
+      writeRecord({ tabId: 'other-tab', heartbeatAt: Date.now() })
+      markAutosaveImported()
+      expect(
+        other.received.some(
+          (message) => (message as { type?: string } | null)?.type === 'imported',
+        ),
+      ).toBe(false)
+    } finally {
+      other.close()
+      cleanup()
+    }
+  })
+
+  it('refunds a slot-only attempt when a gesture supersedes the write', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      const projectId = 'proj_slot_gesture'
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: projectId } } })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      queuePendingInstallRetry(projectId, undefined, undefined, true)
+      await vi.advanceTimersByTimeAsync(3_000)
+      useEditorStore.getState().beginTransient(1)
+      release()
+      await held
+      for (let i = 0; i < 10; i += 1) await Promise.resolve()
+      useEditorStore.getState().commitTransient()
+      expect(readAutosave()).toBeNull()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe(projectId)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('defers a slot-only retry started under a peer pause', async () => {
+    vi.useFakeTimers()
+    let stop: (() => void) | null = null
+    try {
+      const live = createDoc()
+      const projectId = 'proj_pause_start'
+      useEditorStore.setState({ doc: { ...live, project: { ...live.project, id: projectId } } })
+      stop = initAutosaveCoordination()
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const other = new FakeChannel(AUTOSAVE_CHANNEL_NAME)
+      other.postMessage({ type: 'pause', requestId: 'pause-start' })
+      expect(isAutosavePaused()).toBe(true)
+      queuePendingInstallRetry(projectId, undefined, undefined, true)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).toBeNull()
+      other.postMessage({ type: 'resume', requestId: 'pause-start' })
+      expect(isAutosavePaused()).toBe(false)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe(projectId)
+    } finally {
+      stop?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not charge a payload attempt for a gesture supersede', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_gesture_no_charge' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      queueAutosaveRetry(json, 1, 'proj_gesture_no_charge')
+      const locks = navigator.locks as unknown as FakeLockManager
+      for (let pass = 0; pass < 5; pass += 1) {
+        let release!: () => void
+        const hold = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+        await vi.advanceTimersByTimeAsync(3_100)
+        useEditorStore.getState().beginTransient(1)
+        release()
+        await held
+        for (let i = 0; i < 10; i += 1) await Promise.resolve()
+        useEditorStore.getState().commitTransient()
+      }
+      expect(readAutosave()).toBeNull()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_gesture_no_charge')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the failed live slot when a deferred request is stale', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_stale_request_live' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const epoch = useEditorStore.getState().projectEpoch
+      await markInstallPending('proj_stale_request_live', 'install-stale-request', false, epoch)
+      let failSlot = true
+      vi.stubGlobal('localStorage', {
+        ...localStorageMock,
+        setItem: (key: string, value: string) => {
+          if (key === AUTOSAVE_KEY && failSlot) throw new Error('quota')
+          storage.set(key, value)
+        },
+      })
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      // A registry-only pass with a live pending record owns the live slot.
+      queuePendingInstallRetry()
+      await vi.advanceTimersByTimeAsync(3_100)
+      // The deferred request names a project that is not live.
+      queuePendingInstallRetry('proj_stale_request', undefined, undefined, true)
+      release()
+      await held
+      for (let i = 0; i < 10; i += 1) await Promise.resolve()
+      expect(readAutosave()).toBeNull()
+      failSlot = false
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_stale_request_live')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a non-live pending install scheduled when a payload retry goes stale', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_payload_stale_b' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      await markInstallPending('proj_payload_stale_a', 'install-payload-stale-a')
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      queueAutosaveRetry(json, 1, 'proj_payload_stale_b')
+      // The payload retry's project is no longer live when it fires.
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_payload_stale_c' } },
+      })
+      await vi.advanceTimersByTimeAsync(3_100)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readInstalledRegistry()?.['proj_payload_stale_a']).toContain('install-payload-stale-a')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reschedules an ordinary save rejected by a no-op gesture', async () => {
+    vi.useFakeTimers()
+    let stop: (() => void) | null = null
+    let unsubscribe: (() => void) | null = null
+    try {
+      const live = createDoc()
+      const edited = {
+        ...live,
+        project: { ...live.project, id: 'proj_gesture_save', name: 'Gesture edit' },
+      }
+      useEditorStore.setState({ doc: edited })
+      stop = initAutosaveCoordination()
+      unsubscribe = initAutosave()
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      useEditorStore.setState({
+        doc: { ...edited, project: { ...edited.project, name: 'Gesture edit 2' } },
+      })
+      await vi.advanceTimersByTimeAsync(800)
+      useEditorStore.getState().beginTransient(1)
+      release()
+      await held
+      for (let i = 0; i < 10; i += 1) await Promise.resolve()
+      useEditorStore.getState().commitTransient()
+      expect(readAutosave()).toBeNull()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.name).toBe('Gesture edit 2')
+    } finally {
+      unsubscribe?.()
+      stop?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('reschedules a payload retry superseded again by a gesture', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_payload_supersede' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      queueAutosaveRetry(json, 1, 'proj_payload_supersede')
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      await vi.advanceTimersByTimeAsync(3_000)
+      useEditorStore.getState().beginTransient(1)
+      release()
+      await held
+      for (let i = 0; i < 10; i += 1) await Promise.resolve()
+      useEditorStore.getState().commitTransient()
+      expect(readAutosave()).toBeNull()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_payload_supersede')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reschedules a superseded payload as a slot-owed pending pass', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_payload_pending' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      await markInstallPending('proj_payload_pending', 'install-payload-pending')
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      queueAutosaveRetry(json, 1, 'proj_payload_pending')
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      await vi.advanceTimersByTimeAsync(3_000)
+      useEditorStore.getState().beginTransient(1)
+      release()
+      await held
+      for (let i = 0; i < 10; i += 1) await Promise.resolve()
+      useEditorStore.getState().commitTransient()
+      expect(readAutosave()).toBeNull()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_payload_pending')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('carries a slot request from a running payload retry to its successor', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_payload_slot' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const json = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      queueAutosaveRetry(json, 1, 'proj_payload_slot')
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      await vi.advanceTimersByTimeAsync(3_000)
+      // The running payload captured the old document. A newer edit must be
+      // saved by the successor, not by the payload that already serialized.
+      const newer = {
+        ...live,
+        project: { ...live.project, id: 'proj_payload_slot', name: 'Successor content' },
+      }
+      useEditorStore.setState({ doc: newer })
+      queuePendingInstallRetry('proj_payload_slot', undefined, undefined, true)
+      release()
+      await held
+      for (let i = 0; i < 10; i += 1) await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.name).toBe('Successor content')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops a slot obligation when a registry-only retry retargets the pass', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_retarget_a' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      await markInstallPending('proj_retarget_a', 'install-retarget-a')
+      queuePendingInstallRetry('proj_retarget_a', undefined, undefined, true)
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_retarget_b' } },
+      })
+      await markInstallPending(
+        'proj_retarget_b',
+        'install-retarget-b',
+        false,
+        useEditorStore.getState().projectEpoch + 1,
+      )
+      queuePendingInstallRetry('proj_retarget_b')
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).toBeNull()
+      expect(readInstalledRegistry()?.['proj_retarget_a']).toContain('install-retarget-a')
+      expect(readInstalledRegistry()?.['proj_retarget_b']).toContain('install-retarget-b')
+      expect(hasPendingInstall()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('transfers a live slot request when a stale payload retry is rejected', async () => {
+    vi.useFakeTimers()
+    try {
+      const live = createDoc()
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_stale_slot_b' } },
+      })
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      const bJson = JSON.stringify(serializeDoc(useEditorStore.getState().doc))
+      await markInstallPending('proj_stale_slot_b', 'install-stale-slot-b')
+      queuePendingInstallRetry('proj_stale_slot_b', undefined, undefined, true)
+      const locks = navigator.locks as unknown as FakeLockManager
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const held = locks.request(AUTOSAVE_LOCK_NAME, { mode: 'exclusive' }, () => hold)
+      await vi.advanceTimersByTimeAsync(3_000)
+      useEditorStore.setState({
+        doc: { ...live, project: { ...live.project, id: 'proj_stale_slot_c' } },
+      })
+      queuePendingInstallRetry('proj_stale_slot_c', undefined, undefined, true)
+      queueAutosaveRetry(bJson, 2, 'proj_stale_slot_b')
+      release()
+      await held
+      for (let i = 0; i < 10; i += 1) await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(3_100)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(parseSerializedDoc(readAutosave()!).doc.project.id).toBe('proj_stale_slot_c')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('records a saved copy even when a different install is pending', async () => {
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    await markInstallPending('proj_saved_copy', 'install-pending')
+    expect(await recordInstallUnderLock('proj_saved_copy', 'install-saved-copy')).toBe(true)
+    expect(readInstalledRegistry()?.['proj_saved_copy']).toContain('install-saved-copy')
+  })
+
+  it('does not release a replacement claim that reclaimed the same epoch', async () => {
+    vi.useFakeTimers()
+    let stop: (() => void) | null = null
+    try {
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      if (!claim.ok) return
+      const staleGeneration = currentCoordinationGeneration()
+      const heartbeatBefore = readRecord().heartbeatAt
+      stop = initAutosaveCoordination()
+      // The remount probes and reclaims the same owner record.
+      await vi.advanceTimersByTimeAsync(300)
+      expect(readRecord().epoch).toBe(claim.epoch)
+      expect(readRecord().heartbeatAt).toBeGreaterThan(heartbeatBefore)
+      // The stale import aborts after the remount reclaimed its epoch.
+      releaseAutosaveOwnership(claim.epoch, staleGeneration)
+      expect(storage.has(OWNER_KEY)).toBe(true)
+      expect(readRecord().epoch).toBe(claim.epoch)
+    } finally {
+      stop?.()
       vi.useRealTimers()
     }
   })

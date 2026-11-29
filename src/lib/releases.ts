@@ -22,6 +22,25 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.31.0',
+    date: '2026-11-28',
+    highlights: [
+      'A bundle import now keeps its autosave copy recoverable through editor teardown and remount, so a failed install record, import marker, or slot write finishes without another edit',
+      'A same-project edit made while the import save waits now supersedes the older copy instead of being reported saved',
+      'Each pending import has its own five-attempt budget, a capped append is rechecked at the charge boundary, and a stale tab cannot charge or erase a retry owned by another import',
+      'A failed import fence now keeps a slot-only retry alive past exhausted registry work, and a slot request made during a running pass is carried to its successor',
+      'A same-project replacement with a new project token no longer consumes the old install record, and a full reload cannot complete an older install with a different document that shares the project id. Records created before 0.31.0 without the tab id or token epoch keep the project-id fallback',
+      'A live retry waits for an active drag to commit before writing',
+      'Payload retry attempts now start fresh for a new target project, and slot-only budgets follow the replacement document epoch',
+      'A queued project id is now only a registry hint: the live slot is written only for a live pending install or an explicit slot request, so registry work cannot overwrite a replacement document',
+      'A gesture-superseded retry refunds its attempt, and a second supersede keeps the payload retry while its snapshot is still live',
+      "A registry-only retry cannot inherit another project's slot obligation, and an early stale payload keeps a live deferred slot request",
+      'Registry appends revalidate the pending install and mount generation, and a stale import resolves only its own pause',
+      'The unload warning stays active while an imported project is still pending, even when an edit moves autosave back to pending',
+      'Clean Unused Media keeps the media of an imported project when a pending record from another tab was refused and the slot write failed',
+    ],
+  },
+  {
     version: '0.30.0',
     date: '2026-11-25',
     highlights: [

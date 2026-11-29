@@ -157,6 +157,29 @@ describe('claim recovery (0.28.0)', () => {
     expect((await readMediaClaimShards(PROJECT))?.shards).toHaveLength(1)
   })
 
+  it('keeps an imported hash after a refused pending mirror and a failed slot write', async () => {
+    // The state a second tab sees when an importer registered its install but
+    // never mirrored the pending record or wrote the slot, then went away.
+    // The recorded install keeps the shard and the clean must keep its hash;
+    // no extra deletion guard is needed.
+    const installId = newInstallId()
+    const bytes = new Uint8Array([1, 2, 3, 4])
+    const claimedHash = await sha256Hex(bytes)
+    expect(recordInstalledImport(PROJECT, installId)).toBe(true)
+    await writeMediaFile(PROJECT, claimedHash, new Blob([bytes]), 'media')
+    await writeMediaClaim(PROJECT, [claimedHash], installId)
+    expect(hasPendingInstallFor(PROJECT)).toBe(false)
+    expect(await recoverOrphanedClaimShards(PROJECT)).toMatchObject({
+      removed: 0,
+      kept: 1,
+      ambiguous: false,
+    })
+    const cleaned = await cleanProjectMedia(PROJECT, [])
+    expect(cleaned.deleted).not.toContain(claimedHash)
+    expect(cleaned.claimsUnreadable).toBe(false)
+    expect(await readMediaFile(PROJECT, claimedHash, 'media')).not.toBeNull()
+  })
+
   it('keeps earlier claims when a lost registry is recreated by a new install', async () => {
     const first = newInstallId()
     expect(recordInstalledImport(PROJECT, first)).toBe(true)
