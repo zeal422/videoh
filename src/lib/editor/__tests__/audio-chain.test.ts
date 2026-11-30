@@ -187,3 +187,23 @@ describe('shared-builder static locks', () => {
     }
   })
 })
+
+describe('context without a stereo panner (0.31.x)', () => {
+  it('omits the panner and routes the compressor from the source', () => {
+    // The context duck-type is the capability gate: a partial implementation
+    // without createStereoPanner must still build the rest of the chain.
+    const ctx = {
+      createBiquadFilter: () => new FakeBiquadFilterNode(),
+      createDynamicsCompressor: () => new FakeDynamicsCompressorNode(),
+    } as unknown as BaseAudioContext
+    const source = new FakeAudioNode()
+    const clip = createClip({ mediaId: 'media', start: 0, duration: 4, compressor: true })
+
+    const chain = buildAudioChain(ctx, source as unknown as AudioNode, clip)
+    const comp = chain.nodes[0] as unknown as FakeDynamicsCompressorNode
+    expect(chain.nodes).toHaveLength(1)
+    expect(comp).toBeInstanceOf(FakeDynamicsCompressorNode)
+    expect(source.connections).toEqual([comp])
+    expect(chain.head).toBe(comp)
+  })
+})

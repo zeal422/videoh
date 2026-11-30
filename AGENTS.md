@@ -177,6 +177,9 @@ Running the suite (these are the steps agents get wrong):
 16. **A question is not an order.** Answer questions; never change, delete, move, restore, or rename
     a file because the user asked whether it was possible or advisable. Do it only after a clear
     instruction, and only for what that instruction or the approved task actually requires.
+17. **Never use subagents or multi-agent orchestration unless the user explicitly asks for it in the
+    current request.** A general request to implement, review, or verify is not permission to
+    delegate. Do not infer it from task size or from a skill. If delegation seems useful, ask first.
 
 ## Workflow
 

@@ -335,6 +335,12 @@ describe('LUT hostile decoding (0.29.0)', () => {
   const lut = (over: Partial<ProjectLut> = {}): ProjectLut =>
     ({ id: 'l', name: 'L', kind: '1d', size: 2, data: 'AAAAAAAA', ...over }) as ProjectLut
 
+  it('refuses a non-finite DOMAIN triple', () => {
+    expect(() => parseCubeLut('DOMAIN_MIN NaN 0 0\nLUT_3D_SIZE 2\n' + '0 0 0\n'.repeat(8))).toThrow(
+      /DOMAIN_MIN/,
+    )
+  })
+
   it('refuses a non-finite cube triple', () => {
     expect(() =>
       parseCube(

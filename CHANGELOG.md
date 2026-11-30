@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.31.2] - 2026-11-30
+
+### Changed
+
+- Expanded coverage across command validation, cross-tab autosave coordination, persistence, and the editor bridge modules. The suite now has 139 files and 4,101 tests. Measured coverage is 98.26 statements, 97.69 branches, 98.34 functions, and 98.85 lines. The enforced 96 percent floor is unchanged, and no production behavior changed.
+- Reduced the residual uncovered-branch register from 268 to 155 entries and regenerated the locked counts.
+- Added `AGENTS.md` rule 17: subagents and multi-agent orchestration are used only when the user explicitly requests them in the current request.
+
+### Tests and docs
+
+- Synced the count-locked README, testing, structure, and docs-drift records to 4,101 tests.
+- Recorded the enforced coverage floor separately from the measured coverage.
+- Verified the full `bun run check` gate and `bun run test:coverage`.
+
 ## [0.31.1] - 2026-11-29
 
 ### Changed

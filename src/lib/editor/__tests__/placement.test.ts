@@ -321,3 +321,24 @@ describe('sequence-scoped pair placement (0.29.0)', () => {
     expect(audioClip.trackId).not.toBe('none')
   })
 })
+
+describe('sequence-scoped track creation (0.31.x)', () => {
+  it('stamps the requested sequence id on the created lane', () => {
+    const asset = videoAsset({ duration: 4 })
+    const doc = createDoc()
+    doc.project.tracks = []
+    doc.project.sequences = [
+      { id: 'seq1', name: 'S', tracks: [createTrack('audio', 1, { id: 'seq_audio' })] },
+    ]
+    doc.media = [asset]
+
+    const outcome = planMediaPlacement(doc, asset, 0, 'insert', { sequenceId: 'seq1' })
+    const addTrack = outcome.commands!.find((command) => command.type === 'addTrack')
+    expect(addTrack).toMatchObject({ type: 'addTrack', kind: 'video', sequenceId: 'seq1' })
+
+    const next = applyCommands(doc, outcome.commands!)
+    expect(next.project.tracks).toHaveLength(0)
+    expect(next.project.sequences![0].tracks.map((track) => track.kind)).toEqual(['video', 'audio'])
+    expect(next.project.sequences![0].tracks[0]!.clips).toHaveLength(1)
+  })
+})

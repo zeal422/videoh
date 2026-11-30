@@ -12,6 +12,7 @@ import {
   filmstripPlan,
   filmstripPrefetchTimes,
   filmstripSamples,
+  filmstripSourceKey,
 } from '../filmstrip'
 import type { Clip, MediaAsset } from '../types'
 
@@ -428,5 +429,20 @@ describe('filmstrip viewport and cache guards (0.29.0)', () => {
     const clip = videoClip({ id: 'c', start: 0 })
     const asset = videoAsset({ kind: 'image' })
     expect(filmstripPlan(clip, asset, 10, 64)).toBeNull()
+  })
+})
+
+describe('filmstrip source key fallbacks (0.31.x)', () => {
+  it('writes non-finite source fields as zero instead of NaN or Infinity', () => {
+    const clip = {
+      ...videoClip({ id: 'c', start: 0 }),
+      inPoint: Number.POSITIVE_INFINITY,
+      duration: Number.NaN,
+      speed: Number.NaN,
+    } as Clip
+    const asset = videoAsset()
+    const key = filmstripSourceKey(clip, asset)
+    expect(key).not.toMatch(/NaN|Infinity/)
+    expect(key).toBe(`video:${asset.id}:0:0:0:0:none`)
   })
 })

@@ -7593,3 +7593,193 @@ describe('autosave pending-install lifetime (0.31.0)', () => {
     }
   })
 })
+
+describe('IndexedDB fallback section guards', () => {
+  it('runs the section once when an open error fires twice', async () => {
+    const raw = '{"stale":true}'
+    storage.set(AUTOSAVE_KEY, raw)
+    vi.stubGlobal('navigator', {})
+    const open: Record<string, (() => void) | undefined> = {}
+    vi.stubGlobal('indexedDB', { open: () => open })
+    // Keep the slot readable for both error callbacks so a second section run
+    // would remove it again. The once-only guard must leave exactly one removal.
+    const get = vi
+      .spyOn(localStorageMock, 'getItem')
+      .mockImplementation((key) => (key === AUTOSAVE_KEY ? raw : (storage.get(key) ?? null)))
+    const remove = vi.spyOn(localStorageMock, 'removeItem')
+    try {
+      const done = clearAutosave()
+      open.onerror?.()
+      open.onerror?.()
+      await done
+      expect(remove.mock.calls.filter(([key]) => key === AUTOSAVE_KEY)).toHaveLength(1)
+    } finally {
+      get.mockRestore()
+      remove.mockRestore()
+    }
+    expect(storage.has(AUTOSAVE_KEY)).toBe(false)
+  })
+
+  it('uses the existing sections store and settles a section that already ran', async () => {
+    storage.set(AUTOSAVE_KEY, '{"stale":true}')
+    vi.stubGlobal('navigator', {})
+    const createObjectStore = vi.fn()
+    const db = {
+      objectStoreNames: { contains: () => true },
+      transaction: () => transaction,
+      close: vi.fn(),
+    }
+    const read: { onsuccess?: () => void } = {}
+    const put = vi.fn()
+    const transaction: {
+      objectStore: () => unknown
+      abort: () => void
+      oncomplete?: () => void
+      onerror?: () => void
+      onabort?: () => void
+    } = {
+      objectStore: () => ({ get: () => read, put }),
+      abort: vi.fn(),
+    }
+    const open: {
+      result: unknown
+      onupgradeneeded?: () => void
+      onsuccess?: () => void
+      onerror?: () => void
+    } = { result: db }
+    vi.stubGlobal('indexedDB', { open: () => open })
+    const done = clearAutosave()
+    open.onupgradeneeded?.()
+    open.onsuccess?.()
+    read.onsuccess?.()
+    transaction.oncomplete?.()
+    transaction.onerror?.()
+    transaction.onabort?.()
+    await done
+    expect(createObjectStore).not.toHaveBeenCalled()
+    expect(storage.has(AUTOSAVE_KEY)).toBe(false)
+  })
+})
+
+describe('payload retry staleness guards', () => {
+  it('drops a retry when the live project changed before the timer', async () => {
+    vi.useFakeTimers()
+    try {
+      const doc = useEditorStore.getState().doc
+      const json = JSON.stringify(serializeDoc(doc))
+      queueAutosaveRetry(json, undefined, doc.project.id)
+      useEditorStore.setState({
+        doc: { ...doc, project: { ...doc.project, id: 'other_project' } },
+      })
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops a retry when the captured content changed before the timer', async () => {
+    vi.useFakeTimers()
+    try {
+      const doc = useEditorStore.getState().doc
+      const json = JSON.stringify(serializeDoc(doc))
+      queueAutosaveRetry(json, undefined, doc.project.id)
+      useEditorStore.setState({
+        doc: { ...doc, project: { ...doc.project, name: 'Renamed' } },
+      })
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores a retry timer that fires after a coordination reset', async () => {
+    vi.useFakeTimers()
+    try {
+      const doc = useEditorStore.getState().doc
+      queueAutosaveRetry(JSON.stringify(serializeDoc(doc)), undefined, doc.project.id)
+      resetAutosaveCoordinationForTests()
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not charge a gesture-deferred retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const doc = useEditorStore.getState().doc
+      const json = JSON.stringify(serializeDoc(doc))
+      queueAutosaveRetry(json, undefined, doc.project.id, false)
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(readAutosave()).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('install and import guards', () => {
+  it('refuses an install record from a stale generation', async () => {
+    expect(await recordInstallUnderLock('proj_stale', 'install-stale', false, 999_999)).toBe(false)
+  })
+
+  it('does not broadcast imported after a takeover', async () => {
+    const cleanup = initAutosaveCoordination()
+    const other = new FakeChannel(AUTOSAVE_CHANNEL_NAME)
+    try {
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      writeRecord({ tabId: 'other-tab' })
+      markAutosaveImported()
+      // The foreign owner record is still the only one in the slot.
+      expect(readRecord().tabId).toBe('other-tab')
+      // A notification would tell every peer to stay paused for an import that
+      // no longer owns the slot. Observe the outbound channel, not just storage.
+      expect(
+        other.received.some(
+          (message) => (message as { type?: string } | null)?.type === 'imported',
+        ),
+      ).toBe(false)
+    } finally {
+      other.close()
+      cleanup()
+    }
+  })
+})
+
+describe('heartbeat ownership loss', () => {
+  it('stops the heartbeat and marks read-only when the owner record moves', async () => {
+    vi.useFakeTimers()
+    try {
+      const cleanup = initAutosaveCoordination()
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      writeRecord({ tabId: 'other-tab', epoch: 99 })
+      await vi.advanceTimersByTimeAsync(5_200)
+      expect(isAutosavePaused()).toBe(true)
+      cleanup()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('heartbeat takeover without a mount', () => {
+  it('marks read-only when the heartbeat sees a newer owner record', async () => {
+    vi.useFakeTimers()
+    try {
+      const claim = await claimAutosaveOwnership()
+      expect(claim.ok).toBe(true)
+      if (!claim.ok) return
+      writeRecord({ tabId: 'other-tab', epoch: claim.epoch + 10 })
+      await vi.advanceTimersByTimeAsync(5_200)
+      expect(isAutosavePaused()).toBe(true)
+      releaseAutosaveOwnership(claim.epoch)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

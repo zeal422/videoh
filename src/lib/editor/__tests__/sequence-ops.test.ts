@@ -658,3 +658,44 @@ describe('sequence-ops refusal and lane guards (0.29.0)', () => {
     ).toEqual([{ start: 1, end: 2 }])
   })
 })
+
+describe('overwrite fragment source guards (0.31.x)', () => {
+  it('refuses a keep-left fragment whose stored span already over-consumes its source', () => {
+    // The window covers the tail, so only the left fragment survives. Its
+    // stored 3s in-point plus 4s duration already reads 7s of a 4s asset, so
+    // the trim payload would be clamped or rejected by the command layer.
+    const short = asset(4)
+    const d = doc(
+      [
+        lane('video', 'V1', [
+          clip({ id: 'a', mediaId: short.id, start: 0, duration: 4, inPoint: 3 }),
+        ]),
+      ],
+      [short],
+    )
+    expect(planOverwrite(d, ['V1'], 2, 2)).toEqual({ commands: null, refusal: 'source' })
+  })
+
+  it('refuses a keep-right reversed fragment whose payload anchor runs past the asset', () => {
+    // A reversed head trim keeps the LOW anchor (inPoint 3.5); the surviving
+    // 2s fragment then ends 5.5s into a 4s asset. The stored span is allowed
+    // to over-consume for a reversed head cut, but the kept payload is not.
+    const short = asset(4)
+    const d = doc(
+      [
+        lane('video', 'V1', [
+          clip({
+            id: 'a',
+            mediaId: short.id,
+            start: 0,
+            duration: 3,
+            inPoint: 3.5,
+            reverse: true,
+          }),
+        ]),
+      ],
+      [short],
+    )
+    expect(planOverwrite(d, ['V1'], 0, 1)).toEqual({ commands: null, refusal: 'source' })
+  })
+})

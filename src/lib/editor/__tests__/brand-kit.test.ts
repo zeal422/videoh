@@ -67,6 +67,7 @@ describe('brand kit model (0.26.0)', () => {
     expect(sanitizeBrandKit({ colors: [] }).kit).toBeUndefined()
     expect(sanitizeBrandKit(null).kit).toBeUndefined()
     expect(sanitizeBrandKit({ colors: 'nope' }).kit).toBeUndefined()
+    expect(sanitizeBrandKit({}).kit).toBeUndefined()
   })
 
   it('adds a color once and refuses duplicate ids or values', () => {

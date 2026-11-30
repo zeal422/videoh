@@ -1314,6 +1314,22 @@ describe('effects serialization (0.8.6)', () => {
     return doc
   }
 
+  it('leaves effects absent when every entry is invalid', () => {
+    const wire = JSON.parse(JSON.stringify(serializeDoc(makeDoc()))) as Record<string, unknown>
+    const project = wire.project as Record<string, unknown>
+    const tracks = project.tracks as Array<Record<string, unknown>>
+    const videoTrack = tracks.find((track) => track.kind === 'video')
+    expect(videoTrack).toBeDefined()
+    const clips = videoTrack!.clips as Array<Record<string, unknown>>
+    const target = clips.find((clip) => clip.id === 'clip_fixed')
+    expect(target).toBeDefined()
+    target!.effects = [{ type: 'bogus' }]
+    const loaded = deserializeDoc(wire)
+    const loadedVideoTrack = loaded.doc.project.tracks.find((track) => track.kind === 'video')
+    const loadedTarget = loadedVideoTrack!.clips.find((clip) => clip.id === 'clip_fixed')
+    expect(loadedTarget!.effects).toBeUndefined()
+  })
+
   it('round-trips effects, blend mode and visibility at v9', () => {
     const doc = fxWireDoc()
     doc.project.tracks[1].clips[0].effects = [

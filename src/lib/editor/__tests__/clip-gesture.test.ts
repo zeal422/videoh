@@ -775,3 +775,92 @@ describe('clip gesture branch matrix (0.29.0)', () => {
     })
   })
 })
+
+describe('clip gesture bridge branches (0.31.x)', () => {
+  const gappedTracks = [
+    { id: 'v1', kind: 'video', name: 'V1' },
+    { id: 'v2', kind: 'video', name: 'V2' },
+  ]
+
+  it('creates an outer video insert below the last lane when no compatible lane exists', () => {
+    // Pointer below every lane, with only an audio track to fall back to. The
+    // kind is still video, so the fallback boundary must be an outer TOP
+    // insert, and it must carry the owning sequence id.
+    const d = decideMove({
+      orig: clip(),
+      origTrackId: 'v1',
+      origTrackKind: 'video',
+      startX: 100,
+      clientX: 100,
+      clientY: 60,
+      lanes: [{ id: 'a1', kind: 'audio', top: 0, bottom: 40 }],
+      tracks: [{ id: 'a1', kind: 'audio', name: 'A1' }],
+      scale: 10,
+      snapping: false,
+      snapPoints: [],
+      partners: [],
+      sequenceId: 'seq1',
+    })
+    expect(d.targetTrackId).toBe('v1')
+    expect(d.blockedLane).toBeNull()
+    expect(d.insert).toEqual({
+      boundary: { type: 'outer', kind: 'video', side: 'top', sequenceId: 'seq1' },
+      kind: 'video',
+    })
+  })
+
+  it('prefers the head edge when both edges snap at the same distance', () => {
+    const d = decideMove({
+      orig: clip({ start: 2, duration: 4 }),
+      origTrackId: 'v1',
+      origTrackKind: 'video',
+      startX: 100,
+      clientX: 102, // raw start 2.2; head is 0.2s from 2, tail is 0.2s from 6.4
+      clientY: 25,
+      lanes: lanes(),
+      tracks: gappedTracks,
+      scale: 10,
+      snapping: true,
+      snapPoints: [2, 6.4],
+      partners: [],
+    })
+    expect(d.start).toBe(2)
+    expect(d.snapped).toBe(2)
+  })
+
+  it('suppresses a head-snap guide when the snapped start clamps at zero', () => {
+    const d = decideMove({
+      orig: clip({ start: 0.2, duration: 4 }),
+      origTrackId: 'v1',
+      origTrackKind: 'video',
+      startX: 100,
+      clientX: 100, // raw start stays 0.2; only the head can snap
+      clientY: 25,
+      lanes: lanes(),
+      tracks: gappedTracks,
+      scale: 10,
+      snapping: true,
+      snapPoints: [-0.4],
+      partners: [],
+    })
+    expect(d.start).toBe(0)
+    expect(d.snapped).toBeNull()
+  })
+
+  it('snaps an unbounded head trim and keeps its in point at zero', () => {
+    const d = decideTrimStart({
+      orig: clip({ start: 1, duration: 4, inPoint: 0 }),
+      isUnbounded: true,
+      headRoom: 9,
+      clientX: 128, // +2.8s: the raw head lands at 3.8
+      startX: 100,
+      scale: 10,
+      snapping: true,
+      snapPoints: [3.5],
+    })
+    expect(d.start).toBe(3.5)
+    expect(d.inPoint).toBe(0)
+    expect(d.duration).toBe(1.5)
+    expect(d.snapped).toBe(3.5)
+  })
+})

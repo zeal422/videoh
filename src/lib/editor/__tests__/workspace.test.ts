@@ -519,3 +519,80 @@ describe('keyframe graph height guards (0.29.0)', () => {
     expect(withKeyframeGraphHeight(first, 'opacity', KEYFRAME_GRAPH_MIN_HEIGHT)).toBe(first)
   })
 })
+
+describe('reset tracker guard paths', () => {
+  it('rejects stale tokens, unknown groups, and wrong layouts after issuing', () => {
+    const h = trackerHarness()
+    const token = h.tracker.begin()
+    h.runFrame()
+    expect(h.tracker.noteLayout(token + 1, 'upper', FULL_RESET_LAYOUTS.upper)).toBe(false)
+    expect(h.tracker.noteLayout(token, 'bogus' as ResetGroupId, FULL_RESET_LAYOUTS.upper)).toBe(
+      false,
+    )
+    expect(h.tracker.noteLayout(token, 'upper', [1, 2, 3])).toBe(false)
+  })
+
+  it('clears the tracker when noteLayout completes the last group', () => {
+    const h = trackerHarness()
+    const token = h.tracker.begin()
+    h.runFrame()
+    expect(h.tracker.noteLayout(token, 'upper', FULL_RESET_LAYOUTS.upper)).toBe(true)
+    expect(h.tracker.pendingToken()).not.toBeNull()
+    expect(h.tracker.noteLayout(token, 'top', FULL_RESET_LAYOUTS.top)).toBe(true)
+    expect(h.tracker.noteLayout(token, 'bottom', FULL_RESET_LAYOUTS.bottom)).toBe(true)
+    expect(h.tracker.noteLayout(token, 'vertical', FULL_RESET_LAYOUTS.vertical)).toBe(true)
+    expect(h.tracker.pendingToken()).toBeNull()
+  })
+})
+
+describe('reset tracker supersession guards (0.31.x)', () => {
+  it('a reset cancelled while issuing its resizes records no completion', () => {
+    const frames: Array<() => void> = []
+    let tracker: ReturnType<typeof createResetTracker>
+    tracker = createResetTracker({
+      groups: RESET_GROUP_SPECS,
+      hooks: {
+        // A workspace change (hide/reset again) supersedes the generation from
+        // inside the resize callback. The layouts read afterwards belong to the
+        // dead generation and must not mark groups complete.
+        issueResizes: () => tracker.cancel(),
+        readLayouts: () => FULL_RESET_LAYOUTS,
+      },
+      scheduleFrame: (callback) => {
+        frames.push(callback)
+        return frames.length
+      },
+      cancelFrame: () => undefined,
+      scheduleTimer: () => 1,
+      cancelTimer: () => undefined,
+    })
+
+    tracker.begin()
+    frames[0]!()
+    expect(tracker.pendingToken()).toBeNull()
+    expect(tracker.completedGroups()).toEqual([])
+  })
+
+  it('clears a tracker with no groups when its fallback fires', () => {
+    const timers: Array<() => void> = []
+    const tracker = createResetTracker({
+      groups: [],
+      hooks: {
+        issueResizes: () => undefined,
+        readLayouts: () => ({}),
+      },
+      scheduleFrame: () => 1,
+      cancelFrame: () => undefined,
+      scheduleTimer: (callback) => {
+        timers.push(callback)
+        return timers.length
+      },
+      cancelTimer: () => undefined,
+    })
+
+    tracker.begin()
+    timers[0]!()
+    expect(tracker.pendingToken()).toBeNull()
+    expect(tracker.isIssued()).toBe(false)
+  })
+})

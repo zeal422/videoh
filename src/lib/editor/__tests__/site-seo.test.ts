@@ -110,6 +110,12 @@ describe('site metadata', () => {
     expect(home.openGraph).toMatchObject({ url: 'https://videoh.vercel.app/', title: SITE_TITLE })
   })
 
+  it('falls back to the site title when an object title has no openGraphTitle', () => {
+    const meta = pageMetadata({ title: HOME_TITLE, path: '/' })
+    expect(meta.openGraph).toMatchObject({ title: SITE_TITLE })
+    expect(meta.twitter).toMatchObject({ title: SITE_TITLE })
+  })
+
   it('supports the editor robots directive without changing the root social fields', () => {
     const editor = pageMetadata({
       title: 'Editor',

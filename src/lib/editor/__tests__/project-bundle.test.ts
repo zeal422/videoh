@@ -415,6 +415,7 @@ describe('bundle hostile inputs (0.29.0)', () => {
     expect(normalizeBundlePath('media/media_a/clip\u0001.mp4')).toBeNull()
     expect(sanitizeBundleFileName('...')).toBe('file')
     expect(sanitizeBundleFileName('...', 'media')).toBe('media')
+    expect(sanitizeBundleFileName('...', '')).toBe('')
     expect(sanitizeBundleDisplayName('\u0001\u0002')).toBe('file')
     expect(sanitizeBundleDisplayName('\u0001\u0002', 'font')).toBe('font')
   })

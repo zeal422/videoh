@@ -505,3 +505,55 @@ describe('bundle zip hostile archives (0.29.0)', () => {
     ).rejects.toThrow('entry is truncated')
   })
 })
+
+describe('bundle zip cumulative size overflow (0.31.x)', () => {
+  it('refuses an entry whose declared length would cross the 32-bit end', async () => {
+    // The entry itself is legal (size <= MAX_UINT32); it is the header plus
+    // cumulative archive offset that overflows. This must be caught before the
+    // Blob is read at all, so the fake has no stream or arrayBuffer.
+    let reads = 0
+    const fake = {
+      get size() {
+        reads += 1
+        // Legal entry size, but header + path + size crosses the 32-bit end.
+        return 0xffffffe0
+      },
+    } as unknown as Blob
+    await expect(
+      writeZip([{ path: 'a.bin', data: fake }], { write: async () => undefined }),
+    ).rejects.toThrow('Archive is too large')
+    expect(reads).toBe(2)
+  })
+
+  it('refuses when the directory offset overflowed during the writes', async () => {
+    // A Blob cannot really be 4 GiB in a unit test, so the chunk reports 0
+    // bytes to the CRC pass, its declared size to the recompute check, then a
+    // full 32-bit word to the write pass. The write pushes the running offset
+    // past MAX_UINT32 after the last length guard, which is exactly the
+    // post-write directory-overflow guard.
+    let reads = 0
+    const chunk = {
+      get length() {
+        reads += 1
+        if (reads === 1) return 0
+        if (reads === 2) return 1
+        return 0x1_0000_0000
+      },
+    } as unknown as Uint8Array
+    const fake = {
+      size: 1,
+      stream: () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(chunk)
+            controller.close()
+          },
+        }),
+    } as unknown as Blob
+
+    await expect(
+      writeZip([{ path: 'a.bin', data: fake }], { write: async () => undefined }),
+    ).rejects.toThrow('Archive is too large')
+    expect(reads).toBe(3)
+  })
+})

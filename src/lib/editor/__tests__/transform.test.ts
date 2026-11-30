@@ -710,3 +710,37 @@ describe('transform geometry guards (0.29.0)', () => {
     })
   })
 })
+
+describe('rotation, flip, and quad edge guards (0.31.x)', () => {
+  it('applies only the flip when rotation is zero', () => {
+    const ctx = createFakeCtx()
+    applyRotationFlip(
+      ctx as unknown as CanvasRenderingContext2D,
+      transform({ flipX: true }),
+      100,
+      100,
+    )
+
+    expect(ctx.calls.some((call) => call.op === 'rotate')).toBe(false)
+    expect(ctx.calls).toContainEqual({ op: 'scale', args: [-1, 1] })
+    const ops = ctx.calls.filter((call) => ['translate', 'rotate', 'scale'].includes(call.op))
+    const expected = multiplyMatrix(
+      multiplyMatrix(translationMatrix(100, 100), scaleMatrix(-1, 1)),
+      translationMatrix(-100, -100),
+    )
+    expectMatrix(replay(ops), expected)
+  })
+
+  it('skips a collinear quad edge and still classifies boundary points', () => {
+    // The first edge lies exactly on the sample point's line: cross is zero,
+    // so the winding loop must skip it instead of taking a zero sign.
+    const square = [
+      { x: 0, y: 0 },
+      { x: 4, y: 0 },
+      { x: 4, y: 4 },
+      { x: 0, y: 4 },
+    ]
+    expect(pointInQuad({ x: 2, y: 0 }, square)).toBe(true)
+    expect(pointInQuad({ x: 2, y: 5 }, square)).toBe(false)
+  })
+})

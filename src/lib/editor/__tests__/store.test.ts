@@ -1425,3 +1425,108 @@ describe('repeated session flags (0.29.0)', () => {
     expect(useEditorStore.getState().snapLine).toBe(3)
   })
 })
+
+describe('selection dedupe and source guard', () => {
+  it('does not select the same clip id twice or re-add an already selected twin', () => {
+    const asset = createMediaAsset({ kind: 'video', duration: 4, name: 'dup.mp4' })
+    const track = createTrack('video', 1)
+    const clip = createClip({
+      id: 'dup',
+      linkId: 'dup_link',
+      mediaId: asset.id,
+      start: 0,
+      duration: 2,
+      inPoint: 0,
+    })
+    track.clips = [clip, structuredClone(clip)]
+    useEditorStore.setState({
+      doc: {
+        project: { ...useEditorStore.getState().doc.project, tracks: [track] },
+        media: [asset],
+      },
+    })
+    useEditorStore.getState().selectTrackClips(track.id)
+    expect(useEditorStore.getState().selections).toEqual(['dup'])
+  })
+
+  it('dedupes a group selection and ignores a missing source window', () => {
+    const asset = createMediaAsset({ kind: 'video', duration: 4, name: 'group.mp4' })
+    const track = createTrack('video', 1, { id: 'gv' })
+    const clip = createClip({
+      id: 'g1',
+      mediaId: asset.id,
+      start: 0,
+      duration: 2,
+      inPoint: 0,
+    })
+    track.clips = [clip, structuredClone(clip)]
+    track.groupId = 'g'
+    useEditorStore.setState({
+      doc: {
+        project: {
+          ...useEditorStore.getState().doc.project,
+          tracks: [track],
+          trackGroups: [{ id: 'g', name: 'G' }],
+        },
+        media: [asset],
+      },
+    })
+    useEditorStore.getState().selectTrackGroup('g')
+    expect(useEditorStore.getState().selections).toEqual(['g1'])
+
+    useEditorStore.getState().setSourceAsset(null)
+    useEditorStore.getState().markSourceIn()
+    useEditorStore.getState().markSourceOut()
+    expect(useEditorStore.getState().sourceIn).toBeNull()
+    expect(useEditorStore.getState().sourceOut).toBeNull()
+  })
+})
+
+describe('store bridge branches (0.31.x)', () => {
+  it('selectTrackGroup adds a linked twin that is not yet in the selection', () => {
+    const asset = createMediaAsset({ kind: 'video', name: 'group.mp4', duration: 4 })
+    const video = createTrack('video', 1, { id: 'gv' })
+    video.groupId = 'g'
+    const audio = createTrack('audio', 1, { id: 'ga' })
+    audio.groupId = 'other'
+    video.clips = [createClip({ id: 'v1', mediaId: asset.id, start: 0, duration: 2, linkId: 'L' })]
+    audio.clips = [
+      createClip({
+        id: 'a1',
+        mediaId: asset.id,
+        start: 0,
+        duration: 2,
+        linkId: 'L',
+        audioOnly: true,
+      }),
+    ]
+    useEditorStore.setState({
+      doc: {
+        project: {
+          ...useEditorStore.getState().doc.project,
+          tracks: [video, audio],
+          trackGroups: [{ id: 'g', name: 'G' }],
+        },
+        media: [asset],
+      },
+    })
+
+    useEditorStore.getState().selectTrackGroup('g')
+    expect(useEditorStore.getState().selections).toEqual(['v1', 'a1'])
+  })
+
+  it('writes a changed preview recovery state and ignores only repeats', () => {
+    useEditorStore.setState({ previewRecovering: false })
+    const before = useEditorStore.getState()
+
+    useEditorStore.getState().setPreviewRecovering(true)
+    const recovering = useEditorStore.getState()
+    expect(recovering).not.toBe(before)
+    expect(recovering.previewRecovering).toBe(true)
+    useEditorStore.getState().setPreviewRecovering(true)
+    expect(useEditorStore.getState()).toBe(recovering)
+
+    useEditorStore.getState().setPreviewRecovering(false)
+    expect(useEditorStore.getState().previewRecovering).toBe(false)
+  })
+})

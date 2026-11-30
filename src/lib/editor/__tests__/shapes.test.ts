@@ -19,6 +19,7 @@ import {
   SHAPE_POINTS_MIN,
   SHAPE_RADIUS_MAX,
   SHAPE_STROKE_MAX,
+  SHAPE_STROKE_WIDTH_DEFAULT,
 } from '../constants'
 import type { ShapeStyle } from '../types'
 
@@ -131,6 +132,13 @@ describe('shape validation (0.25.0)', () => {
       H,
     )
     expect(stroked).toEqual({ x0: 90, y0: 90, x1: 910, y1: 910 })
+    const defaultStroke = shapeBounds({ kind: 'rectangle', fill: '#fff', stroke: '#000' }, W, H)
+    expect(defaultStroke).toEqual({
+      x0: 100 - SHAPE_STROKE_WIDTH_DEFAULT / 2,
+      y0: 100 - SHAPE_STROKE_WIDTH_DEFAULT / 2,
+      x1: 900 + SHAPE_STROKE_WIDTH_DEFAULT / 2,
+      y1: 900 + SHAPE_STROKE_WIDTH_DEFAULT / 2,
+    })
   })
 })
 

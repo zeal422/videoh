@@ -165,3 +165,15 @@ describe('easingFunction', () => {
     ])
   })
 })
+
+describe('flat Newton slope fallback (0.31.x)', () => {
+  it('breaks to bisection when the first Newton slope is under epsilon', () => {
+    // x1 = x2 = 0 makes x(t) = t^3 and the slope at t = 1e-5 is 3e-10, below
+    // SOLVE_EPSILON, while the x error is still far above it. Newton cannot
+    // take a step; the solver must jump straight to the bisection oracle.
+    const x = 1e-5
+    const t = Math.cbrt(x)
+    const expected = -0.5 * t ** 3 + 1.5 * t
+    expect(cubicBezier(0, 0.5, 0, 1)(x)).toBeCloseTo(expected, 10)
+  })
+})

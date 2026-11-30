@@ -16,6 +16,19 @@ describe('getTransitionSpan', () => {
     expect(getTransitionSpan(a, b)).toBeNull()
   })
 
+  it('returns null when the requested transition duration is zero or negative', () => {
+    const a = createClip({
+      id: 'a',
+      start: 0,
+      duration: 4,
+      transitionOut: { type: 'crossfade', duration: 0 },
+    })
+    const b = createClip({ id: 'b', start: 3, duration: 4 })
+    expect(getTransitionSpan(a, b)).toBeNull()
+    a.transitionOut = { type: 'crossfade', duration: -1 }
+    expect(getTransitionSpan(a, b)).toBeNull()
+  })
+
   it('returns null without overlap (clips moved apart)', () => {
     const a = createClip({
       id: 'a',

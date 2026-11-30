@@ -438,6 +438,18 @@ describe('ripple hostile inputs (0.29.0)', () => {
     expect(planRippleShift({ doc, clipId: 'c1', endDelta: 0 })).toEqual({ status: 'noop' })
   })
 
+  it('names an empty text neighbour with the text fallback', () => {
+    const track = createTrack('text', 1, { id: 't1' })
+    const first = createClip({ id: 'first', start: 0, duration: 2, text: 'A' })
+    const empty = createClip({ id: 'empty', start: 1, duration: 1, text: '' })
+    track.clips = [first, empty]
+    const doc = project([track], [])
+    expect(planRippleShift({ doc, clipId: 'first', endDelta: 0.5 })).toEqual({
+      status: 'refused',
+      message: 'The trim would overlap "text clip"',
+    })
+  })
+
   it('names a sourceless neighbour as the next clip in an overlap refusal', () => {
     const doc = docWith([
       createClip({ id: 'c1', start: 0, duration: 2 }),
@@ -458,5 +470,29 @@ describe('ripple hostile inputs (0.29.0)', () => {
       proposal: { start: 0, inPoint: 0, duration: 3 },
     })
     expect(plan.status).toBe('ok')
+  })
+})
+
+describe('ripple command refusal propagation (0.31.x)', () => {
+  it('surfaces the command error text instead of a raw proposal', () => {
+    // A corrupt clip with a negative in-point makes the generated trim command
+    // refuse. The planner must report the command's message, not swallow it or
+    // write the proposal as if it succeeded.
+    const doc = project([
+      createTrack('video', 1, {
+        id: 'tr',
+        clips: [createClip({ id: 'c1', start: 2, duration: 2, inPoint: -0.5 })],
+      }),
+    ])
+    const plan = planRippleTrim({
+      doc,
+      clipId: 'c1',
+      edge: 'head',
+      proposal: { start: 2, inPoint: -0.5, duration: 2 },
+    })
+    expect(plan).toEqual({
+      status: 'refused',
+      message: 'Trim exceeds the start of the source',
+    })
   })
 })

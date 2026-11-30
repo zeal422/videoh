@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { pruneEmptiedTracks, pruneOrphanSequences } from '../tracks'
-import { createClip, createDoc } from '../factories'
+import { createClip, createDoc, createTrack } from '../factories'
 import type { Doc, TrackKind } from '../types'
 
 /** Structural doc: a list of [kind, clipCount] lanes, ids t0..tN. */
@@ -110,6 +110,25 @@ describe('pruneOrphanSequences and unchanged roots (0.29.0)', () => {
     expect(pruneEmptiedTracks(prev, prev)).toBe(prev)
   })
 
+  it('keeps an unchanged sequence lane identity and omits sequences when only root changed', () => {
+    const prev = docWith([['video', 1]])
+    prev.project.sequences = [
+      { id: 's1', name: 'S', tracks: [createTrack('video', 1, { id: 'st' })] },
+    ]
+    const next = structuredClone(prev)
+    next.project.tracks[0]!.clips = []
+    const pruned = pruneEmptiedTracks(prev, next)
+    expect(pruned.project.tracks).toHaveLength(1)
+    expect(pruned.project.tracks[0]!.id).toBe('t0')
+
+    const rootOnly = docWith([['video', 1]])
+    const changed = structuredClone(rootOnly)
+    changed.project.tracks[0]!.clips = []
+    changed.project.sequences = undefined
+    const result = pruneEmptiedTracks(rootOnly, changed)
+    expect(result.project.sequences).toBeUndefined()
+  })
+
   it('drops every unreachable sequence and keeps a reachable cycle once', () => {
     const doc = docWith([['video', 0]])
     doc.project.sequences = [
@@ -157,5 +176,33 @@ describe('reachable sequence cycles (0.29.0)', () => {
     ] as never
     const pruned = pruneOrphanSequences(doc)
     expect(pruned.project.sequences!.map((s) => s.id)).toEqual(['a', 'b'])
+  })
+})
+
+describe('pruning an emptied compound lane (0.31.x)', () => {
+  it('replaces the changed sequence and keeps the sequences list on the result', () => {
+    const prev = docWith([['video', 1]])
+    prev.project.sequences = [
+      {
+        id: 's1',
+        name: 'S',
+        tracks: [
+          createTrack('video', 1, {
+            id: 'st',
+            clips: [createClip({ id: 'inner', start: 0, duration: 1 })],
+          }),
+          createTrack('audio', 1, { id: 'sa', clips: [createClip({ id: 'sound' })] }),
+        ],
+      },
+    ]
+    const next = structuredClone(prev)
+    next.project.sequences![0].tracks[0]!.clips = []
+
+    const pruned = pruneEmptiedTracks(prev, next)
+    expect(pruned).not.toBe(next)
+    expect(pruned.project.sequences).toBeDefined()
+    expect(pruned.project.sequences![0].tracks.map((track) => track.id)).toEqual(['sa'])
+    // The untouched sequence lane keeps its identity.
+    expect(pruned.project.sequences![0].tracks[0]).toBe(next.project.sequences![0].tracks[1])
   })
 })

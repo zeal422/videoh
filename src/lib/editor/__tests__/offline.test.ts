@@ -603,3 +603,122 @@ describe('offline scan graph bounds', () => {
     expect(visits).toBe(1)
   })
 })
+
+describe('offline scan short-circuits and dedupe', () => {
+  it('stops the inner and outer loops once the visitor reports done', () => {
+    const offline = video('gone.mp4', { url: '', missing: true })
+    const doc = createDoc()
+    doc.media = [offline]
+    doc.project.tracks = [
+      createTrack('video', 1, {
+        clips: [
+          createClip({ id: 'one', mediaId: offline.id, start: 0, duration: 1 }),
+          createClip({ id: 'two', mediaId: offline.id, start: 2, duration: 1 }),
+        ],
+      }),
+      createTrack('video', 1, {
+        clips: [createClip({ id: 'three', mediaId: offline.id, start: 0, duration: 1 })],
+      }),
+    ]
+    let visits = 0
+    scanOfflineClips(doc, () => {
+      visits += 1
+      return true
+    })
+    expect(visits).toBe(1)
+  })
+
+  it('names a repeated offline asset once and skips a sourceless clip', () => {
+    const offline = createMediaAsset({
+      kind: 'audio',
+      name: 'same.mp3',
+      duration: 6,
+      url: '',
+      missing: true,
+    })
+    const doc = createDoc()
+    doc.media = [offline]
+    doc.project.tracks = [
+      createTrack('audio', 1, {
+        clips: [
+          createClip({ id: 'a', mediaId: offline.id, start: 0, duration: 1 }),
+          createClip({ id: 'b', mediaId: offline.id, start: 2, duration: 1 }),
+          createClip({ id: 'c', start: 4, duration: 1 }),
+        ],
+      }),
+    ]
+    expect(offlineAudibleMedia(doc)).toEqual(['same.mp3'])
+  })
+})
+
+describe('offline scan short-circuit propagation (0.31.x)', () => {
+  const offline = video('gone.mp4', { url: '', missing: true })
+  const online = video('online.mp4', { url: 'blob:online' })
+  const sequence = (offlineId: string) => [
+    {
+      id: 'seq1',
+      name: 'Nested',
+      tracks: [
+        createTrack('video', 1, {
+          id: 'inner',
+          clips: [createClip({ id: 'nested', mediaId: offlineId, start: 0, duration: 4 })],
+        }),
+      ],
+    },
+  ]
+
+  it('stops the remaining clips of a parent track after a nested scan is done', () => {
+    const root = createDoc()
+    const doc: Doc = {
+      project: {
+        ...root.project,
+        tracks: [
+          createTrack('video', 1, {
+            id: 'v1',
+            clips: [
+              createClip({ id: 'comp', sequenceId: 'seq1', start: 0, duration: 4 }),
+              createClip({ id: 'after', mediaId: online.id, start: 5, duration: 1 }),
+            ],
+          }),
+        ],
+        sequences: sequence(offline.id) as never,
+      },
+      media: [offline, online],
+    }
+    let visits = 0
+    scanOfflineClips(doc, ({ clip }) => {
+      visits += 1
+      return clip.id === 'nested'
+    })
+    // Without the parent clip guard the visitor would also see `after`.
+    expect(visits).toBe(1)
+  })
+
+  it('stops the remaining parent tracks after a nested scan is done', () => {
+    const root = createDoc()
+    const doc: Doc = {
+      project: {
+        ...root.project,
+        tracks: [
+          createTrack('video', 1, {
+            id: 'v1',
+            clips: [createClip({ id: 'comp', sequenceId: 'seq1', start: 0, duration: 4 })],
+          }),
+          createTrack('video', 1, {
+            id: 'v2',
+            clips: [createClip({ id: 'later', mediaId: online.id, start: 0, duration: 1 })],
+          }),
+        ],
+        sequences: sequence(offline.id) as never,
+      },
+      media: [offline, online],
+    }
+    let visits = 0
+    scanOfflineClips(doc, ({ clip }) => {
+      visits += 1
+      return clip.id === 'nested'
+    })
+    // Without the parent track guard the visitor would also see `later`.
+    expect(visits).toBe(1)
+  })
+})

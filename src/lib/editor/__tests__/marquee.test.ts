@@ -216,6 +216,16 @@ describe('resolveMarqueeSelection', () => {
     expect(resolveMarqueeSelection(doc, ['a'], ['a'], 'toggle')).toEqual([])
   })
 
+  it('dedupes repeated hit ids from the same link group', () => {
+    const doc = docWithTracks()
+    const linkId = 'link_dup'
+    const video = createClip({ id: 'v', linkId, start: 0, duration: 1 })
+    const audio = createClip({ id: 'a', linkId, start: 0, duration: 1, audioOnly: true })
+    doc.project.tracks[0].clips = [video]
+    doc.project.tracks[1].clips = [audio]
+    expect(resolveMarqueeSelection(doc, ['v', 'a', 'v'], [], 'replace')).toEqual(['v', 'a'])
+  })
+
   it('expands an A/V pair from either half, in both directions', () => {
     const doc = docWithTracks()
     const linkId = 'link_1'
@@ -262,5 +272,19 @@ describe('marquee hostile lanes (0.29.0)', () => {
     const doc = docWithTracks()
     const rect = normalizeMarquee(0, 0, 500, 500)
     expect(marqueeHitClipIds(doc, [{ trackId: 'gone', top: 0, height: 64 }], rect, PPS)).toEqual([])
+  })
+})
+
+describe('duplicate ids inside a link group (0.31.x)', () => {
+  it('lists a corrupt repeated clip id only once', () => {
+    const doc = docWithTracks()
+    const clip = createClip({ id: 'dup', linkId: 'L', start: 0, duration: 1 })
+    doc.project.tracks[0]!.clips = [clip]
+    doc.project.tracks[1]!.clips = [structuredClone(clip)]
+
+    // A malformed doc can carry the same clip id twice in one link group.
+    // Selection is a set: the repeated member must not appear twice.
+    expect(resolveMarqueeSelection(doc, ['dup'], [], 'replace')).toEqual(['dup'])
+    expect(resolveMarqueeSelection(doc, ['dup'], ['dup'], 'toggle')).toEqual([])
   })
 })

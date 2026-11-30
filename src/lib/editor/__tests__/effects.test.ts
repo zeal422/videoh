@@ -468,3 +468,16 @@ describe('effect interpolation and non-crop sampling (0.29.0)', () => {
     expect(areBlurSamplesIdentical(hostileClip, [hostile], [hostile], 0, 1, 1, 30)).toBe(true)
   })
 })
+
+describe('blur level gaps (0.31.x)', () => {
+  it('treats a missing inner level as invocation-only instead of throwing', () => {
+    const blur = createEffectEntry('motionBlur')
+    const outer = { ...blur, shutter: 360 }
+    // A filtered level list can leave a hole. The recursive footprint read
+    // must fail closed to the invocation time for the missing inner level,
+    // not crash or invent samples from the outer entry.
+    const blurs = [undefined, outer] as unknown as EffectEntry[]
+    const clip = createClip({ id: 'c', start: 0, duration: 4, effects: [outer] })
+    expect(areBlurSamplesIdentical(clip, [outer], blurs, 1, 1, 1, 30)).toBe(true)
+  })
+})

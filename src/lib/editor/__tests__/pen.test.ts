@@ -107,6 +107,13 @@ describe('sampling and display mapping', () => {
     expect(opacity[1].value).toBeCloseTo(0.625, 6)
     expect(opacity[1].unit).toBeCloseTo(0.625, 6)
     expect(sampleAutomationCurve(clipWith(), 'opacity', 0)).toEqual([])
+    const single = sampleAutomationCurve(
+      clipWith({ keyframes: { volume: VOLUME_CURVE } }),
+      'volume',
+      1,
+    )
+    expect(single).toHaveLength(1)
+    expect(single[0]!.time).toBe(0)
   })
 })
 
@@ -208,5 +215,19 @@ describe('nudging keyframes', () => {
     const next = nudgeKeyframe(clip, 'volume', 1, 0, 0.5)
     expect(next[1].value).toBe(1)
     expect(next.map((k) => k.time)).toEqual([0, 2, 4])
+  })
+})
+
+describe('single-point automation sampling (0.31.x)', () => {
+  it('reads one non-volume sample at the clip start', () => {
+    const single = sampleAutomationCurve(
+      clipWith({ keyframes: { opacity: OPACITY_CURVE } }),
+      'opacity',
+      1,
+    )
+    expect(single).toHaveLength(1)
+    expect(single[0]!.time).toBe(0)
+    expect(single[0]!.value).toBeGreaterThanOrEqual(0)
+    expect(single[0]!.value).toBeLessThanOrEqual(1)
   })
 })

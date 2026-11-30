@@ -22,6 +22,17 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.31.2',
+    date: '2026-11-30',
+    highlights: [
+      'The coverage suite now runs 4,101 tests across 139 files, with measured coverage of 98.26 statements, 97.69 branches, 98.34 functions, and 98.85 lines',
+      'The residual uncovered-branch register dropped from 268 to 155 entries and stays count-locked',
+      'New tests cover command validation, cross-tab autosave coordination, persistence, and the editor bridge modules',
+      'The 96 percent coverage floor is unchanged, and the docs now show the floor separately from the measured coverage',
+      'A new repository rule limits subagents and multi-agent orchestration to explicit user requests',
+    ],
+  },
+  {
     version: '0.31.1',
     date: '2026-11-29',
     highlights: [

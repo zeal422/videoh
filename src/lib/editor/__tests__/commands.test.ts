@@ -53,6 +53,7 @@ import type {
 import {
   BRAND_FONT_FAMILIES_MAX,
   MIN_CLIP_DURATION,
+  MAX_SEQUENCE_DEPTH,
   MAX_TIMELINE_SECONDS,
   TRACK_GROUPS_MAX,
   TRANSITION_MIN,
@@ -5646,5 +5647,781 @@ describe('command branch matrix two (0.29.0)', () => {
     const added = applyCommand(doc, { type: 'addTrack', kind: 'text' })
     const textTrack = added.project.tracks.find((t) => t.kind === 'text')!
     expect(textTrack.name).toMatch(/^T\d+$/)
+  })
+})
+
+describe('command coverage gaps', () => {
+  function gapDoc() {
+    const doc = createDoc()
+    const media = createMediaAsset({
+      id: 'm1',
+      kind: 'video',
+      name: 'clip.mp4',
+      duration: 10,
+      width: 640,
+      height: 360,
+      url: 'blob:m1',
+    })
+    const v1 = createTrack('video', 1, {
+      id: 'v1',
+      clips: [createClip({ id: 'c1', mediaId: 'm1', start: 0, duration: 2 })],
+    })
+    const a1 = createTrack('audio', 1, { id: 'a1', clips: [] })
+    const t1 = createTrack('text', 1, {
+      id: 't1',
+      clips: [createTextClip({ id: 'tc', text: 'Hi', start: 0, duration: 2 })],
+    })
+    doc.project.tracks = [v1, a1, t1]
+    doc.media = [media]
+    return { doc, media, v1, a1, t1 }
+  }
+
+  it('dedupes a media lane seen at the root and in a sequence', () => {
+    const { doc, media } = gapDoc()
+    const dup = createTrack('video', 1, {
+      id: 'same',
+      clips: [createClip({ id: 'dup', mediaId: 'm1', start: 0, duration: 2 })],
+    })
+    doc.project.tracks = [dup]
+    doc.project.sequences = [{ id: 'seq', name: 'S', tracks: [structuredClone(dup)] }]
+    const next = applyCommand(doc, { type: 'removeMediaAsset', mediaId: media.id })
+    expect(next.media).toHaveLength(0)
+  })
+
+  it('refuses a compound destination in another sequence', () => {
+    const { doc } = gapDoc()
+    doc.project.sequences = [
+      { id: 'seq', name: 'S', tracks: [createTrack('video', 1, { id: 'sv' })] },
+    ]
+    expect(() =>
+      applyCommand(doc, {
+        type: 'createCompoundClip',
+        clipIds: ['c1'],
+        trackId: 'sv',
+      }),
+    ).toThrow('Destination track is in another sequence')
+  })
+
+  it('keeps non-matte effects and drops a matte without a source in a compound', () => {
+    const { doc } = gapDoc()
+    doc.project.tracks[0]!.clips[0]!.effects = [
+      { id: 'crop', type: 'crop', left: 0.1, right: 0, top: 0, bottom: 0, feather: 0 },
+      { id: 'matte', type: 'trackMatte' },
+    ]
+    const next = applyCommand(doc, {
+      type: 'createCompoundClip',
+      clipIds: ['c1'],
+      trackId: 'v1',
+    })
+    const copied = next.project.sequences![0]!.tracks[0]!.clips[0]!
+    expect(copied.effects).toHaveLength(1)
+    expect(copied.effects![0]!.type).toBe('crop')
+  })
+
+  it('keeps a non-matte effect when removing a lane strips its matte', () => {
+    const { doc } = gapDoc()
+    doc.project.tracks.unshift(
+      createTrack('video', 1, { id: 'v2', clips: [createClip({ id: 'top', mediaId: 'm1' })] }),
+    )
+    doc.project.tracks.find((track) => track.id === 'v1')!.clips[0]!.effects = [
+      { id: 'crop', type: 'crop', left: 0.1, right: 0, top: 0, bottom: 0, feather: 0 },
+      { id: 'matte', type: 'trackMatte', trackId: 'v2' },
+    ]
+    const next = applyCommand(doc, { type: 'removeTrack', trackId: 'v2' })
+    const effects = next.project.tracks.find((track) => track.id === 'v1')!.clips[0]!.effects!
+    expect(effects).toHaveLength(1)
+    expect(effects[0]!.type).toBe('crop')
+  })
+
+  it('refuses a blank group name and a cross-sequence member', () => {
+    const { doc } = gapDoc()
+    doc.project.sequences = [
+      { id: 'seq', name: 'S', tracks: [createTrack('video', 1, { id: 'sv' })] },
+    ]
+    doc.project.tracks[0]!.groupId = 'g1'
+    doc.project.trackGroups = [{ id: 'g1', name: 'G' }]
+    expect(() =>
+      applyCommand(doc, { type: 'renameTrackGroup', groupId: 'g1', name: '   ' }),
+    ).toThrow('Group name is invalid')
+    expect(() =>
+      applyCommand(doc, { type: 'addTrackToGroup', groupId: 'g1', trackId: 'sv' }),
+    ).toThrow('A group cannot span sequences')
+  })
+
+  it('removes group membership from root and sequence lanes', () => {
+    const { doc } = gapDoc()
+    const seqTrack = createTrack('video', 1, { id: 'sv' })
+    seqTrack.groupId = 'g1'
+    doc.project.sequences = [{ id: 'seq', name: 'S', tracks: [seqTrack] }]
+    doc.project.tracks[0]!.groupId = 'g1'
+    doc.project.trackGroups = [{ id: 'g1', name: 'G' }]
+    const next = applyCommand(doc, { type: 'removeTrackGroup', groupId: 'g1' })
+    expect(next.project.sequences![0]!.tracks[0]!.groupId).toBeUndefined()
+    expect(next.project.tracks[0]!.groupId).toBeUndefined()
+  })
+
+  it('clears a solo flag through a group', () => {
+    const { doc } = gapDoc()
+    doc.project.tracks = [
+      createTrack('audio', 1, { id: 'a1' }),
+      createTrack('audio', 1, { id: 'a2' }),
+    ]
+    const grouped = applyCommand(doc, {
+      type: 'createTrackGroup',
+      name: 'Audio',
+      trackIds: ['a1', 'a2'],
+      groupId: 'g1',
+    })
+    const soloed = applyCommand(grouped, {
+      type: 'setTrackGroupFlag',
+      groupId: 'g1',
+      flag: 'solo',
+      value: true,
+    })
+    const cleared = applyCommand(soloed, {
+      type: 'setTrackGroupFlag',
+      groupId: 'g1',
+      flag: 'solo',
+      value: false,
+    })
+    expect(cleared.project.tracks.every((track) => track.solo === undefined)).toBe(true)
+  })
+
+  it('installs a template into an explicit compound sequence', () => {
+    const { doc } = gapDoc()
+    const seqTrack = createTrack('video', 1, { id: 'sv' })
+    doc.project.sequences = [{ id: 'seq', name: 'S', tracks: [seqTrack] }]
+    const template = createBuiltinTemplates()[0]!
+    const next = applyCommand(doc, {
+      type: 'applyTemplate',
+      template,
+      start: 0,
+      sequenceId: 'seq',
+    })
+    expect(next.project.sequences![0]!.tracks[0]!.clips).toHaveLength(1)
+  })
+
+  it('keeps valid mattes and drops non-matte effects only when needed on move', () => {
+    const { doc } = gapDoc()
+    const v2 = createTrack('video', 1, {
+      id: 'v2',
+      clips: [createClip({ id: 'top', mediaId: 'm1' })],
+    })
+    const v3 = createTrack('video', 1, { id: 'v3' })
+    doc.project.tracks = [v2, v3, doc.project.tracks[0]!]
+    doc.project.tracks[2]!.clips[0]!.effects = [
+      { id: 'crop', type: 'crop', left: 0.1, right: 0, top: 0, bottom: 0, feather: 0 },
+      { id: 'matte', type: 'trackMatte', trackId: 'v2' },
+    ]
+    const next = applyCommand(doc, { type: 'moveClip', clipId: 'c1', trackId: 'v3', start: 0 })
+    expect(next.project.tracks[1]!.clips[0]!.effects).toHaveLength(2)
+  })
+
+  it('splits an effect without keyframes by copying it to both halves', () => {
+    const { doc } = gapDoc()
+    doc.project.tracks[0]!.clips[0]!.effects = [
+      { id: 'crop', type: 'crop', left: 0.1, right: 0, top: 0, bottom: 0, feather: 0 },
+    ]
+    const next = applyCommand(doc, { type: 'splitClip', clipId: 'c1', atTime: 1 })
+    const clips = next.project.tracks[0]!.clips
+    expect(clips).toHaveLength(2)
+    expect(clips.every((clip) => clip.effects?.[0]?.id === 'crop')).toBe(true)
+  })
+
+  it('gives a split linked right half a fresh link id', () => {
+    const { doc } = gapDoc()
+    doc.project.tracks[0]!.clips[0]!.linkId = 'pair'
+    const next = applyCommand(doc, { type: 'splitClip', clipId: 'c1', atTime: 1 })
+    const right = next.project.tracks[0]!.clips.find((c) => c.id !== 'c1')!
+    expect(right.linkId).toBeDefined()
+    expect(right.linkId).not.toBe('pair')
+  })
+
+  it('unlinks only the group members and leaves unrelated clips alone', () => {
+    const { doc } = gapDoc()
+    doc.project.tracks[0]!.clips[0]!.linkId = 'pair'
+    doc.project.tracks[1]!.clips.push(
+      createClip({ id: 'a2', mediaId: 'm1', linkId: 'pair', audioOnly: true }),
+    )
+    doc.project.tracks[1]!.clips.push(createClip({ id: 'solo', mediaId: 'm1', audioOnly: true }))
+    const next = applyCommand(doc, { type: 'unlinkClip', clipId: 'c1' })
+    const clips = next.project.tracks.flatMap((track) => track.clips)
+    expect(clips.find((c) => c.id === 'c1')!.linkId).toBeUndefined()
+    expect(clips.find((c) => c.id === 'a2')!.linkId).toBeUndefined()
+    expect(clips.find((c) => c.id === 'solo')!.linkId).toBeUndefined()
+  })
+
+  it('removes the last keyframe default entry', () => {
+    const { doc } = gapDoc()
+    const withDefault = applyCommand(doc, {
+      type: 'setKeyframeDefault',
+      property: 'opacity',
+      interpolation: 'easeIn',
+    })
+    expect(withDefault.project.keyframeDefaults).toBeDefined()
+    const cleared = applyCommand(withDefault, {
+      type: 'setKeyframeDefault',
+      property: 'opacity',
+      interpolation: 'linear',
+    })
+    expect(cleared.project.keyframeDefaults).toBeUndefined()
+  })
+
+  it('removes the last project font and the last brand font and color', () => {
+    const { doc } = gapDoc()
+    const fontId = 'font_123e4567-e89b-12d3-a456-426614174000'
+    const withFont = applyCommand(doc, {
+      type: 'addProjectFont',
+      font: {
+        id: fontId,
+        name: 'Inter',
+        family: fontFamilyForId(fontId),
+        contentHash: 'a'.repeat(64),
+      },
+    })
+    const noFont = applyCommand(withFont, { type: 'removeProjectFont', fontId })
+    expect(noFont.project.fonts).toBeUndefined()
+
+    const withColor = applyCommand(doc, {
+      type: 'addBrandColor',
+      color: { id: 'c', name: 'Ink', value: '#112233' },
+    })
+    const withFamily = applyCommand(withColor, {
+      type: 'addBrandFont',
+      family: 'Inter',
+    })
+    expect(withFamily.project.brandKit!.fontFamilies).toEqual(['Inter'])
+    const noFamily = applyCommand(withFamily, {
+      type: 'removeBrandFont',
+      family: 'Inter',
+    })
+    expect(noFamily.project.brandKit!.fontFamilies).toBeUndefined()
+    expect(() =>
+      applyCommand(doc, { type: 'renameBrandColor', colorId: 'gone', name: 'X' }),
+    ).toThrow(/Unknown brand color/)
+  })
+
+  it('refuses a transition shorter than the minimum overlap', () => {
+    const { doc } = gapDoc()
+    doc.project.tracks[0]!.clips.push(
+      createClip({ id: 'c2', mediaId: 'm1', start: 2, duration: TRANSITION_MIN / 2 }),
+    )
+    expect(() =>
+      applyCommand(doc, { type: 'addTransition', clipId: 'c1', duration: TRANSITION_MIN }),
+    ).toThrow(/Not enough room/)
+  })
+
+  it('covers effect params and marker cleanup paths', () => {
+    const { doc } = gapDoc()
+    const clip = doc.project.tracks[0]!.clips[0]!
+    clip.effects = [
+      { id: 'crop', type: 'crop', left: 0.1, right: 0, top: 0, bottom: 0, feather: 0 },
+      { id: 'blur', type: 'motionBlur', shutter: 90 },
+    ]
+    expect(() =>
+      applyCommand(doc, {
+        type: 'setEffectParams',
+        clipId: 'c1',
+        effectId: 'crop',
+        params: { zoom: true },
+      }),
+    ).not.toThrow()
+    expect(() =>
+      applyCommand(doc, {
+        type: 'setEffectParams',
+        clipId: 'c1',
+        effectId: 'blur',
+        params: { shutter: 180 },
+      }),
+    ).not.toThrow()
+    expect(() =>
+      applyCommand(doc, { type: 'removeEffect', clipId: 'c1', effectId: 'gone' }),
+    ).toThrow('Unknown effect')
+
+    const withCurve = applyCommand(doc, {
+      type: 'setEffectKeyframes',
+      clipId: 'c1',
+      effectId: 'crop',
+      property: 'left',
+      keyframes: [{ time: 0, value: 0.2 }],
+    })
+    const cleared = applyCommand(withCurve, {
+      type: 'setEffectKeyframes',
+      clipId: 'c1',
+      effectId: 'crop',
+      property: 'left',
+      keyframes: [],
+    })
+    expect(
+      cleared.project.tracks[0]!.clips[0]!.effects![0]!.type === 'crop'
+        ? cleared.project.tracks[0]!.clips[0]!.effects![0]!.keyframes
+        : undefined,
+    ).toBeUndefined()
+  })
+
+  it('covers clip marker duplicate, missing list, and last removal', () => {
+    const { doc } = gapDoc()
+    const marker = { id: 'mk', time: 0 }
+    const added = applyCommand(doc, { type: 'addClipMarker', clipId: 'c1', marker })
+    expect(added.project.tracks[0]!.clips[0]!.markers).toHaveLength(1)
+    expect(() => applyCommand(added, { type: 'addClipMarker', clipId: 'c1', marker })).toThrow(
+      /already exists/,
+    )
+    expect(() =>
+      applyCommand(doc, { type: 'deleteClipMarker', clipId: 'c1', markerId: 'gone' }),
+    ).toThrow('Unknown marker')
+    const removed = applyCommand(added, {
+      type: 'deleteClipMarker',
+      clipId: 'c1',
+      markerId: 'mk',
+    })
+    expect(removed.project.tracks[0]!.clips[0]!.markers).toBeUndefined()
+  })
+
+  it('covers matte params and missing sequence markers', () => {
+    const { doc } = gapDoc()
+    doc.project.tracks.unshift(
+      createTrack('video', 1, { id: 'v2', clips: [createClip({ id: 'top', mediaId: 'm1' })] }),
+    )
+    const clip = doc.project.tracks[1]!.clips[0]!
+    clip.effects = [{ id: 'matte', type: 'trackMatte', trackId: 'v2' }]
+    expect(() =>
+      applyCommand(doc, {
+        type: 'setEffectParams',
+        clipId: 'c1',
+        effectId: 'matte',
+        params: { trackId: 'v1' },
+      }),
+    ).toThrow(/track above/)
+    const reversed = applyCommand(doc, {
+      type: 'setEffectParams',
+      clipId: 'c1',
+      effectId: 'matte',
+      params: { reverse: true },
+    })
+    expect(reversed.project.tracks[1]!.clips[0]!.effects![0]).toMatchObject({ reverse: true })
+    delete doc.project.markers
+    expect(() => applyCommand(doc, { type: 'deleteSequenceMarker', markerId: 'gone' })).toThrow(
+      'Unknown marker',
+    )
+  })
+
+  it('names a missing-media clip and samples a text track prefix', () => {
+    const { doc } = gapDoc()
+    const text = createTrack('text', 1, { id: 't2' })
+    doc.project.tracks.push(text)
+    expect(previewInsertTrackName(doc, 'text', { atIndex: 0 } as never)).toMatch(/^T\d+$/)
+    expect(() =>
+      applyCommand(doc, {
+        type: 'addClip',
+        trackId: 'a1',
+        clip: createClip({ id: 'bad', mediaId: 'gone', start: 0, duration: 1 }),
+      }),
+    ).toThrow(/Clip cannot be placed/)
+  })
+
+  it('assigns a time-scale curve to a clip without keyframes', () => {
+    const { doc } = gapDoc()
+    const next = applyCommand(doc, { type: 'setClipSpeed', clipId: 'c1', speed: 2 })
+    expect(next.project.tracks[0]!.clips[0]!.speed).toBe(2)
+  })
+})
+
+describe('command coverage: remaining branch arms', () => {
+  function coverageDoc() {
+    const doc = createDoc()
+    const clip = createClip({ id: 'c1', start: 0, duration: 2 })
+    const v1 = createTrack('video', 1, { id: 'v1', clips: [clip] })
+    const t1 = createTrack('text', 1, { id: 't1', clips: [] })
+    doc.project.tracks = [v1, t1]
+    return { doc, clip }
+  }
+
+  /** Nested compound chain: root -> seq1 -> ... -> seqN, plus an unused seq. */
+  function depthDoc(depth = MAX_SEQUENCE_DEPTH) {
+    const doc = createDoc()
+    const sequences: Sequence[] = []
+    for (let i = 1; i <= depth; i++) {
+      const childId = i < depth ? `seq${i + 1}` : undefined
+      sequences.push({
+        id: `seq${i}`,
+        name: `S${i}`,
+        tracks: [
+          createTrack('video', 1, {
+            id: `sv${i}`,
+            clips: childId
+              ? [createClip({ id: `chain${i}`, sequenceId: childId, start: 0, duration: 1 })]
+              : [],
+          }),
+        ],
+      })
+    }
+    sequences.push({ id: 'nested', name: 'Nested', tracks: [] })
+    doc.project.sequences = sequences
+    doc.project.tracks = [
+      createTrack('video', 1, {
+        id: 'rootv',
+        clips: [createClip({ id: 'rootchain', sequenceId: 'seq1', start: 0, duration: 1 })],
+      }),
+    ]
+    return { doc, deepestTrackId: `sv${depth}` }
+  }
+
+  function rampDoc(
+    assetDuration: number,
+    inPoint: number,
+    duration: number,
+    keyframes: Keyframe[],
+  ) {
+    const doc = createDoc()
+    doc.media = [
+      createMediaAsset({
+        id: 'm1',
+        kind: 'video',
+        name: 'ramp.mp4',
+        duration: assetDuration,
+        width: 640,
+        height: 360,
+        url: 'blob:m1',
+      }),
+    ]
+    const clip = createClip({
+      id: 'c1',
+      mediaId: 'm1',
+      start: 0,
+      duration,
+      inPoint,
+      keyframes: { timeScale: keyframes },
+    })
+    doc.project.tracks = [createTrack('video', 1, { id: 'v1', clips: [clip] })]
+    return { doc }
+  }
+
+  it('removes group membership from sequence lanes that do not match', () => {
+    const doc = createDoc()
+    doc.project.tracks = [
+      createTrack('video', 1, { id: 'v1', groupId: 'g1' }),
+      createTrack('video', 1, { id: 'v2' }),
+    ]
+    doc.project.sequences = [
+      {
+        id: 'seq',
+        name: 'S',
+        tracks: [
+          createTrack('video', 1, { id: 'sv1', groupId: 'g1' }),
+          createTrack('video', 1, { id: 'sv2' }),
+        ],
+      },
+    ]
+    doc.project.trackGroups = [{ id: 'g1', name: 'G' }]
+    const next = applyCommand(doc, { type: 'removeTrackGroup', groupId: 'g1' })
+    expect(next.project.sequences![0]!.tracks[0]!.groupId).toBeUndefined()
+    expect(next.project.sequences![0]!.tracks[1]!.groupId).toBeUndefined()
+    expect(next.project.trackGroups).toBeUndefined()
+  })
+
+  it('refuses a sequence marker update when the project carries no markers', () => {
+    const { doc } = coverageDoc()
+    expect(doc.project.markers).toBeUndefined()
+    expect(() =>
+      applyCommand(doc, { type: 'updateSequenceMarker', markerId: 'gone', patch: {} }),
+    ).toThrow('Unknown marker')
+  })
+
+  it('deletes one clip marker without clearing the remaining one', () => {
+    const { doc } = coverageDoc()
+    const withOne = applyCommand(doc, {
+      type: 'addClipMarker',
+      clipId: 'c1',
+      marker: { id: 'm1', time: 0 },
+    })
+    const withTwo = applyCommand(withOne, {
+      type: 'addClipMarker',
+      clipId: 'c1',
+      marker: { id: 'm2', time: 1 },
+    })
+    const next = applyCommand(withTwo, { type: 'deleteClipMarker', clipId: 'c1', markerId: 'm1' })
+    const markers = next.project.tracks[0]!.clips[0]!.markers
+    expect(markers).toHaveLength(1)
+    expect(markers![0]!.id).toBe('m2')
+  })
+
+  it('clears one clip curve while another property keeps the keyframe map', () => {
+    const { doc } = coverageDoc()
+    const withOpacity = applyCommand(doc, {
+      type: 'setClipKeyframes',
+      clipId: 'c1',
+      property: 'opacity',
+      keyframes: [{ time: 0, value: 0.5 }],
+    })
+    const withScale = applyCommand(withOpacity, {
+      type: 'setClipKeyframes',
+      clipId: 'c1',
+      property: 'scale',
+      keyframes: [{ time: 0, value: 1.2 }],
+    })
+    const next = applyCommand(withScale, {
+      type: 'setClipKeyframes',
+      clipId: 'c1',
+      property: 'opacity',
+      keyframes: [],
+    })
+    const keyframes = next.project.tracks[0]!.clips[0]!.keyframes
+    expect(keyframes).toBeDefined()
+    expect(keyframes!.opacity).toBeUndefined()
+    expect(keyframes!.scale).toHaveLength(1)
+  })
+
+  it('keeps keyframe defaults absent when a linear default deletes nothing', () => {
+    const { doc } = coverageDoc()
+    const next = applyCommand(doc, {
+      type: 'setKeyframeDefault',
+      property: 'opacity',
+      interpolation: 'linear',
+    })
+    expect(next.project.keyframeDefaults).toBeUndefined()
+  })
+
+  it('removes one of two project fonts without deleting the font list', () => {
+    const { doc } = coverageDoc()
+    const first = 'font_coverage_one'
+    const second = 'font_coverage_two'
+    const withFirst = applyCommand(doc, {
+      type: 'addProjectFont',
+      font: {
+        id: first,
+        name: 'One',
+        family: fontFamilyForId(first),
+        contentHash: 'a'.repeat(64),
+      },
+    })
+    const withBoth = applyCommand(withFirst, {
+      type: 'addProjectFont',
+      font: {
+        id: second,
+        name: 'Two',
+        family: fontFamilyForId(second),
+        contentHash: 'b'.repeat(64),
+      },
+    })
+    const next = applyCommand(withBoth, { type: 'removeProjectFont', fontId: first })
+    expect(next.project.fonts).toHaveLength(1)
+    expect(next.project.fonts![0]!.id).toBe(second)
+  })
+
+  it('removes one of two brand fonts without deleting the family list', () => {
+    const { doc } = coverageDoc()
+    const withInter = applyCommand(doc, { type: 'addBrandFont', family: 'Inter' })
+    const withBoth = applyCommand(withInter, { type: 'addBrandFont', family: 'Georgia' })
+    const next = applyCommand(withBoth, { type: 'removeBrandFont', family: 'Inter' })
+    expect(next.project.brandKit).toBeDefined()
+    expect(next.project.brandKit!.fontFamilies).toEqual(['Georgia'])
+  })
+
+  it('refuses removeEffect on a clip carrying no effects', () => {
+    const { doc } = coverageDoc()
+    expect(() =>
+      applyCommand(doc, { type: 'removeEffect', clipId: 'c1', effectId: 'gone' }),
+    ).toThrow('Unknown effect')
+  })
+
+  it('updates crop params when zoom is omitted', () => {
+    const { doc } = coverageDoc()
+    const withEffect = applyCommand(doc, {
+      type: 'addEffect',
+      clipId: 'c1',
+      effectType: 'crop',
+      effectId: 'crop',
+    })
+    const next = applyCommand(withEffect, {
+      type: 'setEffectParams',
+      clipId: 'c1',
+      effectId: 'crop',
+      params: { left: 0.25 },
+    })
+    const entry = next.project.tracks[0]!.clips[0]!.effects![0]!
+    expect(entry.type).toBe('crop')
+    if (entry.type === 'crop') {
+      expect(entry.left).toBe(0.25)
+      expect(entry.zoom).toBeUndefined()
+    }
+  })
+
+  it('clears one effect curve while another property keeps the effect map', () => {
+    const { doc } = coverageDoc()
+    const withEffect = applyCommand(doc, {
+      type: 'addEffect',
+      clipId: 'c1',
+      effectType: 'crop',
+      effectId: 'crop',
+    })
+    const withLeft = applyCommand(withEffect, {
+      type: 'setEffectKeyframes',
+      clipId: 'c1',
+      effectId: 'crop',
+      property: 'left',
+      keyframes: [{ time: 0, value: 0.2 }],
+    })
+    const withBoth = applyCommand(withLeft, {
+      type: 'setEffectKeyframes',
+      clipId: 'c1',
+      effectId: 'crop',
+      property: 'right',
+      keyframes: [{ time: 0, value: 0.1 }],
+    })
+    const next = applyCommand(withBoth, {
+      type: 'setEffectKeyframes',
+      clipId: 'c1',
+      effectId: 'crop',
+      property: 'left',
+      keyframes: [],
+    })
+    const keyframes = next.project.tracks[0]!.clips[0]!.effects![0]!.keyframes
+    expect(keyframes).toBeDefined()
+    expect(keyframes!.left).toBeUndefined()
+    expect(keyframes!.right).toHaveLength(1)
+  })
+
+  it('updates a matte to a valid source track without touching reverse', () => {
+    const { doc } = coverageDoc()
+    doc.project.tracks.unshift(createTrack('video', 1, { id: 'v2' }))
+    doc.project.tracks.find((track) => track.id === 'v1')!.clips[0]!.effects = [
+      { id: 'matte', type: 'trackMatte', trackId: 'v2' },
+    ]
+    const next = applyCommand(doc, {
+      type: 'setEffectParams',
+      clipId: 'c1',
+      effectId: 'matte',
+      params: { trackId: 'v2' },
+    })
+    const entry = next.project.tracks.find((track) => track.id === 'v1')!.clips[0]!.effects![0]!
+    expect(entry.type).toBe('trackMatte')
+    if (entry.type === 'trackMatte') {
+      expect(entry.trackId).toBe('v2')
+      expect(entry.reverse).toBeUndefined()
+    }
+  })
+
+  it('accepts motion blur params when shutter is omitted', () => {
+    const { doc } = coverageDoc()
+    const withEffect = applyCommand(doc, {
+      type: 'addEffect',
+      clipId: 'c1',
+      effectType: 'motionBlur',
+      effectId: 'blur',
+    })
+    const next = applyCommand(withEffect, {
+      type: 'setEffectParams',
+      clipId: 'c1',
+      effectId: 'blur',
+      params: {},
+    })
+    const entry = next.project.tracks[0]!.clips[0]!.effects![0]!
+    expect(entry.type).toBe('motionBlur')
+    if (entry.type === 'motionBlur') expect(entry.shutter).toBeUndefined()
+  })
+
+  it('extends an unbounded ramped text head by shifting its curve', () => {
+    const doc = createDoc()
+    doc.project.tracks = [
+      createTrack('text', 1, {
+        id: 't1',
+        clips: [
+          createTextClip({
+            id: 'tc',
+            start: 0,
+            duration: 1,
+            keyframes: {
+              timeScale: [
+                { time: 0, value: 1 },
+                { time: 1, value: 2 },
+              ],
+            },
+          }),
+        ],
+      }),
+    ]
+    const next = applyCommand(doc, {
+      type: 'trimClip',
+      clipId: 'tc',
+      start: 0,
+      inPoint: 0.1,
+      duration: 1.5,
+      edge: 'head',
+    })
+    const clip = next.project.tracks[0]!.clips[0]!
+    expect(clip.duration).toBe(1.5)
+    expect(clip.inPoint).toBe(0)
+    expect(clip.keyframes!.timeScale!.map((k) => k.time)).toEqual([0.5, 1.5])
+  })
+
+  it('refuses an extended ramp whose minimum span cannot fit the source', () => {
+    const { doc } = rampDoc(1, 5, 0.2, [
+      { time: 0, value: 0 },
+      { time: 0.1, value: 0.001 },
+      { time: 0.2, value: 100 },
+    ])
+    expect(() =>
+      applyCommand(doc, {
+        type: 'trimClip',
+        clipId: 'c1',
+        start: 0,
+        inPoint: 0,
+        duration: MIN_CLIP_DURATION,
+        edge: 'head',
+      }),
+    ).toThrow('Trim exceeds the end of the source')
+  })
+
+  it('slides an over-consuming ramp window onto the readable tail', () => {
+    const { doc } = rampDoc(1, 5, 1, [
+      { time: 0, value: 0 },
+      { time: 0.3, value: 1 },
+      { time: 1, value: 3 },
+    ])
+    const next = applyCommand(doc, {
+      type: 'trimClip',
+      clipId: 'c1',
+      start: 0,
+      inPoint: 0,
+      duration: 1,
+      edge: 'head',
+    })
+    const clip = next.project.tracks[0]!.clips[0]!
+    expect(clip.duration).toBeLessThan(0.797)
+    expect(clip.duration).toBeGreaterThanOrEqual(MIN_CLIP_DURATION)
+    expect(clip.inPoint).toBeLessThan(1e-6)
+  })
+
+  it('refuses a template installed under the deepest sequence', () => {
+    const { doc, deepestTrackId } = depthDoc()
+    expect(deepestTrackId).toBe(`sv${MAX_SEQUENCE_DEPTH}`)
+    expect(() =>
+      applyCommand(doc, {
+        type: 'applyTemplate',
+        template: createBuiltinTemplates()[0]!,
+        start: 0,
+        sequenceId: `seq${MAX_SEQUENCE_DEPTH}`,
+      }),
+    ).toThrow(/nesting is too deep/)
+  })
+
+  it('refuses a compound clip inserted at the deepest sequence', () => {
+    const { doc, deepestTrackId } = depthDoc()
+    const clip = createClip({ id: 'fresh', sequenceId: 'nested', start: 0, duration: 1 })
+    expect(() => applyCommand(doc, { type: 'addClip', trackId: deepestTrackId, clip })).toThrow(
+      /nesting is too deep/,
+    )
+  })
+
+  it('refuses moving a compound clip under the deepest sequence', () => {
+    const { doc, deepestTrackId } = depthDoc()
+    doc.project.tracks[0]!.clips.push(
+      createClip({ id: 'mover', sequenceId: 'nested', start: 2, duration: 1 }),
+    )
+    expect(() =>
+      applyCommand(doc, { type: 'moveClip', clipId: 'mover', trackId: deepestTrackId, start: 2 }),
+    ).toThrow(/nesting is too deep/)
+    expect(doc.project.tracks[0]!.clips.some((clip) => clip.id === 'mover')).toBe(true)
   })
 })

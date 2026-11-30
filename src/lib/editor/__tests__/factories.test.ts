@@ -1,6 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { uid } from '../factories'
+import {
+  clipFitsTrack,
+  createClip,
+  createDoc,
+  createMediaAsset,
+  createTrack,
+  laneKindFits,
+  maxSequenceDepth,
+  nextClipOnTrack,
+  rootReachableSequences,
+  sequenceReachable,
+  uid,
+} from '../factories'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -63,5 +75,110 @@ describe('uid randomness fallbacks', () => {
       },
     })
     expect(uid('clip')).toMatch(/^clip_[0-9a-z]+-[0-9a-z]+$/)
+  })
+})
+
+describe('sequence graph helpers and lane compatibility', () => {
+  function docWithGraph() {
+    const doc = createDoc()
+    const media = createMediaAsset({
+      id: 'm1',
+      kind: 'video',
+      name: 'clip.mp4',
+      duration: 4,
+      width: 640,
+      height: 360,
+      url: 'blob:m1',
+    })
+    doc.media = [media]
+    doc.project.tracks = [
+      createTrack('video', 1, {
+        id: 'v1',
+        clips: [
+          createClip({ sequenceId: 'a', id: 'to-a', start: 0, duration: 1 }),
+          createClip({ sequenceId: 'a', id: 'to-a-2', start: 2, duration: 1 }),
+          createClip({ sequenceId: 'missing', id: 'to-missing', start: 4, duration: 1 }),
+        ],
+      }),
+    ]
+    doc.project.sequences = [
+      {
+        id: 'a',
+        name: 'A',
+        tracks: [
+          createTrack('video', 1, {
+            id: 'ta',
+            clips: [createClip({ id: 'ca', sequenceId: 'b', start: 0, duration: 1 })],
+          }),
+        ],
+      },
+      {
+        id: 'b',
+        name: 'B',
+        tracks: [
+          createTrack('video', 1, {
+            id: 'tb',
+            clips: [createClip({ id: 'cb', sequenceId: 'a', start: 0, duration: 1 })],
+          }),
+        ],
+      },
+      { id: 'orphan', name: 'O', tracks: [] },
+    ]
+    return { doc, media }
+  }
+
+  it('walks root-reachable sequences once and skips missing references', () => {
+    const { doc } = docWithGraph()
+    expect(rootReachableSequences(doc).map((s) => s.id)).toEqual(['a', 'b'])
+  })
+
+  it('detects reachability through a cycle and a missing target', () => {
+    const { doc } = docWithGraph()
+    expect(sequenceReachable(doc, 'a', 'b')).toBe(true)
+    expect(sequenceReachable(doc, 'a', 'missing')).toBe(false)
+  })
+
+  it('returns infinity for a cycle and zero for a missing sequence', () => {
+    const { doc } = docWithGraph()
+    expect(maxSequenceDepth(doc)).toBe(Number.POSITIVE_INFINITY)
+    const missing = { ...doc, project: { ...doc.project, sequences: [] } }
+    missing.project.tracks = [
+      createTrack('video', 1, {
+        clips: [createClip({ id: 'x', sequenceId: 'gone', start: 0, duration: 1 })],
+      }),
+    ]
+    expect(maxSequenceDepth(missing)).toBe(0)
+  })
+
+  it('rejects unknown media and a non-text clip on a text lane', () => {
+    const { doc, media } = docWithGraph()
+    const video = doc.project.tracks[0]!
+    expect(clipFitsTrack(doc, createClip({ mediaId: 'gone', start: 0, duration: 1 }), video)).toBe(
+      false,
+    )
+    const text = createTrack('text', 1)
+    expect(laneKindFits(doc, createClip({ mediaId: media.id }), text)).toBe(false)
+  })
+
+  it('orders the next clip by the nearest later start', () => {
+    const track = createTrack('video', 1)
+    const clip = createClip({ id: 'c', start: 0, duration: 1 })
+    track.clips = [
+      clip,
+      createClip({ id: 'late', start: 5, duration: 1 }),
+      createClip({ id: 'early', start: 3, duration: 1 }),
+    ]
+    expect(nextClipOnTrack(track, clip)?.id).toBe('early')
+  })
+})
+
+describe('sequence reachability from an unknown id (0.31.x)', () => {
+  it('returns false when the walk starts at a sequence that does not exist', () => {
+    const doc = createDoc()
+    doc.project.sequences = [{ id: 'a', name: 'A', tracks: [] }]
+    // Nothing is reachable from a ghost id, and the walk must not push a
+    // nonexistent sequence's references.
+    expect(sequenceReachable(doc, 'ghost', 'a')).toBe(false)
+    expect(sequenceReachable(doc, 'ghost', 'ghost')).toBe(true)
   })
 })

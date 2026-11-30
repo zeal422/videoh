@@ -514,4 +514,22 @@ describe('url-safe clip ids (0.29.0)', () => {
     expect(safe).not.toBe(id)
     expect(urlSafeFragment('a_b')).not.toBe(urlSafeFragment('a-b'))
   })
+
+  it('encodes each unsafe character as its underscored code point', () => {
+    expect(urlSafeFragment('a b)')).toBe('a_20_b_29_')
+    expect(urlSafeFragment('é')).toBe('_e9_')
+  })
+})
+
+describe('vectorscope hostile samples (0.31.x)', () => {
+  it('parks a non-finite chroma sample at the centre instead of poisoning the grid', () => {
+    const scope = sampleVectorscope({
+      data: [Number.NaN, 0, 0, 255],
+      width: 1,
+      height: 1,
+    } as never)
+    expect(scope.bins.every((bin) => Number.isFinite(bin))).toBe(true)
+    expect(scope.bins[0]).toBe(1)
+    expect(scope.bins.reduce((sum, bin) => sum + bin, 0)).toBe(1)
+  })
 })
