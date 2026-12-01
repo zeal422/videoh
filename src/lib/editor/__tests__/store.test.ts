@@ -1530,3 +1530,11 @@ describe('store bridge branches (0.31.x)', () => {
     expect(useEditorStore.getState().previewRecovering).toBe(false)
   })
 })
+
+describe('stableDocForRender with no gesture', () => {
+  it('returns the live doc when no transient gesture is active', () => {
+    useEditorStore.getState().cancelTransient()
+    const doc = createDoc()
+    expect(stableDocForRender(doc)).toBe(doc)
+  })
+})

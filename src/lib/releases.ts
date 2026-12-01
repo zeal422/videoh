@@ -22,6 +22,16 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.31.3',
+    date: '2026-11-30',
+    highlights: [
+      'The enforced coverage floor is now 98.5 percent on all four v8 metrics, with measured coverage of 98.89 statements, 98.51 branches, 98.71 functions, and 99.37 lines',
+      'The suite now runs 4,179 tests across 141 files, and the residual uncovered-branch register dropped from 155 to 100 entries',
+      'New tests cover the outside command, timeline, store, factory, and hostile project-validation paths plus the persistence resume and pending-install budget paths',
+      'The missing 0.31.2 roadmap row is backfilled so the release history is complete',
+    ],
+  },
+  {
     version: '0.31.2',
     date: '2026-11-30',
     highlights: [

@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.31.3] - 2026-11-30
+
+### Changed
+
+- Raised the enforced coverage floor to 98.5 percent on all four v8 metrics. Measured coverage is 98.89 statements, 98.51 branches, 98.71 functions, and 99.37 lines across 141 files and 4,179 tests.
+- Regenerated the residual uncovered-branch register from 155 to 100 entries and updated the count-locked README, testing, structure, and docs-drift records.
+
+### Tests and docs
+
+- Added targeted coverage for the outside command, timeline, store, factory, and hostile project-validation paths plus the persistence resume and pending-install budget paths.
+- Backfilled the missing 0.31.2 roadmap row and verified the full `bun run check` and `bun run test:coverage` gates.
+
 ## [0.31.2] - 2026-11-30
 
 ### Changed

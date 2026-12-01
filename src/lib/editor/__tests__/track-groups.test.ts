@@ -8,14 +8,18 @@ import {
   groupFlagDisplay,
   groupFlagParticipants,
   groupTracks,
+  groupedTrackIds,
   nextTrackGroupName,
   planGroupFlag,
   sanitizeTrackGroup,
   sanitizeTrackGroupName,
   trackGroupById,
+  trackGroupLimitReached,
   trackGroupMembership,
+  trackGroupOwner,
   tracksShareSequence,
 } from '../track-groups'
+import { TRACK_GROUPS_MAX } from '../constants'
 import { pruneEmptiedTracks } from '../tracks'
 import { useEditorStore } from '../store'
 import type { Doc, Track } from '../types'
@@ -441,5 +445,29 @@ describe('track group hostile inputs (0.29.0)', () => {
     expect(
       tracksShareSequence(doc, [sequenceTrack, createTrack('video', 1, { id: 'other' })]),
     ).toBe(false)
+  })
+})
+
+describe('group lookup helpers', () => {
+  it('returns undefined for a group with no members', () => {
+    const doc = docWithTracks()
+    expect(trackGroupMembership(doc, 'group_missing')).toBeUndefined()
+    expect(trackGroupOwner(doc, 'group_missing')).toBeUndefined()
+  })
+
+  it('lists only grouped track ids in doc order', () => {
+    const a = createTrack('video', 1, { id: 'track_a', groupId: 'group_1' })
+    const b = createTrack('video', 1, { id: 'track_b' })
+    const c = createTrack('audio', 1, { id: 'track_c', groupId: 'group_1' })
+    expect([...groupedTrackIds([a, b, c])]).toEqual(['track_a', 'track_c'])
+  })
+
+  it('reports the group limit at the boundary', () => {
+    const groups = Array.from({ length: TRACK_GROUPS_MAX }, (_, i) => ({
+      id: `group_${i}`,
+      name: `G${i}`,
+    }))
+    expect(trackGroupLimitReached(groups.slice(0, -1))).toBe(false)
+    expect(trackGroupLimitReached(groups)).toBe(true)
   })
 })

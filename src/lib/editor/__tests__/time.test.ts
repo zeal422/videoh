@@ -118,3 +118,9 @@ describe('clamp + rulerStep', () => {
     expect(rulerStep(1)).toBe(120)
   })
 })
+
+describe('rulerStep fallback', () => {
+  it('returns the 900-second fallback when no candidate reaches the minimum spacing', () => {
+    expect(rulerStep(0)).toBe(900)
+  })
+})

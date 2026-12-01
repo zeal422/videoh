@@ -13,6 +13,7 @@ import {
   sequenceReachable,
   uid,
 } from '../factories'
+import type { Track } from '../types'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -180,5 +181,21 @@ describe('sequence reachability from an unknown id (0.31.x)', () => {
     // nonexistent sequence's references.
     expect(sequenceReachable(doc, 'ghost', 'a')).toBe(false)
     expect(sequenceReachable(doc, 'ghost', 'ghost')).toBe(true)
+  })
+})
+
+describe('clipFitsTrack lane exhaustiveness', () => {
+  it('returns false for a track kind outside the media lanes', () => {
+    // The track kind union forbids this value. This locks the defensive
+    // fallback for a hostile or future kind that bypasses the type boundary.
+    const doc = createDoc()
+    const asset = createMediaAsset({ kind: 'video', name: 'v.mp4', duration: 4 })
+    doc.media = [asset]
+    const clip = createClip({ mediaId: asset.id, start: 0, duration: 2 })
+    const track = {
+      ...createTrack('video', 1, { id: 'track_bogus' }),
+      kind: 'bogus' as Track['kind'],
+    }
+    expect(clipFitsTrack(doc, clip, track)).toBe(false)
   })
 })

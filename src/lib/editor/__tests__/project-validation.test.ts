@@ -179,6 +179,15 @@ describe('recoveredProjectId type tags (0.29.0)', () => {
     expect(recoveredProjectId(proxy)).toBe(raw)
   })
 
+  it('keeps a function identity for a revoked function proxy', () => {
+    const { proxy, revoke } = Proxy.revocable(() => undefined, {})
+    revoke()
+    const first = recoveredProjectId(proxy)
+    expect(first).toMatch(/^proj_recovered_[0-9a-f]+$/)
+    expect(recoveredProjectId(proxy)).toBe(first)
+    expect(recoveredProjectId(() => undefined)).not.toBe(first)
+  })
+
   it('marks a circular object instead of recursing forever', () => {
     const circular: Record<string, unknown> = { name: 'loop' }
     circular.self = circular
