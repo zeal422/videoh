@@ -56,6 +56,8 @@ async function decodeAudio(file: File): Promise<AudioBuffer | null> {
 /** Transcodes a file to a lower-resolution A/V MP4 blob per the plan. */
 async function transcode(file: File, plan: ProxyPlan): Promise<Blob> {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+  let output: Output | null = null
+  let finalized = false
   try {
     const videoTrack = await input.getPrimaryVideoTrack()
     if (!videoTrack) throw new Error('Proxy source has no video track')
@@ -71,7 +73,7 @@ async function transcode(file: File, plan: ProxyPlan): Promise<Blob> {
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('Proxy canvas unavailable')
 
-    const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
+    output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
     const videoSource = new CanvasSource(canvas, {
       codec: plan.videoCodec,
       quality: new Quality({ bitrate: plan.videoBitrate }),
@@ -109,11 +111,22 @@ async function transcode(file: File, plan: ProxyPlan): Promise<Blob> {
       audioSource.close()
     }
     await output.finalize()
+    finalized = true
 
     const buffer = (output.target as BufferTarget).buffer
     if (!buffer) throw new Error('Proxy produced no data')
     return new Blob([buffer], { type: 'video/mp4' })
   } finally {
+    // A build that failed before `finalize()` must release the output's
+    // encoders and muxer: mediabunny only does that through `cancel()` or
+    // `finalize()`. This mirrors the export path in `export/mp4.ts`.
+    if (output && !finalized) {
+      try {
+        await output.cancel()
+      } catch {
+        // An output that never started has nothing to cancel.
+      }
+    }
     // Every exit path releases the demuxer, source reader and decoders: the
     // import path starts these builds automatically, and a failed build that
     // leaked them would accumulate for the rest of the session.

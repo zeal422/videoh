@@ -107,12 +107,16 @@ export function quadBounds(quad: readonly Point[]): Rect {
 }
 
 /**
- * True when a clip needs a media asset it cannot resolve. Text, shape, and
- * compound clips carry no media requirement and stay eligible.
+ * True when a clip needs a media asset it cannot render: the id is dangling,
+ * the asset is flagged `missing` (a reloaded project has no object URL), or
+ * its URL is empty. Text, shape, and compound clips carry no media
+ * requirement and stay eligible.
  */
 function mediaMissing(doc: Doc, clip: Clip): boolean {
   if (clip.mediaId === undefined) return false
-  return !findMedia(doc, clip.mediaId)
+  const asset = findMedia(doc, clip.mediaId)
+  if (!asset) return true
+  return asset.missing === true || asset.url.length === 0
 }
 
 /** Effective opacity at the playhead, keyframed opacity included. */

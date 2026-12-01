@@ -465,9 +465,12 @@ Stable hooks used across flows and tests:
   sequence at the playhead on the open sequence's top video lane (creating a video lane when none
   exists), opens the new sequence, and records one undo entry.
 - Templates hold text and shape clips only. Saving the current sequence keeps those clips and drops
-  media, audio, compound containers, and track group membership. Clip opacity, rotation, the flip
+  media, audio, compound containers, and track group membership. A blank caption cue is skipped too
+  (it renders nothing and the parser refuses empty text), so one blank cue cannot block a save; a
+  sequence with no text or shape content still refuses to save. Parser errors name the offending
+  clip or track id while keeping their existing messages. Clip opacity, rotation, the flip
   pair, static position/scale values, and visual keyframe curves survive the round trip; effects and
-  transitions do not. A sequence with neither text nor a shape refuses to save. The template version
+  transitions do not. The template version
   is its own field; older builds refuse a newer version.
 - The parser validates before any id is minted: version, unknown fields, duplicate track/clip ids,
   path-like names, strict colors, shape kinds, lane-kind fit, track/clip/text/duration limits, and a
@@ -745,7 +748,9 @@ Stable hooks used across flows and tests:
   picks the dimensions (even, long edge capped at 1280) and the AVC bitrate; `media/proxies.ts` builds
   the MP4 with the mediabunny stack, preserving each source frame's timestamp and duration.
 - The proxy carries the source's audio: the demuxed track decides, and a build that cannot decode it
-  fails rather than shipping a silent proxy. The export always reads the original.
+  fails rather than shipping a silent proxy. A failed build cancels its unfinalized mediabunny
+  `Output` before disposing the `Input`, so the encoders and muxer are released on the same exit
+  paths as the export pipeline. The export always reads the original.
 - While proxies are on, the media pool, the preview engine and the Source monitor resolve the effective
   URL, so a toggle or a finished build reroutes already-mounted elements without losing the source
   playhead. The URLs are session-only and revoked on relink, removal, File > New and project open.
@@ -975,7 +980,10 @@ Stable hooks used across flows and tests:
   exceed the registry bounds, or whose write fails, marks history unknown for the same reason. A
   pending install is also mirrored durably as a bounded per-project map, so recovery keeps its
   claim across a reload until the install is registered; for a live import the record also waits
-  for the slot that names it. Startup restores every record and retries it. A record whose project
+  for the slot that names it. A malformed project entry in that map reads as unreadable instead of
+  absent: the read sets the install-history-lost marker and every shard stays protected, while
+  writes and clears refuse until the malformed key is repaired. The marker also protects earlier
+  tabs and a rollback that predates this read. Startup restores every record and retries it. A record whose project
   is not live is appended and cleared without touching another project's slot, while the live
   project's record is written to that slot and cleared only by the successful write. A same-id
   replacement's own slot write never appends or clears the old install record; the registry-only
@@ -1253,7 +1261,8 @@ Stable hooks used across flows and tests:
 - Clicking a visible clip in the program monitor selects it. The hit test reads the same
   transformed box the gizmo draws (`pickVisualClipAt` in `playback/monitor-geometry.ts`): the
   topmost rendered track first, skipping audio and hidden tracks, clips outside the playhead,
-  missing media, and fully transparent clips (keyframed opacity included). Shift adds and
+  missing media (a dangling id, an asset flagged `missing`, or an empty source URL), and fully
+  transparent clips (keyframed opacity included). Shift adds and
   Ctrl/Meta toggles. An empty click clears the selection unless the selected live text clip owns
   the drag surface.
 - A press on the already-selected live text clip starts the existing drag; a first click on an
@@ -1297,8 +1306,8 @@ Stable hooks used across flows and tests:
 - Retry, Play, and a seek more than one second from the failed time move the clip to a pending
   state: the badge stays, the failure budget resets, and an errored element is released so a fresh
   one is created. A seek back inside the failed range re-blocks an ordinary pending retry (no reload
-  or toast loop); an explicit Retry stays armed. Play re-arms every muted clip and badges clear per
-  clip as each recovers.
+  or toast loop); an explicit Retry stays armed, including when Play re-arms the clip before that
+  seek. Play re-arms every muted clip and badges clear per clip as each recovers.
 - Recovery requires audio evidence: the pending clip must be active and its audio element must hold
   current data at the expected read (or present an audio sample). A video frame does not clear the
   badge. Readiness listeners are bound to the element and retry generation, so a late event from a
@@ -1332,3 +1341,14 @@ A read-only audit of the 0.28.4 tree produced 26 fixes. The flow-visible changes
 - **Autosave:** the resume write compares the document it serialized before reporting saved, an older retry completion returns when a newer retry replaced it, and a `read-only` result reports "Autosave off" in both the debounced and resume paths.
 - **Hydration and commands:** hydration drops a clip whose material kind does not fit its lane and warns with its own count, and `addSequence` applies the same lane predicate to every supplied clip so an accepted sequence survives a save and reload, the sequence graph check is iterative and throws before a deep chain can overflow the stack, `addClip` normalizes `inPoint` for every kind, `addTrack` refuses an unknown kind, and `setTextStyle` merges then sanitizes through the hydration range. Live placement classifies any string text as text material too, so a clip carrying both media and text is refused on a video or audio lane instead of being accepted and then dropped on reload.
 - **Small fixes:** waveform peaks use proportional buckets that include the tail, clean and clear count paired sidecar bytes and size a directory-shaped sidecar quietly so the main entry is still deleted, auto-ducking emits one floor keyframe at a loud clip head, keeps pre-dialogue unity when the attack is zero, and holds the floor one millisecond before snapping back to unity on a zero-duration release, a tail-trim snap below `MIN_CLIP_DURATION` and a move start clamped at zero report no snap guide, a blocked `localStorage` getter falls back to the default workspace, and each indexable route carries its page's rendered date.
+
+## Audit correctness (0.31.4)
+
+A read-only audit of the 0.31.3 tree produced seven verified fixes. The flow-visible changes:
+
+- **Monitor selection:** an asset flagged `missing` or carrying an empty source URL is treated like a dangling media id for picking and snapping. The offline move box stays available to the gizmo.
+- **Proxy builds:** a build that fails before `finalize()` cancels its mediabunny `Output` in the `finally` before disposing the `Input`, so the encoders and muxer are released on every exit path.
+- **Audio retry:** Play re-arms a muted clip without clearing an explicit Retry. A seek back inside the failure window still re-blocks an ordinary pending retry, while an explicit retry armed before Play stays armed.
+- **Hydration and commands:** `addSequence` applies the `addClip` timing rules (reject a short or non-finite duration, clamp a negative or non-finite start and inPoint to zero, and refuse an end past the timeline cap) and the compound existence, cycle, and depth checks, including a whole-graph depth walk over unreferenced sequences, so an accepted sequence survives a save and reload.
+- **Templates:** the snapshot skips blank caption cues while a sequence with no real text or shape content still refuses. Text, timing, and track-name parser errors name the offending clip or track id without changing their existing message substrings.
+- **Pending installs:** a malformed project entry in the pending-install map reads as unreadable instead of absent. The read sets the install-history-lost marker, recovery keeps every install-tagged shard, and pending-install writes and clears refuse until the malformed key is repaired. The marker also protects an older tab or a rollback that predates the fail-closed read.

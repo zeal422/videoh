@@ -5769,6 +5769,20 @@ describe('autosave pending-install lifetime (0.31.0)', () => {
     ])
   })
 
+  it('serializes pending-install writes for two projects so both survive', async () => {
+    const claim = await claimAutosaveOwnership()
+    expect(claim.ok).toBe(true)
+    await Promise.all([
+      markInstallPending('proj_tab_a', 'install-tab-a'),
+      markInstallPending('proj_tab_b', 'install-tab-b'),
+    ])
+    expect(
+      readPendingInstallRecords()
+        .map((record) => record.projectId)
+        .sort(),
+    ).toEqual(['proj_tab_a', 'proj_tab_b'])
+  })
+
   it('allocates a fresh sequence for a live pending pass after a newer commit', async () => {
     vi.useFakeTimers()
     const cleanup = initAutosaveCoordination()

@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.31.4] - 2026-12-01
+
+### Fixed
+
+- Offline and missing media no longer respond to program-monitor picks or contribute canvas snap targets. An asset flagged `missing` or carrying an empty source URL is treated like a dangling media id, while the offline move box stays available for the gizmo.
+- A proxy build that fails before finalizing now cancels its mediabunny `Output` in the `finally` before disposing the `Input`, so encoders and the muxer are released on every failure path.
+- Pressing Play re-arms a muted audio clip without clearing an explicit Retry. A seek back inside the failure window still re-blocks an ordinary pending retry, but an explicit retry armed before Play stays armed.
+- `addSequence` now applies the `addClip` timing rules to every supplied clip: a short or non-finite duration refuses, a negative or non-finite start and inPoint clamp to zero, and an end past the timeline cap refuses. Compound payloads must name an existing sequence and cannot close a cycle, and a new whole-graph depth walk refuses an unreferenced over-depth or cyclic payload that save would reject.
+- Saving a template skips blank caption cues instead of refusing the whole save, while a sequence with no real text or shape content still refuses. Text, timing, and track-name parser errors now name the offending clip or track id without changing their existing message substrings.
+- A malformed project entry in the pending-install map now reads as unreadable instead of absent. The read sets the install-history-lost marker, recovery keeps every install-tagged shard, and pending-install writes and clears refuse until the malformed key is repaired. The marker also protects an older tab or a rollback that predates the fail-closed read.
+
+### Tests and docs
+
+- Added hostile regression tests for offline monitor eligibility, proxy output cancellation, explicit retry ownership, `addSequence` timing and graph boundaries, blank template cues plus named parser errors, and malformed pending-install entries.
+- Updated `docs/flows.md` and the count-locked README, testing, structure, and docs-drift records. The suite now runs 4,204 tests across 141 files.
+
 ## [0.31.3] - 2026-11-30
 
 ### Changed

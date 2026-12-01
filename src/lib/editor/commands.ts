@@ -51,6 +51,7 @@ import {
   findTrack,
   findTrackIn,
   laneKindFits,
+  maxAnySequenceDepth,
   maxSequenceDepth,
   nextClipOnTrack,
   sequenceReachable,
@@ -929,9 +930,26 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
               `${describeClip(doc, clip)} cannot be placed on a ${track.kind} track`,
             )
           }
+          // The payload crosses the same timing boundary as `addClip`: the
+          // loader clamps or trims anything else, so accepting it here would
+          // make a live sequence differ from its own save and reload.
+          if (!Number.isFinite(clip.duration) || clip.duration < MIN_CLIP_DURATION) {
+            throw new EditorCommandError('Clip duration is too short')
+          }
+          if (!Number.isFinite(clip.start) || clip.start < 0) clip.start = 0
+          if (!Number.isFinite(clip.inPoint) || clip.inPoint < 0) clip.inPoint = 0
+          assertCompoundCycle(doc, clip, sequence.id)
+          assertClipEndWithinTimeline(clip.start, clip.duration)
         }
       }
       sequences.push(sequence)
+      // Save validates every stored sequence, including ones nothing
+      // references. A root-only depth walk would miss an unreferenced
+      // over-depth or cyclic payload that would make the next save fail.
+      if (maxAnySequenceDepth(doc) > MAX_SEQUENCE_DEPTH) {
+        sequences.pop()
+        throw new EditorCommandError('Compound sequence nesting is too deep')
+      }
       return
     }
 

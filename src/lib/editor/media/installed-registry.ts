@@ -189,25 +189,35 @@ function readPendingInstallMap(): PendingInstallMap | null {
     // claim; the next write persists the project-keyed map.
     const legacyProjectId = record.projectId
     const legacyInstallId = record.installId
-    if (
-      typeof legacyProjectId === 'string' &&
-      PROJECT_ID_PATTERN.test(legacyProjectId) &&
-      typeof legacyInstallId === 'string' &&
-      INSTALL_ID_PATTERN.test(legacyInstallId)
-    ) {
-      const legacy = emptyPendingInstallMap()
-      legacy[legacyProjectId] = {
-        installId: legacyInstallId,
-        hadInstallClaims: record.hadInstallClaims === true,
+    if (typeof legacyProjectId === 'string' && PROJECT_ID_PATTERN.test(legacyProjectId)) {
+      if (typeof legacyInstallId === 'string' && INSTALL_ID_PATTERN.test(legacyInstallId)) {
+        const legacy = emptyPendingInstallMap()
+        legacy[legacyProjectId] = {
+          installId: legacyInstallId,
+          hadInstallClaims: record.hadInstallClaims === true,
+        }
+        return legacy
       }
-      return legacy
+      // A flat record whose project id is valid but whose install id is
+      // missing or invalid cannot prove which install is pending. Fail closed
+      // instead of reading the project as absent.
+      markInstallHistoryLost()
+      return null
     }
     const map = emptyPendingInstallMap()
     for (const [projectId, value] of Object.entries(record)) {
       if (!PROJECT_ID_PATTERN.test(projectId)) continue
-      if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        // A readable project key with an unreadable body is unknown history:
+        // skipping it would let recovery retire that install's claim.
+        markInstallHistoryLost()
+        return null
+      }
       const entry = value as Partial<PendingInstallEntry>
-      if (typeof entry.installId !== 'string' || !INSTALL_ID_PATTERN.test(entry.installId)) continue
+      if (typeof entry.installId !== 'string' || !INSTALL_ID_PATTERN.test(entry.installId)) {
+        markInstallHistoryLost()
+        return null
+      }
       const tokenEpoch =
         typeof entry.tokenEpoch === 'number' &&
         Number.isSafeInteger(entry.tokenEpoch) &&

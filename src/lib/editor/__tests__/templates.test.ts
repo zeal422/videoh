@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { applyCommand, TrackLockedError } from '../commands'
+import { applyCommand, applyCommands, TrackLockedError } from '../commands'
+import { commandsToAddCaptionCue } from '../actions'
 import { createDoc, createShapeClip, createTextClip, createTrack } from '../factories'
 import { useEditorStore } from '../store'
 import {
@@ -350,6 +351,44 @@ describe('local templates (0.26.0)', () => {
     ).toThrow(/no text or shape clips/)
   })
 
+  it('skips a blank caption cue in the snapshot while keeping real text and shapes', () => {
+    const doc = createDoc()
+    const textTrack = createTrack('text', 1, { id: 'track_blank_text' })
+    textTrack.clips = [
+      createTextClip({ id: 'clip_real_text', text: 'Real title', start: 0, duration: 2 }),
+    ]
+    doc.project.tracks.unshift(textTrack)
+    const video = doc.project.tracks.find((track) => track.kind === 'video')!
+    video.clips = [createShapeClip({ id: 'clip_shape_keep', start: 0, duration: 2 })]
+
+    const withCue = applyCommands(doc, commandsToAddCaptionCue(doc, 2))
+    const cue = withCue.project.tracks
+      .flatMap((track) => track.clips)
+      .find((clip) => clip.isCaption === true)
+    expect(cue?.text).toBe('')
+
+    const template = templateFromSequence(
+      { id: 'seq_blank_cue', name: 'Blank cue', tracks: withCue.project.tracks },
+      { name: 'Caption save' },
+    )
+    const ids = template.sequence.tracks.flatMap((track) => track.clips).map((clip) => clip.id)
+    expect(ids).toContain('clip_real_text')
+    expect(ids).toContain('clip_shape_keep')
+    expect(ids).not.toContain(cue!.id)
+    expect(() => parseTemplate(template)).not.toThrow()
+  })
+
+  it('still refuses a sequence whose only text clip is blank', () => {
+    const doc = createDoc()
+    const withCue = applyCommands(doc, commandsToAddCaptionCue(doc, 0))
+    expect(() =>
+      templateFromSequence(
+        { id: 'seq_only_blank', name: 'Only blank', tracks: withCue.project.tracks },
+        { name: 'Empty' },
+      ),
+    ).toThrow(/no text or shape clips/)
+  })
+
   it('applies as one command that installs a fresh sequence and its container', () => {
     const doc = createDoc()
     const parsed = createBuiltinTemplates()[0]
@@ -555,6 +594,58 @@ describe('template hostile matrix (0.29.0)', () => {
     [withClip(textClip({ style: { fontFamily: 7 } })), /font family is invalid/],
   ])('refuses malformed text clips', (raw, message) => {
     expect(() => parseTemplate(raw)).toThrow(message)
+  })
+
+  it('names the clip and track in parser errors', () => {
+    expect(() => parseTemplate(withClip(textClip({ text: 'x'.repeat(501) })))).toThrow(
+      /text is too long \(clip clip_t\)/,
+    )
+    expect(() => parseTemplate(withClip({ ...textClip(), start: -1 }))).toThrow(
+      /start must be a non-negative number \(clip clip_t\)/,
+    )
+    expect(() =>
+      parseTemplate(
+        rawTemplate({
+          sequence: {
+            id: 'seq_t',
+            name: 'S',
+            tracks: [{ id: 'tr_bad_name', kind: 'text', name: '../escape', clips: [textClip()] }],
+          },
+        }),
+      ),
+    ).toThrow(/path \(track tr_bad_name\)/)
+  })
+
+  it('rethrows a non-template error from a wrapped clip field', () => {
+    let reads = 0
+    const clip = new Proxy(
+      {
+        id: 'clip_throwing',
+        start: 0,
+        duration: 1,
+        style: { fontFamily: 'Arial, sans-serif' },
+      },
+      {
+        get(target, key, receiver) {
+          if (key === 'text') {
+            reads += 1
+            // The first read is the text/shape discriminator; the second is
+            // inside the context wrapper, which must not relabel a real error.
+            if (reads > 1) throw new TypeError('field exploded')
+            return 'Hi'
+          }
+          return Reflect.get(target, key, receiver)
+        },
+        getOwnPropertyDescriptor(target, key) {
+          if (key === 'text') return { configurable: true, enumerable: true, value: 'Hi' }
+          return Reflect.getOwnPropertyDescriptor(target, key)
+        },
+        ownKeys(target) {
+          return [...Reflect.ownKeys(target), 'text']
+        },
+      },
+    )
+    expect(() => parseTemplate(withClip(clip))).toThrow(TypeError)
   })
 
   it('falls a missing font family back to the default style', () => {

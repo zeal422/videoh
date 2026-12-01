@@ -5029,6 +5029,50 @@ describe('audio mute badge and retry ownership (0.29.5)', () => {
     }
   })
 
+  it('Play re-arms without clearing an explicit retry, and a seek back keeps it armed', async () => {
+    const { doc } = pairDoc()
+    const { core } = makeCore(doc)
+    try {
+      await muteTwin(core)
+      const failedAt = core['failedAudioAt'].get('a1')
+      expect(failedAt).toBeDefined()
+      core.retryAudio('a1')
+      expect(core['explicitAudioRetries'].has('a1')).toBe(true)
+
+      await core.play()
+      expect(core['pendingAudioRetries'].has('a1')).toBe(true)
+      expect(core['explicitAudioRetries'].has('a1')).toBe(true)
+
+      // A seek inside the one-second failure window re-blocks an ordinary
+      // pending retry; the explicit one must survive the Play re-arm.
+      core.seek(failedAt!)
+      expect(core['pendingAudioRetries'].has('a1')).toBe(true)
+      expect(core['failedAudioClips'].has('a1')).toBe(false)
+    } finally {
+      core.dispose()
+    }
+  })
+
+  it('Play still re-blocks an ordinary pending retry on a seek back into the failure window', async () => {
+    const { doc } = pairDoc()
+    const { core } = makeCore(doc)
+    try {
+      await muteTwin(core)
+      const failedAt = core['failedAudioAt'].get('a1')
+      expect(failedAt).toBeDefined()
+
+      await core.play()
+      expect(core['pendingAudioRetries'].has('a1')).toBe(true)
+      expect(core['explicitAudioRetries'].has('a1')).toBe(false)
+
+      core.seek(failedAt!)
+      expect(core['failedAudioClips'].has('a1')).toBe(true)
+      expect(core['pendingAudioRetries'].has('a1')).toBe(false)
+    } finally {
+      core.dispose()
+    }
+  })
+
   it('Play arms pending retries but does not clear the badge by itself', async () => {
     const { doc } = pairDoc()
     const events: [string, boolean][] = []

@@ -22,6 +22,18 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.31.4',
+    date: '2026-12-01',
+    highlights: [
+      'Clips whose media is offline no longer respond to monitor clicks or add snap lines',
+      'A failed proxy build cancels its encoder output instead of leaking it for the rest of the session',
+      'Pressing Play no longer clears an explicit Retry on a muted audio clip',
+      'Adding a sequence now applies the same timing and nested-sequence rules as saving, so an accepted sequence survives a reload',
+      'Saving a template skips blank caption cues, and text or track-name errors now name the clip or track',
+      'A malformed pending-install record keeps saved-copy claims protected until it is repaired',
+    ],
+  },
+  {
     version: '0.31.3',
     date: '2026-11-30',
     highlights: [

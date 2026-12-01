@@ -13,17 +13,22 @@ import {
 } from '../media/media-store'
 import {
   clearInstalledRegistry,
+  clearPendingInstallRecord,
   hasPendingInstallFor,
   isInstallHistoryLost,
   isInstallRecorded,
+  markInstallHistoryLost,
   newInstallId,
   readInstalledRegistry,
+  readPendingInstallStatus,
   recordInstalledImport,
   writePendingInstallRecord,
 } from '../media/installed-registry'
 import { createFakeOpfs, type FakeOpfs } from './mocks/opfs'
 
 const PROJECT = 'proj_claims'
+const PENDING_KEY = 'web-video-editor:pending-install:v1'
+const HISTORY_LOST_KEY = 'web-video-editor:installed-history-lost:v1'
 const storage = new Map<string, string>()
 
 const localStorageMock = {
@@ -231,5 +236,156 @@ describe('claim recovery (0.28.0)', () => {
     const records = await readMediaClaimShards(PROJECT)
     expect(records?.hashes).toEqual([one, two].sort())
     expect(records?.shards.map((shard) => shard.installId).sort()).toEqual([installId, null].sort())
+  })
+})
+
+describe('pending-install malformed entries (0.31.4)', () => {
+  it('fails closed on a malformed body and protects every pending claim', async () => {
+    const installId = newInstallId()
+    const stored = JSON.stringify({
+      [PROJECT]: { installId, hadInstallClaims: true },
+      proj_broken: 'not-an-entry',
+    })
+    localStorageMock.setItem(PENDING_KEY, stored)
+
+    expect(readPendingInstallStatus(PROJECT, installId)).toBe('unreadable')
+    expect(hasPendingInstallFor(PROJECT)).toBe(true)
+    expect(hasPendingInstallFor('proj_broken')).toBe(true)
+    expect(isInstallHistoryLost()).toBe(true)
+
+    // A write for the readable project refuses instead of persisting a
+    // partial map, and a clear for the malformed project is a no-op.
+    expect(
+      writePendingInstallRecord({
+        projectId: PROJECT,
+        installId: newInstallId(),
+        hadInstallClaims: false,
+      }),
+    ).toBe(false)
+    clearPendingInstallRecord('proj_broken')
+    expect(localStorageMock.getItem(PENDING_KEY)).toBe(stored)
+
+    // Recovery keeps the malformed project's install-tagged shard.
+    await ensureProjectMedia('proj_broken')
+    await writeMediaClaim('proj_broken', [await hash('b')], newInstallId())
+    const result = await recoverOrphanedClaimShards('proj_broken')
+    expect(result).toMatchObject({ removed: 0, kept: 1, ambiguous: true })
+    expect(result.warning).toContain('pending')
+  })
+
+  it('reads a flat record with a missing or invalid install id as unreadable', () => {
+    for (const record of [
+      { projectId: PROJECT, hadInstallClaims: true },
+      { projectId: PROJECT, installId: 'bad id' },
+    ]) {
+      storage.delete(HISTORY_LOST_KEY)
+      localStorageMock.setItem(PENDING_KEY, JSON.stringify(record))
+      expect(readPendingInstallStatus(PROJECT, 'install-missing')).toBe('unreadable')
+      expect(isInstallHistoryLost()).toBe(true)
+    }
+
+    // The valid 0.28.0 flat shape still reads.
+    storage.delete(HISTORY_LOST_KEY)
+    const installId = newInstallId()
+    localStorageMock.setItem(
+      PENDING_KEY,
+      JSON.stringify({ projectId: PROJECT, installId, hadInstallClaims: true }),
+    )
+    expect(readPendingInstallStatus(PROJECT, installId)).toBe('present')
+    expect(isInstallHistoryLost()).toBe(false)
+  })
+
+  it('keeps a fresh store writable and skips keys outside the project pattern', () => {
+    expect(
+      writePendingInstallRecord({
+        projectId: PROJECT,
+        installId: newInstallId(),
+        hadInstallClaims: false,
+      }),
+    ).toBe(true)
+    expect(isInstallHistoryLost()).toBe(false)
+
+    storage.clear()
+    const installId = newInstallId()
+    localStorageMock.setItem(
+      PENDING_KEY,
+      JSON.stringify({
+        '../evil': { installId: newInstallId(), hadInstallClaims: false },
+        [PROJECT]: { installId, hadInstallClaims: false },
+      }),
+    )
+    expect(readPendingInstallStatus(PROJECT, installId)).toBe('present')
+    expect(isInstallHistoryLost()).toBe(false)
+  })
+
+  it('keeps __proto__ as an own key on the null-prototype map', () => {
+    const installId = newInstallId()
+    expect(
+      writePendingInstallRecord({
+        projectId: '__proto__',
+        installId,
+        hadInstallClaims: false,
+      }),
+    ).toBe(true)
+    expect(readPendingInstallStatus('__proto__', installId)).toBe('present')
+    const parsed = JSON.parse(localStorageMock.getItem(PENDING_KEY)!)
+    expect(Object.hasOwn(parsed, '__proto__')).toBe(true)
+    expect(isInstallHistoryLost()).toBe(false)
+  })
+
+  it('keeps shards when the pending map cannot be read at all', async () => {
+    await writeMediaClaim(PROJECT, [await hash('a')], newInstallId())
+    localStorageMock.setItem(PENDING_KEY, '{not json')
+    expect(readPendingInstallStatus(PROJECT, 'install-any')).toBe('unreadable')
+    vi.stubGlobal('localStorage', undefined)
+    expect(hasPendingInstallFor(PROJECT)).toBe(true)
+    const result = await recoverOrphanedClaimShards(PROJECT)
+    expect(result).toMatchObject({ removed: 0, kept: 1, ambiguous: true })
+  })
+
+  it('keeps the map unreadable and blocks rollback when the marker write fails', () => {
+    const stored = JSON.stringify({
+      [PROJECT]: { installId: newInstallId(), hadInstallClaims: true },
+      proj_broken: 'not-an-entry',
+    })
+    localStorageMock.setItem(PENDING_KEY, stored)
+    const blocked = vi.spyOn(localStorageMock, 'setItem').mockImplementation((key, value) => {
+      if (key === HISTORY_LOST_KEY) throw new Error('blocked')
+      storage.set(key, value)
+    })
+    try {
+      expect(readPendingInstallStatus(PROJECT, 'install-any')).toBe('unreadable')
+      expect(isInstallHistoryLost()).toBe(false)
+      // The current build still fails closed for its own recovery.
+      expect(hasPendingInstallFor('proj_broken')).toBe(true)
+      expect(localStorageMock.getItem(PENDING_KEY)).toBe(stored)
+    } finally {
+      blocked.mockRestore()
+    }
+  })
+
+  it('recovers after a partial repair that keeps the valid entry and removes only the malformed key', async () => {
+    const installId = newInstallId()
+    const stored = JSON.stringify({
+      [PROJECT]: { installId, hadInstallClaims: true },
+      proj_broken: 'not-an-entry',
+    })
+    localStorageMock.setItem(PENDING_KEY, stored)
+    // The first read detects the malformed entry and persists the marker.
+    expect(readPendingInstallStatus(PROJECT, installId)).toBe('unreadable')
+    expect(isInstallHistoryLost()).toBe(true)
+
+    const repaired = JSON.parse(stored) as Record<string, unknown>
+    delete repaired.proj_broken
+    localStorageMock.setItem(PENDING_KEY, JSON.stringify(repaired))
+    expect(readPendingInstallStatus(PROJECT, installId)).toBe('present')
+    expect(hasPendingInstallFor('proj_broken')).toBe(false)
+
+    // The marker still protects the removed project's install-tagged shard.
+    await ensureProjectMedia('proj_broken')
+    await writeMediaClaim('proj_broken', [await hash('b')], newInstallId())
+    const result = await recoverOrphanedClaimShards('proj_broken')
+    expect(result).toMatchObject({ removed: 0, kept: 1, ambiguous: true })
+    expect(result.warning).toContain('lost')
   })
 })

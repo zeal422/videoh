@@ -207,6 +207,18 @@ function safeText(raw: unknown): string {
   return raw
 }
 
+/** Re-throws a TemplateError with the offending clip or track id appended. */
+function withTemplateContext<T>(label: string, action: () => T): T {
+  try {
+    return action()
+  } catch (error) {
+    if (error instanceof TemplateError) {
+      throw new TemplateError(`${error.message} (${label})`)
+    }
+    throw error
+  }
+}
+
 function parseStyle(raw: unknown): TextStyle {
   if (typeof raw !== 'object' || raw === null) {
     throw new TemplateError('Template text clip has no style')
@@ -388,13 +400,13 @@ function parseClip(raw: unknown, kind: 'video' | 'text', seenClipIds: Set<string
   const start = entry.start
   const duration = entry.duration
   if (typeof start !== 'number' || !Number.isFinite(start) || start < 0) {
-    throw new TemplateError('Template clip start must be a non-negative number')
+    throw new TemplateError(`Template clip start must be a non-negative number (clip ${id})`)
   }
   if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < MIN_CLIP_DURATION) {
-    throw new TemplateError('Template clip duration is too short')
+    throw new TemplateError(`Template clip duration is too short (clip ${id})`)
   }
   if (start + duration > TEMPLATE_MAX_DURATION || start + duration > MAX_TIMELINE_SECONDS) {
-    throw new TemplateError('Template clip end is past the supported timeline range')
+    throw new TemplateError(`Template clip end is past the supported timeline range (clip ${id})`)
   }
 
   const hasText = entry.text !== undefined
@@ -414,7 +426,7 @@ function parseClip(raw: unknown, kind: 'video' | 'text', seenClipIds: Set<string
       duration,
       ...(linkId ? { linkId } : {}),
       ...visual,
-      text: safeText(entry.text),
+      text: withTemplateContext(`clip ${id}`, () => safeText(entry.text)),
       style: parseStyle(entry.style),
     }
   }
@@ -477,7 +489,9 @@ export function parseTemplate(raw: unknown): ProjectTemplate {
       throw new TemplateError('Template tracks must be video or text tracks')
     }
     const kind: 'video' | 'text' = trackRaw.kind
-    const trackName = safeName(trackRaw.name, TEMPLATE_NAME_MAX, 'track name')
+    const trackName = withTemplateContext(`track ${trackId}`, () =>
+      safeName(trackRaw.name, TEMPLATE_NAME_MAX, 'track name'),
+    )
     if (!Array.isArray(trackRaw.clips)) throw new TemplateError('Template track has no clips')
     const clips: TemplateClip[] = []
     for (const rawClip of trackRaw.clips) {
@@ -633,6 +647,10 @@ export function templateFromSequence(
     const clips: TemplateClip[] = []
     for (const clip of track.clips) {
       if (clip.text !== undefined && clip.style) {
+        // A blank cue renders nothing and the parser refuses empty text. Skip
+        // it instead of blocking the save, but only when it carries no shape or
+        // compound payload (the invariant checks already forbid those mixes).
+        if (clip.text.trim().length === 0 && !clip.shape && !clip.sequenceId) continue
         clips.push({
           id: clip.id,
           start: clip.start,

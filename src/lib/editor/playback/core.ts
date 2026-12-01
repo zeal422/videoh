@@ -1333,12 +1333,15 @@ export class PlaybackCore {
    * failure budget is reset and an errored element is released so the next
    * sync (or an active rearm) creates a fresh one. A reused failed element
    * would never fire a new error and Retry would look inert.
+   *
+   * `play` re-arms without clearing an explicit retry: pressing Play is not a
+   * seek, so it must not spend the one-shot Retry the toast armed.
    */
-  private markAudioRetryPending(clipId: string, source: 'seek' | 'explicit'): void {
+  private markAudioRetryPending(clipId: string, source: 'seek' | 'play' | 'explicit'): void {
     this.failedAudioClips.delete(clipId)
     this.pendingAudioRetries.add(clipId)
     if (source === 'explicit') this.explicitAudioRetries.add(clipId)
-    else this.explicitAudioRetries.delete(clipId)
+    else if (source === 'seek') this.explicitAudioRetries.delete(clipId)
     this.audioRetryTokens.set(clipId, (this.audioRetryTokens.get(clipId) ?? 0) + 1)
     this.detachAudioRetryWatch(clipId)
     const el = this.pool.peek(clipId)
@@ -1460,10 +1463,13 @@ export class PlaybackCore {
     }
   }
 
-  /** Play re-arms every muted clip; each badge clears on its own recovery. */
+  /**
+   * Play re-arms every muted clip; each badge clears on its own recovery. An
+   * explicit Retry armed before Play stays armed through a later seek back.
+   */
   private resetMutedAudio(): void {
     for (const clipId of new Set([...this.failedAudioClips, ...this.pendingAudioRetries])) {
-      this.markAudioRetryPending(clipId, 'seek')
+      this.markAudioRetryPending(clipId, 'play')
     }
   }
 

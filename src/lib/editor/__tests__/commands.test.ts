@@ -4834,6 +4834,152 @@ describe('addSequence payload clip invariants (0.28.2)', () => {
       saved?.tracks.find((track) => track.id === 'seq_lane_text')?.clips.map((clip) => clip.id),
     ).toEqual(['empty_text'])
   })
+
+  it('normalizes negative and non-finite starts and inPoints like addClip', () => {
+    const { doc } = makeDoc()
+    const cases = [
+      ['clip_negative', -3, -2] as const,
+      ['clip_non_finite', Number.NaN, Number.NaN] as const,
+    ]
+    for (const [id, start, inPoint] of cases) {
+      const sequence = sequenceWith(
+        createClip({ id, start, inPoint, duration: 2 }),
+        `seq_timing_${id}`,
+      )
+      const next = applyCommand(doc, { type: 'addSequence', sequence })
+      const saved = next.project.sequences!.flatMap((entry) =>
+        entry.tracks.flatMap((track) => track.clips),
+      )
+      const clip = saved.find((entry) => entry.id === id)!
+      expect(clip.start).toBe(0)
+      expect(clip.inPoint).toBe(0)
+      // The normalized values survive the save boundary instead of turning
+      // into nulls or loader clamps on reload.
+      const reloaded = deserializeDoc(serializeDoc(next)).doc
+      const reloadedClip = reloaded.project
+        .sequences!.flatMap((entry) => entry.tracks.flatMap((track) => track.clips))
+        .find((entry) => entry.id === id)!
+      expect(reloadedClip.start).toBe(0)
+      expect(reloadedClip.inPoint).toBe(0)
+    }
+  })
+
+  it('refuses a payload clip whose duration or end cannot survive reload', () => {
+    const { doc } = makeDoc()
+    for (const duration of [Number.NaN, -5]) {
+      expect(() =>
+        applyCommand(doc, {
+          type: 'addSequence',
+          sequence: sequenceWith(
+            createClip({ id: `clip_duration_${String(duration)}`, start: 0, duration }),
+            'seq_timing_duration',
+          ),
+        }),
+      ).toThrow(/Clip duration is too short/)
+    }
+    expect(() =>
+      applyCommand(doc, {
+        type: 'addSequence',
+        sequence: sequenceWith(
+          createClip({
+            id: 'clip_over_end',
+            start: MAX_TIMELINE_SECONDS - 1,
+            duration: 2,
+          }),
+          'seq_timing_end',
+        ),
+      }),
+    ).toThrow(/timeline limit/)
+  })
+
+  it('refuses self-referencing and dangling compound payloads', () => {
+    const { doc } = makeDoc()
+    expect(() =>
+      applyCommand(doc, {
+        type: 'addSequence',
+        sequence: sequenceWith(
+          createClip({ id: 'compound_self', sequenceId: 'seq_self_ref', start: 0, duration: 2 }),
+          'seq_self_ref',
+        ),
+      }),
+    ).toThrow(EditorCommandError)
+    expect(() =>
+      applyCommand(doc, {
+        type: 'addSequence',
+        sequence: sequenceWith(
+          createClip({ id: 'compound_missing', sequenceId: 'seq_gone', start: 0, duration: 2 }),
+          'seq_missing_ref',
+        ),
+      }),
+    ).toThrow(/Unknown sequence/)
+  })
+
+  function chainSequences(length: number): Sequence[] {
+    return Array.from({ length }, (_, index) => {
+      const next = index + 1 < length ? `seq_chain_${index + 1}` : undefined
+      return {
+        id: `seq_chain_${index}`,
+        name: `Chain ${index}`,
+        tracks: [
+          createTrack('video', 1, {
+            id: `track_chain_${index}`,
+            clips: next
+              ? [createClip({ id: `clip_chain_${index}`, sequenceId: next, start: 0, duration: 1 })]
+              : [],
+          }),
+        ],
+      }
+    })
+  }
+
+  it('refuses an unreferenced over-depth payload that save would reject', () => {
+    const { doc } = makeDoc()
+    doc.project.sequences = chainSequences(MAX_SEQUENCE_DEPTH)
+    expect(() =>
+      applyCommand(doc, {
+        type: 'addSequence',
+        sequence: sequenceWith(
+          createClip({ id: 'compound_deep', sequenceId: 'seq_chain_0', start: 0, duration: 1 }),
+          'seq_unreferenced_deep',
+        ),
+      }),
+    ).toThrow(/nesting is too deep/)
+  })
+
+  it('refuses an unreferenced cyclic payload that save would reject', () => {
+    const { doc } = makeDoc()
+    doc.project.sequences = chainSequences(2)
+    doc.project.sequences[1]!.tracks[0]!.clips.push(
+      createClip({ id: 'clip_chain_close', sequenceId: 'seq_chain_0', start: 0, duration: 1 }),
+    )
+    expect(() =>
+      applyCommand(doc, {
+        type: 'addSequence',
+        sequence: sequenceWith(
+          createClip({ id: 'compound_cycle', sequenceId: 'seq_chain_0', start: 0, duration: 1 }),
+          'seq_unreferenced_cycle',
+        ),
+      }),
+    ).toThrow(/nesting is too deep/)
+  })
+
+  it('accepts a valid unreferenced payload at the depth cap', () => {
+    const { doc } = makeDoc()
+    doc.project.sequences = chainSequences(MAX_SEQUENCE_DEPTH - 1)
+    const sequence = sequenceWith(
+      createClip({ id: 'compound_ok', sequenceId: 'seq_chain_0', start: 0, duration: 1 }),
+      'seq_unreferenced_ok',
+    )
+    const next = applyCommand(doc, { type: 'addSequence', sequence })
+    expect(next.project.sequences?.some((entry) => entry.id === 'seq_unreferenced_ok')).toBe(true)
+    // It is unreferenced from the root, so the root-scoped walk cannot see it;
+    // the save boundary still accepts the whole graph.
+    expect(() => serializeDoc(next)).not.toThrow()
+    const reloaded = deserializeDoc(serializeDoc(next)).doc
+    expect(reloaded.project.sequences?.some((entry) => entry.id === 'seq_unreferenced_ok')).toBe(
+      true,
+    )
+  })
 })
 
 describe('command payload boundary', () => {

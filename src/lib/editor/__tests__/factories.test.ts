@@ -7,6 +7,7 @@ import {
   createMediaAsset,
   createTrack,
   laneKindFits,
+  maxAnySequenceDepth,
   maxSequenceDepth,
   nextClipOnTrack,
   rootReachableSequences,
@@ -149,6 +150,41 @@ describe('sequence graph helpers and lane compatibility', () => {
       }),
     ]
     expect(maxSequenceDepth(missing)).toBe(0)
+  })
+
+  it('walks every stored sequence for depth, including unreferenced chains', () => {
+    const doc = createDoc()
+    doc.project.tracks = [createTrack('video', 1, { id: 'root_v' })]
+    doc.project.sequences = Array.from({ length: 9 }, (_, index) => {
+      const next = index + 1 < 9 ? `seq_chain_${index + 1}` : undefined
+      return {
+        id: `seq_chain_${index}`,
+        name: `Chain ${index}`,
+        tracks: [
+          createTrack('video', 1, {
+            id: `track_chain_${index}`,
+            clips: next
+              ? [createClip({ id: `clip_chain_${index}`, sequenceId: next, start: 0, duration: 1 })]
+              : [],
+          }),
+        ],
+      }
+    })
+    // The chain is unreferenced, so the root-scoped walk stays at 0 while the
+    // whole-graph walk reports the real depth.
+    expect(maxSequenceDepth(doc)).toBe(0)
+    expect(maxAnySequenceDepth(doc)).toBe(9)
+
+    // Close the chain into a cycle: the whole-graph walk reports infinity.
+    doc.project.sequences[8]!.tracks[0]!.clips.push(
+      createClip({ id: 'clip_chain_close', sequenceId: 'seq_chain_0', start: 0, duration: 1 }),
+    )
+    expect(maxSequenceDepth(doc)).toBe(0)
+    expect(maxAnySequenceDepth(doc)).toBe(Number.POSITIVE_INFINITY)
+  })
+
+  it('reads a project with no stored sequences as zero depth', () => {
+    expect(maxAnySequenceDepth(createDoc())).toBe(0)
   })
 
   it('rejects unknown media and a non-text clip on a text lane', () => {

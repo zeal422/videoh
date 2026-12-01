@@ -195,6 +195,28 @@ describe('pickVisualClipAt', () => {
     expect(pickVisualClipAt(doc, [], 11, { x: 960, y: 540 }, measure)?.id).toBe('clip_inactive')
   })
 
+  it('skips assets flagged missing or carrying an empty URL for picking and snapping', () => {
+    const offline = videoAsset({ id: 'media_offline', missing: true })
+    const noUrl = videoAsset({ id: 'media_no_url', url: '' })
+    const doc = docWith(
+      [
+        createTrack('video', 1, {
+          clips: [clipAt({ id: 'clip_offline', mediaId: offline.id })],
+        }),
+        createTrack('video', 2, {
+          clips: [clipAt({ id: 'clip_no_url', mediaId: noUrl.id })],
+        }),
+      ],
+      [offline, noUrl],
+    )
+    expect(pickVisualClipAt(doc, [], 1, { x: 960, y: 540 }, measure)).toBeUndefined()
+    // Offline clips add no snap lines beyond the frame's own targets.
+    expect(canvasSnapTargets(doc, [], 1, [], measure)).toEqual({
+      vertical: [0, 960, 1920],
+      horizontal: [0, 540, 1080],
+    })
+  })
+
   it('picks the later-start clip when two overlap on one track', () => {
     const asset = videoAsset()
     const first = clipAt({ id: 'clip_first', mediaId: asset.id, start: 0, duration: 10 })

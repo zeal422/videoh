@@ -375,6 +375,34 @@ export function sequenceReachable(doc: Doc, from: string, to: string): boolean {
 }
 
 /**
+ * The longest chain of compound references below one sequence id (the number
+ * of child edges: a sequence with no references is depth 1). Returns
+ * `Number.POSITIVE_INFINITY` when the walk closes a cycle. Shared by the
+ * root-scoped and whole-graph walks so both agree on every path.
+ */
+function sequenceDepth(
+  doc: Doc,
+  id: string,
+  stack: Set<string>,
+  memo: Map<string, number>,
+): number {
+  if (stack.has(id)) return Number.POSITIVE_INFINITY
+  const cached = memo.get(id)
+  if (cached !== undefined) return cached
+  const sequence = findSequence(doc, id)
+  if (!sequence) return 0
+  stack.add(id)
+  let best = 0
+  for (const ref of sequenceReferences(sequence)) {
+    best = Math.max(best, sequenceDepth(doc, ref, stack, memo))
+  }
+  stack.delete(id)
+  const result = best === Number.POSITIVE_INFINITY ? best : 1 + best
+  memo.set(id, result)
+  return result
+}
+
+/**
  * The longest chain of compound references from the project root (the number
  * of child edges; a sequence referenced from the root is depth 1, the root
  * itself depth 0). Returns `Number.POSITIVE_INFINITY` when the graph has a
@@ -383,22 +411,25 @@ export function sequenceReachable(doc: Doc, from: string, to: string): boolean {
  */
 export function maxSequenceDepth(doc: Doc): number {
   const memo = new Map<string, number>()
-  const depthOf = (id: string, stack: Set<string>): number => {
-    if (stack.has(id)) return Number.POSITIVE_INFINITY
-    const cached = memo.get(id)
-    if (cached !== undefined) return cached
-    const sequence = findSequence(doc, id)
-    if (!sequence) return 0
-    stack.add(id)
-    let best = 0
-    for (const ref of sequenceReferences(sequence)) best = Math.max(best, depthOf(ref, stack))
-    stack.delete(id)
-    const result = best === Number.POSITIVE_INFINITY ? best : 1 + best
-    memo.set(id, result)
-    return result
-  }
   let max = 0
-  for (const ref of rootReferences(doc)) max = Math.max(max, depthOf(ref, new Set()))
+  for (const ref of rootReferences(doc)) {
+    max = Math.max(max, sequenceDepth(doc, ref, new Set(), memo))
+  }
+  return max
+}
+
+/**
+ * The longest chain below ANY stored sequence, reachable from the root or not
+ * (depth 1 for a leaf). Returns `Number.POSITIVE_INFINITY` on a cycle. Save
+ * validates every stored sequence, so `addSequence` uses this to refuse an
+ * unreferenced over-depth or cyclic payload that `maxSequenceDepth` cannot see.
+ */
+export function maxAnySequenceDepth(doc: Doc): number {
+  const memo = new Map<string, number>()
+  let max = 0
+  for (const sequence of doc.project.sequences ?? []) {
+    max = Math.max(max, sequenceDepth(doc, sequence.id, new Set(), memo))
+  }
   return max
 }
 
