@@ -28,7 +28,10 @@ function goatcounterOrigin(): string | undefined {
  * the narrow policy so HMR and the dev overlay are not blocked.
  */
 function fullContentSecurityPolicy(): string {
-  const connect = ["'self'", 'blob:']
+  // Model binaries 302 to a regional Xet host and small files to
+  // huggingface.co/api/resolve-cache (Phase 0 network panel). The runtime's
+  // WASM and factory ship same-origin from /ort/, so no CDN is allowed.
+  const connect = ["'self'", 'blob:', 'https://huggingface.co', 'https://*.cdn.hf.co']
   const origin = goatcounterOrigin()
   if (origin) connect.push(origin)
   return [
@@ -37,7 +40,9 @@ function fullContentSecurityPolicy(): string {
     "object-src 'none'",
     "frame-ancestors 'none'",
     "form-action 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    // WebAssembly compilation for the on-device speech runtime. This is not
+    // JavaScript eval: the token allows wasm compilation only.
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "media-src 'self' blob: data:",

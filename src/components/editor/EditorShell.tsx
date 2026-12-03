@@ -17,6 +17,7 @@ import { InspectorPanel } from './InspectorPanel'
 import { CaptionsPanel } from './CaptionsPanel'
 import { TimelinePanel } from './timeline/TimelinePanel'
 import { MarkerDialog } from './timeline/MarkerDialog'
+import { CaptionGenerationDialog } from './CaptionGenerationDialog'
 import { StatusBar } from './StatusBar'
 import { ExportDialog } from './ExportDialog'
 import { ReleaseNotesModal } from './ReleaseNotesModal'
@@ -784,6 +785,7 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
 
       <StatusBar />
       <MarkerDialog />
+      <CaptionGenerationDialog />
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} />
       <ReleaseNotesModal open={releaseNotesOpen} onOpenChange={setReleaseNotesOpen} />
     </div>

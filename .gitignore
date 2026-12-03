@@ -20,6 +20,9 @@ node_modules
 # production
 /build
 
+# generated ONNX Runtime Web assets (scripts/copy-ort-wasm.mjs)
+/public/ort/
+
 # misc
 .DS_Store
 *.pem

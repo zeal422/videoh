@@ -2252,3 +2252,88 @@ describe('track solo (0.14.0)', () => {
     }
   })
 })
+
+describe('renderAudioMix output options (0.32.0)', () => {
+  it('keeps the 48 kHz stereo export defaults and frame count', async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], 'm.wav', { type: 'audio/wav' })
+    const d = doc(
+      [{ kind: 'audio', clips: [audioClip()] }],
+      [{ ...asset({ id: 'ma' }), kind: 'audio', file }],
+    )
+    let options: { numberOfChannels?: number; length?: number; sampleRate?: number } | null = null
+    class FakeParam {
+      value = 1
+      setValueAtTime = () => undefined
+      linearRampToValueAtTime = () => undefined
+    }
+    class FakeOfflineContext {
+      destination = {}
+      constructor(value: { numberOfChannels: number; length: number; sampleRate: number }) {
+        options = value
+      }
+      createGain() {
+        return { gain: new FakeParam(), connect: () => undefined }
+      }
+      createStereoPanner() {
+        return { pan: new FakeParam(), connect: () => undefined }
+      }
+      createBufferSource() {
+        return {
+          buffer: null,
+          playbackRate: new FakeParam(),
+          connect: () => undefined,
+          start: () => undefined,
+        }
+      }
+      decodeAudioData(): Promise<AudioBuffer> {
+        return Promise.resolve(fakeBuffer())
+      }
+      startRendering(): Promise<AudioBuffer> {
+        return Promise.resolve(fakeBuffer())
+      }
+    }
+    vi.stubGlobal('OfflineAudioContext', FakeOfflineContext)
+    try {
+      await renderAudioMix(d, 20)
+      expect(options).toEqual({ numberOfChannels: 2, length: 960_000, sampleRate: 48_000 })
+      await renderAudioMix(d, 20, { sampleRate: 16_000, numberOfChannels: 1 })
+      expect(options).toEqual({ numberOfChannels: 1, length: 320_000, sampleRate: 16_000 })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('refuses hostile rates, channels, and over-30-minute durations before allocating', async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], 'm.wav', { type: 'audio/wav' })
+    const d = doc(
+      [{ kind: 'audio', clips: [audioClip()] }],
+      [{ ...asset({ id: 'ma' }), kind: 'audio', file }],
+    )
+    let constructed = 0
+    class FakeOfflineContext {
+      constructor() {
+        constructed++
+      }
+    }
+    vi.stubGlobal('OfflineAudioContext', FakeOfflineContext)
+    try {
+      await expect(renderAudioMix(d, 20, { sampleRate: Number.NaN })).rejects.toThrow(
+        /sample rate/i,
+      )
+      await expect(renderAudioMix(d, 20, { sampleRate: 7_999 })).rejects.toThrow(/sample rate/i)
+      await expect(renderAudioMix(d, 20, { sampleRate: 96_001 })).rejects.toThrow(/sample rate/i)
+      await expect(renderAudioMix(d, 20, { numberOfChannels: 3 })).rejects.toThrow(
+        /mono or stereo/i,
+      )
+      await expect(renderAudioMix(d, 30 * 60 + 1)).rejects.toThrow(/30 minutes/i)
+      await expect(renderAudioMix(d, Infinity)).rejects.toThrow(/duration is invalid/i)
+      // Finite non-positive durations mean no audio; every non-finite value is
+      // invalid and must not be mistaken for an empty mix.
+      await expect(renderAudioMix(d, -1)).resolves.toBeNull()
+      await expect(renderAudioMix(d, -Infinity)).rejects.toThrow(/duration is invalid/i)
+      expect(constructed).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})

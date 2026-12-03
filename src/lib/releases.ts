@@ -22,6 +22,17 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.32.0',
+    date: '2026-12-02',
+    highlights: [
+      'Generate Captions transcribes the main sequence on device and adds editable, timed cues in one undoable step',
+      'One-time 107 MB speech-to-text download, stored in your browser cache; your audio never leaves the browser',
+      'A plain setup prompt explains the size, storage, and why it is needed, with a Remove speech-to-text control',
+      'Caption cues wrap to two lines, respect sentence and pause breaks, and coalesce overflow without losing text',
+      'The ONNX runtime ships self-hosted while the production policy allows WebAssembly compilation and the model origin',
+    ],
+  },
+  {
     version: '0.31.4',
     date: '2026-12-01',
     highlights: [

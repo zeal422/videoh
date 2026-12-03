@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.32.0] - 2026-12-02
+
+### Added
+
+- On-device Generate Captions: the Captions panel mixes the main sequence at 16 kHz mono, transcribes it with the pinned `onnx-community/whisper-base_timestamped` model in a module worker on the single-threaded WASM q8 path, and inserts validated, editable cues as one undoable `Captions` track. Audio is never uploaded; about 80 MB of model files download from Hugging Face and about 27 MB of runtime is served from `/ort/`, a 107 MB first run that is cached.
+- The dialog separates setup from generation: a plain-language prompt explains the 107 MB one-time download, browser-cache storage, privacy, and what happens without it. The first run loads the model and shows `Captions ready`; later runs skip the download. `Remove speech-to-text` deletes the cache. The clip context menu and the Sequence menu reach the same dialog, which is mounted in the editor shell so it opens even when the Captions panel is closed or absent on the compact layout.
+- The language picker requires an explicit curated language. The pinned 4.3.2 runtime defaults an absent language to English, so Auto-detect is not offered rather than silently transcribing non-English audio as English.
+- A pure caption pipeline validates hostile model output, resolves open timestamps against the next chunk, splits segment chunks proportionally, merges overlaps, wraps two lines, enforces the 100 ms floor, and coalesces overflow to 2,000 cues without losing text.
+- Production CSP allowances for `'wasm-unsafe-eval'` and the Hugging Face model origins, plus an idempotent `scripts/copy-ort-wasm.mjs` wired as `predev` and `prebuild` so only the single-threaded asyncify runtime ships from `/ort/`.
+- Privacy disclosure for the one-time speech-to-text download, its browser cache, the Remove control, and the Hugging Face request data; audio stays local.
+
+### Fixed
+
+- Hardened caption generation at the trust boundaries: a distributed segment word with no positive span is dropped, and `renderAudioMix` now rejects every non-finite duration instead of treating `-Infinity` as an empty mix. The model-size test also enforces a 120 MB ceiling on top of the exact pin.
+- Hardened the caption generation state machine: stale empty transcripts are rejected, the language chosen at generation start is fixed for the run, completed transcripts recheck cache readiness, retry repeats the operation that failed validation, and partial cache removal re-reads readiness. The worker also rejects audio over the 30-minute sample cap.
+
+### Tests and docs
+
+- Added the pure caption, worker protocol, generation hook, and setup dialog suites. The caption tests also lock a superseded worker result being ignored and the dialog's no-numeric-input contract. The suite now runs 4,324 tests across 146 files; measured coverage is 98.92 statements, 98.54 branches, 98.75 functions, and 99.39 lines. The UI battery grows to 75 steps with the clip-menu captions entry check; the dev and artifact legs passed 75/75 with `PAIR_EXIT=0` in 190s.
+- Updated the README, architecture, flows, deployment, SEO, structure, testing inventory, and this changelog. The auto-caption MVP ships in 0.32.0. No project-format change; the project file stays v9.
+
 ## [0.31.4] - 2026-12-01
 
 ### Fixed

@@ -50,7 +50,7 @@ Do not add thin pages for every query. The hero, About, Privacy, Terms, and Cont
 | ---------- | --------- | -------------------------------------------------------------------------------------------------------- |
 | `/`        | yes       | Landing page: angled timeline hero, feature strip, product showcase, tools band, privacy panel, FAQ, CTA |
 | `/about`   | yes       | Product story, open source, privacy, contact                                                             |
-| `/privacy` | yes       | Local media, browser storage, GoatCounter, Vercel                                                        |
+| `/privacy` | yes       | Local media, on-device caption model download, browser storage, GoatCounter, Vercel                      |
 | `/terms`   | yes       | Free service, MIT license, no warranty, acceptable use                                                   |
 | `/contact` | yes       | Email and GitHub                                                                                         |
 | `/editor`  | no        | Client-only editor, `noindex, follow`                                                                    |

@@ -31,6 +31,7 @@ import {
   sequenceTracks,
 } from '../factories'
 import { offlineAudibleMedia } from '../offline'
+import { CAPTION_MAX_AUDIO_SECONDS } from '../caption-generation'
 import { constantTimeScaleRate } from '../keyframes'
 import { clipRendersAudio, linkGroupChangesRate } from '../links'
 import { audibleTrackIds } from '../tracks'
@@ -883,19 +884,59 @@ interface BlendSample {
   weight: number
 }
 
+/** Output format for the offline mix. Defaults keep the export calibration. */
+export interface AudioMixOptions {
+  sampleRate?: number
+  numberOfChannels?: number
+}
+
+/** The browser-supported OfflineAudioContext sample-rate range. */
+export const MIN_AUDIO_SAMPLE_RATE = 8_000
+export const MAX_AUDIO_SAMPLE_RATE = 96_000
+
 /**
  * Builds the OfflineAudioContext graph mirroring the preview mixer and renders
- * the full audio mix. Returns null when the timeline has no audible audio.
+ * the full audio mix. Returns null when the timeline has no audible audio or
+ * when a finite duration is zero or negative; a non-finite duration throws.
  * @internal exported for tests
  */
-export async function renderAudioMix(doc: Doc, duration: number): Promise<AudioBuffer | null> {
-  if (duration <= 0 || !hasAudibleMix(doc)) return null
+export async function renderAudioMix(
+  doc: Doc,
+  duration: number,
+  options: AudioMixOptions = {},
+): Promise<AudioBuffer | null> {
+  if (!Number.isFinite(duration)) throw new Error('Audio mix duration is invalid')
+  // A finite duration at or below zero means there is nothing to render. A
+  // non-finite duration is invalid and must not be mistaken for an empty mix.
+  if (duration <= 0) return null
+  if (!hasAudibleMix(doc)) return null
+  // The export cap is sample-based, so a 16 kHz request would otherwise allow
+  // 90 minutes and allocate roughly 345 MB. The caption ceiling is explicit
+  // and matches the existing 48 kHz export duration limit.
+  if (duration > CAPTION_MAX_AUDIO_SECONDS) {
+    throw new Error(`Audio is too long to mix (over ${CAPTION_MAX_AUDIO_SECONDS / 60} minutes)`)
+  }
+  const sampleRate = options.sampleRate ?? AUDIO_SAMPLE_RATE
+  const numberOfChannels = options.numberOfChannels ?? 2
+  if (
+    typeof sampleRate !== 'number' ||
+    !Number.isFinite(sampleRate) ||
+    sampleRate < MIN_AUDIO_SAMPLE_RATE ||
+    sampleRate > MAX_AUDIO_SAMPLE_RATE
+  ) {
+    throw new Error(
+      `Audio sample rate must be ${MIN_AUDIO_SAMPLE_RATE} to ${MAX_AUDIO_SAMPLE_RATE} Hz`,
+    )
+  }
+  if (numberOfChannels !== 1 && numberOfChannels !== 2) {
+    throw new Error('Audio output must be mono or stereo')
+  }
 
-  const length = exportAudioSampleCount(duration, AUDIO_SAMPLE_RATE)
+  const length = exportAudioSampleCount(duration, sampleRate)
   const offline = new OfflineAudioContext({
-    numberOfChannels: 2,
+    numberOfChannels,
     length,
-    sampleRate: AUDIO_SAMPLE_RATE,
+    sampleRate,
   })
   const master = offline.createGain()
   master.connect(offline.destination)

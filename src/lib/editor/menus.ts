@@ -52,6 +52,7 @@ export type MenuActionId =
   | 'sequence.addTextTrack'
   | 'sequence.createCompound'
   | 'sequence.groupTracks'
+  | 'sequence.generateCaptions'
   | 'sequence.settings'
   | 'marker.add'
   | 'marker.edit'
@@ -441,6 +442,13 @@ export const MENU_SPECS: MenuSpec[] = [
         enabled: (ctx) => ctx.canGroupTracks,
       },
       { id: 'sequence.sep2', kind: 'separator' },
+      {
+        id: 'sequence.generateCaptions',
+        kind: 'item',
+        label: 'Generate Captions for Sequence...',
+        action: 'sequence.generateCaptions',
+      },
+      { id: 'sequence.sep3', kind: 'separator' },
       {
         id: 'sequence.settings',
         kind: 'item',

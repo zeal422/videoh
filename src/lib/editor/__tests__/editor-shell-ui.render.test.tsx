@@ -557,7 +557,8 @@ describe('CaptionsPanel (0.8.5)', () => {
 
   it('empty state names the SRT import entry point', () => {
     render(<CaptionsPanel />)
-    expect(screen.getByText(/Import an SRT file/)).toBeInTheDocument()
+    expect(screen.getByText(/Generate them from the sequence audio/)).toBeInTheDocument()
+    expect(screen.getByText(/import an SRT file/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Import SRT' })).toBeInTheDocument()
     expect(screen.getByTestId('captions-download')).toBeInTheDocument()
   })

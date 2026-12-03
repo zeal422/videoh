@@ -210,6 +210,8 @@ describe('A/V linked clips (Premiere-style split + unlink)', () => {
     expect(clipView).toMatch(/data-testid="menu-copy"/)
     expect(clipView).toMatch(/data-testid="menu-paste"/)
     expect(clipView).toMatch(/data-testid="menu-split"/)
+    expect(clipView).toMatch(/data-testid="menu-generate-captions"/)
+    expect(clipView).toMatch(/Generate Captions for Sequence\.\.\./)
     expect(clipView).toMatch(/data-testid="menu-delete"/)
     // Task 20 additions: manual Link + Ripple Delete + Ctrl+K hint.
     expect(clipView).toMatch(/data-testid="menu-link"/)

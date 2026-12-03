@@ -35,7 +35,8 @@ Built with Next.js 16, React 19, TypeScript, zustand 5, Tailwind CSS 4, shadcn/u
   insert or overwrite, and sequence and clip markers carry names, eight colors, notes, and snapping.
 - **Text and graphics.** Styled text clips with built-in and uploaded fonts, built-in and saved
   presets, four animated text presets, six shape primitives, and a bundled local sticker set.
-  Direct dragging in the monitor, SRT import, and an editable Captions panel with SRT/VTT download;
+  Direct dragging in the monitor, SRT import, an editable Captions panel with SRT/VTT download, and
+  on-device Generate Captions with word timestamps and a one-time 107 MB speech-to-text download;
   captions burn into the MP4. The Media panel's Project tab lists generated text, shapes, and
   compound clips in the active sequence and seeks to one on click.
 - **Libraries.** Named track groups batch mute, solo, hide, lock, and select their member tracks. A
@@ -212,15 +213,15 @@ are in [docs/flows.md](docs/flows.md#export) and
 bun run check          # full gate: format:check → lint → typecheck → test → build
 bun run test           # vitest run (single pass)
 bun run test:coverage  # v8 coverage + thresholds
-bun run battery        # 74-step UI battery (needs agent-browser; reuses :3000 or starts a server)
-SHARDS=4 bun run battery # dev-only four-shard run, same 74 steps
+bun run battery        # 75-step UI battery (needs agent-browser; reuses :3000 or starts a server)
+SHARDS=4 bun run battery # dev-only four-shard run, same 75 steps
 bun run battery:pair   # dev + artifact concurrently (needs a current build and free :3000/:3100)
 PAIR_SHARDS=1 bun run battery:pair # sequential rollback, one session per leg
 ```
 
-Current state: **4204 tests across 141 files, all passing**. The enforced coverage floor is
+Current state: **4324 tests across 146 files, all passing**. The enforced coverage floor is
 98.5/98.5/98.5/98.5 over the Node-testable state modules; the current measured coverage is
-98.89/98.52/98.72/99.38. [docs/testing.md](docs/testing.md) has the inventory, the mocked
+98.92/98.54/98.75/99.39. [docs/testing.md](docs/testing.md) has the inventory, the mocked
 browser harness, and the battery details.
 
 ## Workspace, site, and license
@@ -237,7 +238,9 @@ is the `noindex, follow` editor, and `/about`, `/privacy`, `/terms`, and `/conta
 `public/`. The source is MIT licensed; see [LICENSE](LICENSE) and [CONTRIBUTING.md](CONTRIBUTING.md).
 Optional GoatCounter analytics use `NEXT_PUBLIC_GOATCOUNTER_URL`; page views and events are sent as
 `sendBeacon` requests with no third-party script, and the footer privacy control opts out through
-`skipgc`. See [docs/seo.md](docs/seo.md).
+`skipgc`. Caption generation downloads about 80 MB of speech-to-text model files from Hugging Face
+and serves about 27 MB of self-hosted runtime on first use; the total is about 107 MB and is cached.
+Audio never leaves the browser. See [docs/seo.md](docs/seo.md).
 
 ## Project structure
 
@@ -248,7 +251,7 @@ src/lib/editor/            # state core (commands, store, serialization) + brows
 src/components/editor/     # editor UI, including timeline/
 src/components/site/       # public header, footer, landing sections, legal shell
 src/hooks/editor/          # keyboard map and gesture state
-src/lib/editor/__tests__/  # 141 test files (4204 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
+src/lib/editor/__tests__/  # 146 test files (4324 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
 ```
 
 ## Known limitations

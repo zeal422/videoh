@@ -8,6 +8,7 @@ import { MarkerDialog } from '@/components/editor/timeline/MarkerDialog'
 import { playbackRef } from '@/lib/editor/playback/engine-ref'
 import { installBrowserMocks, type MockHarness } from './mocks/browser-mocks'
 import { useEditorStore } from '../store'
+import { useCaptionDialogStore } from '../caption-dialog-store'
 import { createClip, createDoc, createMediaAsset } from '../factories'
 import type { Doc } from '../types'
 
@@ -39,6 +40,7 @@ beforeEach(() => {
   h = installBrowserMocks()
   document.body.innerHTML = ''
   useEditorStore.setState(useEditorStore.getInitialState())
+  useCaptionDialogStore.setState({ open: false, request: 0 })
   seek = vi.fn()
   playbackRef.current = { seek } as unknown as typeof playbackRef.current
 })
@@ -58,6 +60,18 @@ describe('marker keyboard map (0.5.5)', () => {
     expect(markers).toHaveLength(1)
     expect(markers[0].time).toBe(3)
     expect(useEditorStore.getState().past).toHaveLength(1)
+  })
+
+  it('ignores editor shortcuts while the caption setup dialog is open', () => {
+    useEditorStore.setState({ doc: docWithClip(), playhead: 3 })
+    useCaptionDialogStore.setState({ open: true, request: 1 })
+    render(<Harness />)
+    fireEvent.keyDown(window, { key: 'm' })
+    expect(useEditorStore.getState().doc.project.markers ?? []).toHaveLength(0)
+
+    useCaptionDialogStore.setState({ open: false, request: 0 })
+    fireEvent.keyDown(window, { key: 'm' })
+    expect(useEditorStore.getState().doc.project.markers ?? []).toHaveLength(1)
   })
 
   it('M adds a clamped clip marker on the selected clip and keeps the selection', () => {

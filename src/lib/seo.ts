@@ -100,9 +100,9 @@ export function canonicalUrl(path: string): string {
 export const INDEXABLE_ROUTES = [
   { path: '/', changeFrequency: 'weekly', priority: 1, lastModified: LAST_CONTENT_UPDATE },
   // Each legal page renders its own "Last updated" line (October 25, 2026);
-  // privacy was revised later (November 16, 2026). The sitemap must agree.
+  // privacy was revised later (December 2, 2026). The sitemap must agree.
   { path: '/about', changeFrequency: 'monthly', priority: 0.8, lastModified: '2026-10-25' },
-  { path: '/privacy', changeFrequency: 'yearly', priority: 0.3, lastModified: '2026-11-16' },
+  { path: '/privacy', changeFrequency: 'yearly', priority: 0.3, lastModified: '2026-12-02' },
   { path: '/terms', changeFrequency: 'yearly', priority: 0.3, lastModified: '2026-10-25' },
   {
     path: '/contact',
@@ -119,7 +119,8 @@ export const FAQ_ITEMS = [
   },
   {
     question: 'Does videoh upload my videos?',
-    answer: 'No. Media is processed in your browser and is not uploaded to a videoh server.',
+    answer:
+      'No. Media is processed in your browser and is not uploaded to a videoh server. Caption generation downloads the speech model from Hugging Face once and caches it in your browser; your audio never leaves the device.',
   },
   {
     question: 'Does videoh track me?',

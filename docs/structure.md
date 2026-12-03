@@ -11,13 +11,15 @@ A map of the repository. For behavior read [flows.md](flows.md); for the module-
 ├── src/                     # all application code
 ├── public/
 │   ├── google80671fa4533bcad3.html  # Search Console verification file
+│   ├── ort/                 # generated ONNX runtime assets (gitignored, predev/prebuild)
 │   └── robots.txt           # allow all plus the sitemap URL
 ├── e2e/
-│   ├── battery.sh           # scripted UI battery (74 steps) driven by agent-browser
+│   ├── battery.sh           # scripted UI battery (75 steps) driven by agent-browser
 │   ├── fixtures/            # committed battery media, parity project, and provenance
 │   ├── run-battery.sh       # runner: dev server, shard sessions, strict verdict
 │   └── run-battery-pair.sh  # concurrent dev + artifact runner, four shards per leg
 ├── docs/                    # this documentation set, including seo.md
+├── scripts/                 # build-time assets: copy-ort-wasm.mjs generates public/ort/
 ├── next.config.ts           # output: "standalone", preview X-Robots-Tag
 ├── vitest.config.ts         # node env, @ alias, coverage include + thresholds
 ├── eslint.config.mjs        # eslint-config-next flat config
@@ -114,7 +116,8 @@ src/components/
 │   ├── effect-controls/
 │   │   ├── EffectControlsPanel.tsx   # keyframes, graph, audio shaping, speed/reverse
 │   │   └── AppliedEffectsSection.tsx # effect stack, picker, matte/keyer controls
-│   ├── CaptionsPanel.tsx         #   captions: cue list, SRT import/export, VTT export, New Cue
+│   ├── CaptionsPanel.tsx         #   captions: cue list, SRT import/export, VTT export, New Cue, Generate entry
+│   ├── CaptionGenerationDialog.tsx # shell-level setup/generate dialog: 107 MB prompt, ready, progress, remove
 │   ├── StatusBar.tsx             #   pinned footer
 │   ├── ExportDialog.tsx          #   export: quality, progress, preview, download
 │   └── timeline/
@@ -141,6 +144,7 @@ src/hooks/
 ├── editor/useEditorKeyboard.ts   # global keyboard map (Premiere-verified); see README
 ├── editor/action-context.ts      # browser-bound adapter filling the pure executor's snapshot/callbacks
 ├── editor/useKeyframeGraphDrag.ts # keyframe dot pointer lifetime + transient token, math in keyframe-graph-gesture.ts
+├── editor/useCaptionGeneration.ts # caption run state machine, mix/worker lifecycle, staleness, import
 ├── editor/gesture-state.ts       # isAutomationGestureLive: the tool-change guard shared with the toolbar
 ├── use-mobile.ts                 # responsive breakpoint hook (shadcn)
 └── use-toast.ts                  # toast store (shadcn)
@@ -172,6 +176,8 @@ src/lib/editor/
 ├── trim.ts               # pure trim/split math: source-fitting bisection, timeScale curve rebases
 ├── snap.ts               # snap-point computation and application
 ├── srt.ts                # SRT parse/serialize + the caption cue collector (pure)
+├── caption-generation.ts # pure Whisper word/segment to SRT cue pipeline, languages, pinned 107 MB size, cache names
+├── caption-dialog-store.ts # shell-level open flag and request counter for the caption setup dialog
 ├── vtt.ts                # WebVTT serialize (escape, timestamps, document) over shared SrtCue (pure)
 ├── clip-gesture.ts       # pure clip-gesture decisions: lane drop, insert boundaries, move/trim/rate-stretch math, partner shifts
 ├── ripple-trim.ts        # pure same-track ripple planner: anchored-start head trim, shared end delta, transition overlap
@@ -239,6 +245,8 @@ src/lib/editor/
 │   ├── stickers.ts       # bundled local sticker manifest + same-origin fetch into an image File
 │   ├── recorder.ts       # capture capabilities, MIME selection, duration repair, caps, stream cleanup
 │   ├── rehydrate.ts      # rebuild File + object URL from stored bytes before install
+│   ├── transcribe-worker.ts # Whisper pipeline worker: single-threaded WASM q8, prepare/transcribe, progress
+│   ├── caption-cache.ts     # model/hash Cache Storage checks and removal for the setup dialog
 │   ├── project-lock.ts   # shared Web Lock per open project; exclusive clean refuses a second tab
 │   └── freeze-frame.ts   # two-pass compositor render to an opaque PNG still
 ├── playback/
@@ -257,7 +265,7 @@ src/lib/editor/
 │   ├── offline.ts        # pure frame/audio export plan + gain/crossfade schedules (Node-testable)
 │   ├── options.ts        # pure container matrix, output bounds/bitrate, contain fit (Node-testable)
 │   └── mp4.ts            # WebCodecs export pipeline: MP4/MOV/MKV/WAV/MP3/M4A + downloadBlob
-└── __tests__/            # 141 test files (4204 tests) in `src/lib/editor/__tests__/`: see testing.md
+└── __tests__/            # 146 test files (4324 tests) in `src/lib/editor/__tests__/`: see testing.md
     └── mocks/
         └── browser-mocks.ts   # FakeAudioContext / media elements / canvas / presented-frame queue
 ```

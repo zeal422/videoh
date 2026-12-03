@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Camera,
+  Captions,
   ChevronsLeft,
   Combine,
   Copy,
@@ -56,6 +57,7 @@ import {
 } from '@/lib/editor/actions'
 import { canCloseGaps, canJoinClips } from '@/lib/editor/timeline-edit-plan'
 import { canFreezeFrame } from '@/lib/editor/freeze-plan'
+import { useCaptionDialogStore } from '@/lib/editor/caption-dialog-store'
 import { executeAction } from '@/lib/editor/action-executor'
 import { createActionContext } from '@/hooks/editor/action-context'
 import {
@@ -1486,6 +1488,13 @@ export function ClipView({
           onSelect={onMenuFreezeFrame}
         >
           <Camera className="mr-2 size-4" /> Freeze Frame
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          data-testid="menu-generate-captions"
+          onSelect={() => useCaptionDialogStore.getState().openDialog()}
+        >
+          <Captions className="mr-2 size-4" /> Generate Captions for Sequence...
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem data-testid="menu-link" disabled={!canLink} onSelect={onMenuLink}>

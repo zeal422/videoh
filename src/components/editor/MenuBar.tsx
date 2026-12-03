@@ -55,6 +55,7 @@ import { CURRENT_VERSION } from '@/lib/releases'
 import { hasNavigableMarkers, markerSelectionExists } from '@/lib/editor/markers'
 import { canCloseGaps, canJoinClips } from '@/lib/editor/timeline-edit-plan'
 import { canFreezeFrame } from '@/lib/editor/freeze-plan'
+import { useCaptionDialogStore } from '@/lib/editor/caption-dialog-store'
 import { PANEL_BOUNDS, PANEL_IDS } from '@/lib/editor/workspace'
 import { useWorkspaceStore } from '@/lib/editor/workspace-store'
 import { useEditorStore, useStableDoc } from '@/lib/editor/store'
@@ -366,6 +367,9 @@ export function MenuBar({
         }
 
         switch (action) {
+          case 'sequence.generateCaptions':
+            useCaptionDialogStore.getState().openDialog()
+            break
           case 'sequence.settings':
             openSettingsDialog()
             break

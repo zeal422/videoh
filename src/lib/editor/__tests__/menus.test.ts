@@ -194,10 +194,11 @@ describe('menu structure (Premiere Pro–style)', () => {
     expect(itemOf('View', 'view.snap').shortcut).toBe('S')
   })
 
-  it('Sequence menu offers track management + settings', () => {
+  it('Sequence menu offers track management, captions, and settings', () => {
     expect(itemOf('Sequence', 'sequence.addVideoTrack').action).toBe('sequence.addVideoTrack')
     expect(itemOf('Sequence', 'sequence.addAudioTrack').action).toBe('sequence.addAudioTrack')
     expect(itemOf('Sequence', 'sequence.addTextTrack').action).toBe('sequence.addTextTrack')
+    expect(itemOf('Sequence', 'sequence.generateCaptions').action).toBe('sequence.generateCaptions')
     expect(itemOf('Sequence', 'sequence.settings').action).toBe('sequence.settings')
   })
 

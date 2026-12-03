@@ -51,6 +51,8 @@ export default defineConfig({
         'src/lib/editor/factories.ts',
         'src/lib/editor/snap.ts',
         'src/lib/editor/srt.ts',
+        'src/lib/editor/caption-generation.ts',
+        'src/lib/editor/caption-dialog-store.ts',
         'src/lib/editor/vtt.ts',
         'src/lib/editor/time.ts',
         'src/lib/editor/transition.ts',

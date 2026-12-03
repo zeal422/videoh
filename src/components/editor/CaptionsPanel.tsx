@@ -9,9 +9,10 @@ import { toast } from '@/hooks/use-toast'
 import { downloadBlob } from '@/lib/editor/export/mp4'
 import { EditorCommandError, type EditorCommand } from '@/lib/editor/commands'
 import { MIN_CLIP_DURATION } from '@/lib/editor/constants'
-import { findSequence } from '@/lib/editor/factories'
+import { docDuration, findSequence } from '@/lib/editor/factories'
 import { compareSrtCues, collectCaptionCues, parseSrt, serializeSrt } from '@/lib/editor/srt'
 import { serializeVtt } from '@/lib/editor/vtt'
+import { useCaptionDialogStore } from '@/lib/editor/caption-dialog-store'
 import { useEditorStore, useStableDoc } from '@/lib/editor/store'
 import { playbackRef } from '@/lib/editor/playback/engine-ref'
 import { commandsToAddCaptionCue } from '@/lib/editor/actions'
@@ -277,6 +278,16 @@ export function CaptionsPanel() {
         </Button>
         <Button
           size="sm"
+          variant="secondary"
+          className="h-6 px-2 text-xs"
+          data-testid="captions-generate"
+          title="Generate captions from the sequence audio"
+          onClick={() => useCaptionDialogStore.getState().openDialog()}
+        >
+          Generate Captions
+        </Button>
+        <Button
+          size="sm"
           variant="ghost"
           className="h-6 px-2 text-xs"
           onClick={() => fileRef.current?.click()}
@@ -317,8 +328,8 @@ export function CaptionsPanel() {
       </div>
       {entries.length === 0 ? (
         <p className="text-muted-foreground px-3 py-4 text-xs">
-          No captions yet. Import an SRT file to create timed cues, or press New Cue to write one at
-          the playhead.
+          No captions yet. Generate them from the sequence audio, import an SRT file, or press New
+          Cue to write one at the playhead.
         </p>
       ) : (
         <ol

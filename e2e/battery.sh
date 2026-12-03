@@ -288,6 +288,27 @@ clipcount() {
     return id !== "clip-context-menu" && id !== "clip-marker" && !id.endsWith("badge");
   }).length' 2>/dev/null
 }
+# Open the clip context menu without a mouse-button flag: dispatch the same
+# contextmenu event Radix listens for on any timeline clip.
+open_clip_menu() {
+  evaln '(() => {
+    const el = [...document.querySelectorAll("[data-testid]")].find((e) => {
+      const id = e.dataset.testid || "";
+      return id.startsWith("clip-") && id !== "clip-context-menu" && id !== "clip-marker" && !id.endsWith("badge");
+    });
+    if (!el) return "no-clip";
+    el.scrollIntoView({ block: "center", inline: "center" });
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: r.left + r.width / 2,
+      clientY: r.top + r.height / 2,
+      button: 2,
+    }));
+    return "ok";
+  })()'
+}
 sleeps() { sleep "${1:-0.4}"; }
 # In-page ArrowRight stepping with a delivery lock (battery speedup item 4).
 # Dispatches N real KeyboardEvents on the focused element (the input guard in
@@ -1593,6 +1614,63 @@ c02_captions_export() {
 # The picker helpers answer "is this menu item present" with one DOM query
 # instead of a full accessibility snapshot. The retry loops keep their counts;
 # only the readiness check and the fixed settle change.
+c03_captions_entry() {
+  local before after
+  before=$(clipcount)
+  [ "${before:-0}" -gt 0 ] || { echo "c03: no clips for the captions entry" >&2; return 1; }
+  open_clip_menu >/dev/null 2>&1 || { echo "c03: the context menu did not open" >&2; return 1; }
+  sleeps 0.5
+  ab get count '[data-testid=clip-context-menu]' | grep -qx 1 || {
+    echo "c03: the clip context menu did not open" >&2
+    return 1
+  }
+  ab click '[data-testid=menu-generate-captions]' >/dev/null 2>&1 || {
+    echo "c03: the captions menu item is missing" >&2
+    return 1
+  }
+  sleeps 0.5
+  local text=""
+  local i
+  for i in $(seq 1 20); do
+    text=$(ab get text '[data-testid=captions-generate-dialog]' 2>/dev/null)
+    echo "$text" | grep -qE 'Set up on-device captions|Captions ready' && break
+    sleep 0.25
+  done
+  echo "$text" | grep -qE 'Set up on-device captions|Captions ready' || {
+    echo "c03: the caption dialog did not show its setup or ready state" >&2
+    return 1
+  }
+  if echo "$text" | grep -q 'Set up on-device captions'; then
+    echo "$text" | grep -q 'One-time download: 107 MB' || {
+      echo "c03: the measured size is missing" >&2
+      return 1
+    }
+    echo "$text" | grep -q 'Without it, automatic captions cannot run' || {
+      echo "c03: the why line is missing" >&2
+      return 1
+    }
+    ab find role button click --name 'Not now' >/dev/null 2>&1 || {
+      echo "c03: Not now is missing" >&2
+      return 1
+    }
+  else
+    ab press Escape >/dev/null 2>&1 || true
+  fi
+  ab get count '[data-testid=captions-panel]' | grep -qx 1 || {
+    echo "c03: the captions panel did not reopen" >&2
+    return 1
+  }
+  sleeps 0.5
+  ab get count '[data-testid=captions-generate-dialog]' | grep -qx 0 || {
+    echo "c03: the dialog stayed open" >&2
+    return 1
+  }
+  after=$(clipcount)
+  [ "$after" = "$before" ] || {
+    echo "c03: the clip count changed ($before -> $after)" >&2
+    return 1
+  }
+}
 menu_item_present() { # menu_item_present <accessible name>
   local want
   want=$(js_string "$1")
@@ -4418,7 +4496,7 @@ shard_of() {
     s01_public | s02_boot | s03_fresh | f01_import | f01b_import_real_file | f02_add | zoom_out | f02b_insert_place | f09_marquee | f09_marquee_clear | f11_whatsnew_opens | f11_whatsnew_once | f10_markers_sequence | f10_markers_clip | f06_play | f06_canvas | f06_scopes | f02_split | f08_undo | f08_redo | f02_trim | f02_duplicate | f02_copy_paste | f02_link_unlink | f03_crossfade | t01_wipe | t02_slide_push | f04_text_add | f04_text_edit | f08_ripple_delete | g03_text_animation | g04_font_pick)
       echo 1
       ;;
-    c01_captions_import | c02_captions_export | e00_effects_tab | e01_crop_add_remove | e02_blend_mode | e03_chroma_hex | e04_matte_masks_and_survives_hide | e05_blur_accumulates | e06_effects_export | f05_reverse | f05_reverse_frame | f05b_curve_handles | g01_shape | g02_sticker)
+    c01_captions_import | c02_captions_export | c03_captions_entry | e00_effects_tab | e01_crop_add_remove | e02_blend_mode | e03_chroma_hex | e04_matte_masks_and_survives_hide | e05_blur_accumulates | e06_effects_export | f05_reverse | f05_reverse_frame | f05b_curve_handles | g01_shape | g02_sticker)
       echo 2
       ;;
     panels_close_media | panels_close_preview | panels_hide_upper | panels_close_bottom | panels_close_all | panels_reset_all | panels_reset_reduced | f08_autosave | f08_capture_project | f08_save | f07_open_project | f07_prep | f07_export | f07_close_dialog)
@@ -4528,6 +4606,7 @@ step "g03 graphics: text animation writes a curve"  g03_text_animation
 step "g04 graphics: built-in font picker applies"   g04_font_pick
 step "c01 captions: SRT import creates timed flagged clips" c01_captions_import
 step "c02 captions: SRT and VTT export download the cues in order" c02_captions_export
+step "c03 captions: clip menu opens the caption dialog" c03_captions_entry
 step "e00 effects: Effect Controls hosts the effects section" e00_effects_tab
 step "e01 effects: crop adds through the picker and undoes" e01_crop_add_remove
 step "e02 effects: blend mode switches to Multiply and undoes" e02_blend_mode

@@ -147,7 +147,7 @@ describe('site metadata', () => {
     ).toEqual({
       '/': LAST_CONTENT_UPDATE,
       '/about': '2026-10-25',
-      '/privacy': '2026-11-16',
+      '/privacy': '2026-12-02',
       '/terms': '2026-10-25',
       '/contact': '2026-10-25',
     })
@@ -162,7 +162,7 @@ describe('site metadata', () => {
     expect(read('src/app/(site)/about/page.tsx')).toContain('lastUpdated="October 25, 2026"')
     expect(read('src/app/(site)/terms/page.tsx')).toContain('lastUpdated="October 25, 2026"')
     expect(read('src/app/(site)/contact/page.tsx')).toContain('lastUpdated="October 25, 2026"')
-    expect(read('src/app/(site)/privacy/page.tsx')).toContain('lastUpdated="November 16, 2026"')
+    expect(read('src/app/(site)/privacy/page.tsx')).toContain('lastUpdated="December 2, 2026"')
   })
 
   it('canonicalizes paths with the production origin', () => {
@@ -179,7 +179,8 @@ describe('site metadata', () => {
       },
       {
         question: 'Does videoh upload my videos?',
-        answer: 'No. Media is processed in your browser and is not uploaded to a videoh server.',
+        answer:
+          'No. Media is processed in your browser and is not uploaded to a videoh server. Caption generation downloads the speech model from Hugging Face once and caches it in your browser; your audio never leaves the device.',
       },
       {
         question: 'Does videoh track me?',
@@ -267,13 +268,13 @@ const FULL_POLICY = [
   "object-src 'none'",
   "frame-ancestors 'none'",
   "form-action 'self'",
-  "script-src 'self' 'unsafe-inline'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "media-src 'self' blob: data:",
   "font-src 'self'",
   "worker-src 'self' blob:",
-  "connect-src 'self' blob:",
+  "connect-src 'self' blob: https://huggingface.co https://*.cdn.hf.co",
   "frame-src 'none'",
   "manifest-src 'self'",
 ].join('; ')
@@ -340,6 +341,19 @@ describe('security headers', () => {
       expect(headers.get('Content-Security-Policy')).toBe(NARROW_POLICY)
       expect(headers.has('Content-Security-Policy-Report-Only')).toBe(false)
     }
+  })
+
+  it('allows only the caption model origins and wasm compilation', async () => {
+    vi.stubEnv('VERCEL_ENV', 'production')
+    vi.stubEnv('NODE_ENV', 'production')
+    const policy = (await headerMap()).get('Content-Security-Policy') ?? ''
+    expect(policy).toContain("'wasm-unsafe-eval'")
+    expect(policy).toContain('https://huggingface.co')
+    expect(policy).toContain('https://*.cdn.hf.co')
+    const connectSrc = policy.slice(policy.indexOf('connect-src'), policy.indexOf('frame-src'))
+    expect(connectSrc).not.toContain('jsdelivr')
+    const scriptSrc = policy.slice(policy.indexOf('script-src'), policy.indexOf('style-src'))
+    expect(scriptSrc).not.toContain('huggingface')
   })
 
   it('adds the configured GoatCounter origin to connect-src only', async () => {

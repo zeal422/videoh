@@ -32,6 +32,8 @@ const EXPECTED_CORE_FILES: ReadonlyArray<string> = [
   'bezier.ts',
   'brand-kit.ts',
   'bundle-zip.ts',
+  'caption-dialog-store.ts',
+  'caption-generation.ts',
   'chroma-key.ts',
   'clip-gesture.ts',
   'clip-invariants.ts',

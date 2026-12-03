@@ -16,6 +16,7 @@ import { playbackRef } from '@/lib/editor/playback/engine-ref'
 import { executeAction, type ExecutorActionId } from '@/lib/editor/action-executor'
 import { createActionContext } from './action-context'
 import { useEditorStore } from '@/lib/editor/store'
+import { useCaptionDialogStore } from '@/lib/editor/caption-dialog-store'
 import { UI_EVENTS } from '@/lib/editor/ui-contracts'
 import { isAutomationGestureLive } from './gesture-state'
 
@@ -75,6 +76,10 @@ export function useEditorKeyboard(onSave: () => void, enabled = true): void {
       // A focused control that already consumed the key (radiogroup arrows, a
       // dialog's own shortcut) must not also drive the editor.
       if (e.defaultPrevented) return
+      // The caption setup dialog is modal. Its Radix controls still receive
+      // their keys, but editor shortcuts must not edit audio or timing behind
+      // the overlay while a mix is being transcribed.
+      if (useCaptionDialogStore.getState().open) return
       const target = e.target as HTMLElement | null
       if (
         target &&

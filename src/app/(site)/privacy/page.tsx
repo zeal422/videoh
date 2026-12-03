@@ -12,13 +12,24 @@ export default function PrivacyPage() {
     <LegalPage
       title="Privacy"
       intro="This page describes what videoh stores in your browser and what leaves your device. It is written to match how the app works, not to claim legal sufficiency."
-      lastUpdated="November 16, 2026"
+      lastUpdated="December 2, 2026"
     >
       <h2>Your media stays local</h2>
       <p>
         videoh does not upload your video, audio, images, captions, or project files. Local media is
         read in the browser through object URLs and processed with canvas, Web Audio, and WebCodecs.
         When you close the tab, the browser releases those object URLs.
+      </p>
+
+      <h2>On-device captions</h2>
+      <p>
+        Generate Captions runs an on-device Whisper speech-to-text file. The first time you choose
+        captions, the app downloads about 80 MB of model files from Hugging Face, which receives the
+        standard request data any host receives, such as IP address, user agent, request path, and
+        timestamp, and serves about 27 MB of runtime from its own origin. The total is about 107 MB.
+        Your audio is never sent. The model files are stored in your browser cache, not installed as
+        an app, and later runs use them without another download. The Captions dialog has a Remove
+        speech-to-text button that deletes them; clearing site data does too.
       </p>
 
       <h2>What the browser stores</h2>
@@ -36,6 +47,12 @@ export default function PrivacyPage() {
         <li>
           The template library is an IndexedDB database (<code>videoh-template-library</code>)
           containing templates you save.
+        </li>
+        <li>
+          About 80 MB of speech-to-text model files are stored in the browser Cache API. The about
+          27 MB ONNX runtime is served from the app origin and cached by the browser&apos;s HTTP
+          cache. Remove speech-to-text deletes the model cache; the runtime is app code, not user
+          data. Neither contains your audio or project.
         </li>
         <li>
           Install and recovery records in localStorage remember completed bundle imports, pending

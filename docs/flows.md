@@ -502,13 +502,46 @@ Stable hooks used across flows and tests:
   dot timestamps, no sequence numbers), through the same collector and
   the same refusal path. The anchor-click download itself is proven by the
   battery, not unit tests: jsdom cannot run `URL.createObjectURL`.
+- **Generate Captions setup.** The first time the dialog opens it shows a
+  plain-language prompt: a one-time 107 MB speech-to-text download, stored in
+  the browser cache (not installed as an app), no account, and the fact that
+  automatic captions cannot run without it. `Download and set up` runs a
+  `prepare` worker that loads the pinned
+  `onnx-community/whisper-base_timestamped` revision on the single-threaded
+  WASM q8 path and posts `ready` without running inference; the dialog then
+  shows `Captions ready`. Later runs skip the download while the pinned files
+  remain in the browser cache; clearing site data removes them and requires
+  setup to download them again. `Not now` changes nothing, and
+  `Remove speech-to-text` deletes the model and hash caches so the prompt
+  returns next time.
+- **Generate Captions.** The ready dialog offers one explicit choice from
+  twelve curated Whisper languages. Auto-detect is not offered because the
+  pinned runtime defaults an absent language to English. Generation refuses an
+  empty sequence, an open compound path, a sequence over 30 minutes, and
+  anything with no audible mix. It renders the root mix at 16 kHz mono through
+  `renderAudioMix`, then
+  sends it to a module worker. Download and warmup progress are announced;
+  Cancel terminates the worker and changes neither the document nor history.
+  The dialog is mounted in the editor shell, so the clip context menu and
+  the Sequence menu open it even when the Captions panel is closed or absent.
+- **Insertion.** The pure parser validates every model chunk, resolves open
+  ends, merges overlaps, and groups words into at most two lines and six
+  seconds. Cue overflow coalesces to 2,000 cues rather than truncating text.
+  The final list goes through `importCaptions` as one new `Captions` track
+  and one undo entry. Empty output shows the no-speech state and writes
+  nothing; model text on silence or music is ordinary editable output that
+  undo removes. A replaced project, an opened compound, a timeline shortened
+  below the last cue end, or any other document edit during the mix drops the
+  late result with a toast.
 - Captions are text clips: they render in the monitor and burn into the MP4
   through the shared text draw, with no visibility toggle in this release.
-  Desktop-only: below 768 px the shell mounts a fixed compact layout with
-  no workspace panel system (the menu bar, toolbar, export dialog and status
-  bar still render, but the Source and Captions panels are not mounted and
-  the Window visibility toggles render disabled), so SRT import, SRT/VTT
-  export and New Cue live only in the desktop Captions panel.
+  Below 768 px the shell mounts a fixed compact layout with no workspace
+  panel system (the menu bar, toolbar, export dialog and status bar still
+  render, but the Source and Captions panels are not mounted and the Window
+  visibility toggles render disabled). The setup dialog is still mounted at
+  the shell root, so the clip menu and Sequence menu open it and generated
+  cues land on the timeline; SRT import, SRT/VTT export and New Cue remain
+  desktop-panel actions.
 
 ## Layers, opacity, and playback
 

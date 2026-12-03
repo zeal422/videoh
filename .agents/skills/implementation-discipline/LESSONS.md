@@ -1463,3 +1463,27 @@ What happened: the review fixes added lines and three uncovered branches, so the
 Would-have-caught: regenerate the register from `coverage-final.json`, pair old and new keys by branch shape and order, then add reasons for the unmatched keys.
 
 Action: kept as a note.
+
+## 2026-12-02 - caption hardening residual line shift
+
+What happened: adding the zero-span guard before the residual-register arm moved `caption-generation.ts` from line 446 to 449, so `bun run test:coverage` failed the gated residual-register check even though the suite and headline counts were green.
+
+Would-have-caught: after editing a module with a residual-register entry, rerun coverage and update the registered line, not only the test inventory and headline counts.
+
+Action: kept as a note.
+
+## 2026-12-02 - async cache readiness in caption tests
+
+What happened: moving the caption result branches to re-read cache readiness made `engineReady` resolve after `phase`, so two happy-path assertions read false even though the check was in flight.
+
+Would-have-caught: when a state flag becomes asynchronous, update the test to wait for that flag instead of asserting it right after the phase transition.
+
+Action: kept as a note.
+
+## 2026-12-02 - removal recovery cache read
+
+What happened: the partial-removal recovery read used the cache-check id allocated before the delete, so a readiness check that started during deletion could discard the recovery and leave readiness true after the files were gone.
+
+Would-have-caught: after an async ownership boundary, reacquire the guard token after the await, not before, and re-confirm the run token before reading derived state.
+
+Action: kept as a note.

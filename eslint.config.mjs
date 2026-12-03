@@ -65,6 +65,7 @@ const eslintConfig = [
       'build/**',
       'next-env.d.ts',
       'coverage/**',
+      'public/ort/**',
       'docs/**',
       'e2e/**',
       '.kilo/**',
