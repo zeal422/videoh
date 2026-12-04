@@ -635,7 +635,8 @@ same day, the final four-shard pair measured 178s, started the dev server, reuse
 artifact server, and passed 74/74 on both legs with `PAIR_EXIT=0`. At 0.32.0 on 2026-12-02, the
 four-shard pair measured 190s; the dev and artifact legs passed 75/75 with `PAIR_EXIT=0`. At 0.32.1 on
 2026-12-03, the four-shard pair measured 193s; the dev and artifact legs passed 75/75 with
-`PAIR_EXIT=0`.
+`PAIR_EXIT=0`. At 0.32.2 on 2026-12-04, the four-shard pair measured 190s; the dev and artifact legs
+passed 75/75 with `PAIR_EXIT=0`.
 
 ### Two trees (A/B)
 

@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.32.2] - 2026-12-04
+
+### Changed
+
+- The public landing page now names on-device auto captions in the product proof and FAQ. The FAQ covers 12 languages, SRT and VTT download, MP4 burn-in, and the one-time 107 MB model and runtime download. The site description and home sitemap date reflect the feature.
+- The version is bumped to 0.32.2 with new release notes and a roadmap row. No editor behavior, project-format, or dependency change.
+
+### Tests and docs
+
+- Updated the exact SEO and FAQ locks and added soft landing-copy assertions. `bun run check` is green at 4,338 tests across 146 files. `bun run test:coverage` is green at 98.92 statements, 98.54 branches, 98.75 functions, and 99.39 lines. The 75-step battery passes 75/75 on both legs with `PAIR_EXIT=0`.
+- Updated SEO, testing, roadmap, and feature docs. No project-format change; the project file stays v9.
+
 ## [0.32.1] - 2026-12-03
 
 ### Changed

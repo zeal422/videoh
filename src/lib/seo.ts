@@ -13,11 +13,11 @@ export const SITE_URL = 'https://videoh.vercel.app'
 export const SITE_NAME = 'videoh'
 export const SITE_TITLE = 'videoh, open-source video editing in your browser'
 export const SITE_DESCRIPTION =
-  'A powerful, open-source video editor that works entirely in your browser. Multi-track timeline, local media, MP4 export. No uploads, no account.'
+  'A powerful, open-source video editor that works entirely in your browser. Multi-track timeline, on-device auto captions, MP4 export. No uploads, no account.'
 export const CONTACT_EMAIL = 'vectormediagr@gmail.com'
 export const GITHUB_URL = 'https://github.com/zeal422/videoh'
 export const LICENSE_URL = 'https://github.com/zeal422/videoh/blob/main/LICENSE'
-export const LAST_CONTENT_UPDATE = '2026-10-31'
+export const LAST_CONTENT_UPDATE = '2026-12-04'
 export const HOME_TITLE = { absolute: SITE_TITLE }
 
 export const ROOT_METADATA = {
@@ -121,6 +121,11 @@ export const FAQ_ITEMS = [
     question: 'Does videoh upload my videos?',
     answer:
       'No. Media is processed in your browser and is not uploaded to a videoh server. Caption generation downloads the speech model from Hugging Face once and caches it in your browser; your audio never leaves the device.',
+  },
+  {
+    question: 'Can I add captions?',
+    answer:
+      "Yes. Generate Captions transcribes your video's audio on your device in 12 languages and adds editable, timed cues. You can also import SRT, download SRT or VTT, and burn captions into the MP4. The first run downloads about 107 MB of model and runtime files and caches them in your browser; your audio never leaves the device.",
   },
   {
     question: 'Does videoh track me?',

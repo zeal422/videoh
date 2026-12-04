@@ -20,7 +20,7 @@ export function FaqSection() {
             Questions, answered.
           </h2>
           <p className="mt-4 max-w-sm text-base leading-relaxed text-[var(--site-muted)]">
-            The practical answers about privacy, export, and browser support.
+            The practical answers about captions, privacy, export, and browser support.
           </p>
         </div>
 

@@ -22,6 +22,16 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.32.2',
+    date: '2026-12-04',
+    highlights: [
+      'The public site now names on-device auto captions in the product checklist and FAQ',
+      'The new FAQ covers 12 languages, SRT and VTT download, MP4 burn-in, and the one-time 107 MB download',
+      'The home page description and sitemap date now reflect the captions feature',
+      'The editor, the caption workflow, and the project format are unchanged',
+    ],
+  },
+  {
     version: '0.32.1',
     date: '2026-12-03',
     highlights: [

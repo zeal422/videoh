@@ -2,7 +2,7 @@
 
 Purpose: make the public editor discoverable and measure whether people reach a successful export. This page covers the public routes, metadata, search setup, analytics, and the release checklist.
 
-Last reviewed: 2026-11-19.
+Last reviewed: 2026-12-04.
 
 ## Scope
 
@@ -18,7 +18,7 @@ Last reviewed: 2026-11-19.
 2. Individual creators who want a quick edit without an upload or account.
 3. Students and educators who need a free, local-first tool.
 
-The content answers practical questions: cost, privacy, export format, and browser support. It does not claim parity with desktop NLEs.
+The content answers practical questions: cost, privacy, captions, export format, and browser support. It does not claim parity with desktop NLEs.
 
 ## Primary outcome and conversion
 
@@ -37,6 +37,7 @@ The public copy targets a small set of honest phrases:
 | Product discovery | browser video editor, open source video editor  | `/`        |
 | Privacy           | video editor without upload, local video editor | `/`        |
 | Export            | browser video editor MP4, WebCodecs editor      | `/`        |
+| Captions          | automatic captions, browser video captions      | `/`        |
 | Trust and license | videoh license, videoh open source              | `/about`   |
 | Privacy detail    | videoh privacy, GoatCounter analytics           | `/privacy` |
 | Terms             | videoh terms, MIT license                       | `/terms`   |

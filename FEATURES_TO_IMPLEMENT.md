@@ -1,6 +1,6 @@
 # Features to implement
 
-A working checklist of editor capabilities. `[x]` means shipped, `[ ]` means open. The detailed sections below cover the open work and keep shipped context. This is a planning document, not a commitment or a release plan. It was written against `v0.31.4` on 2026-12-01 and updated for the `v0.32.1` captions left-dock patch.
+A working checklist of editor capabilities. `[x]` means shipped, `[ ]` means open. The detailed sections below cover the open work and keep shipped context. This is a planning document, not a commitment or a release plan. It was written against `v0.31.4` on 2026-12-01 and updated for the `v0.32.2` landing copy patch.
 
 The analysis is based on the current code, not only on the roadmap. Each item names the existing surface it would extend, so the work can start without another survey.
 
@@ -25,10 +25,10 @@ Check an item only when it ships. The priority table and sections below explain 
 
 ## Where the codebase is now
 
-- Branch `updates`; the v0.32.0 caption MVP is committed and the v0.32.1 captions left-dock patch is in the working tree.
+- Branch `updates`; the v0.32.0 caption MVP and the v0.32.1 captions left-dock patch are committed, and the v0.32.2 landing copy patch is in the working tree.
 - 146 test files and 4,338 tests. Documented coverage is 98.92 statements, 98.54 branches, 98.75 functions, and 99.39 lines against a 98.5 floor.
 - The browser battery is 75 steps. The project format is version 9.
-- The latest patch moves the cue list into the Media panel's Captions tab; the v0.32.0 release added on-device auto captions. The rest of the list below is workflow, organization, and text-based editing work.
+- The v0.32.2 patch updates the public landing page; the v0.32.1 patch moved the cue list into the Media panel's Captions tab, and the v0.32.0 release added on-device auto captions. The rest of the list below is workflow, organization, and text-based editing work.
 - The Premiere gap tiers in `ROADMAP.md` are marked complete. What remains there is a short list of deliberate non-goals.
 
 The editing core is strong: multi-track timeline, links, compound clips, effects and keyframes, text and captions, on-device auto captions, recording, offline MP4 export, durable media, and project bundles. The missing pieces are workflow, organization, and text-based editing around that core.

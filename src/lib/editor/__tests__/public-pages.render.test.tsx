@@ -100,6 +100,8 @@ describe('public hero', () => {
     ]) {
       expect(screen.getByText(item)).toBeInTheDocument()
     }
+    expect.soft(screen.queryByText('Auto captions')).toBeInTheDocument()
+    expect.soft(screen.queryByText(/transitions, auto captions, and more/)).toBeInTheDocument()
 
     const toolsTitle = screen.getByRole('heading', { name: 'Create without limits.' })
     expect(toolsTitle).toBeInTheDocument()
@@ -135,6 +137,13 @@ describe('public hero', () => {
     expect(screen.getByRole('heading', { name: 'Ready to start editing?' })).toBeInTheDocument()
     expect(screen.getAllByText('Open editor now').length).toBeGreaterThan(0)
 
+    expect
+      .soft(
+        screen.queryByText(
+          /The practical answers about captions, privacy, export, and browser support\./,
+        ),
+      )
+      .toBeInTheDocument()
     for (const item of FAQ_ITEMS) {
       expect(screen.getByText(item.question)).toBeInTheDocument()
       expect(screen.getByText(item.answer)).toBeInTheDocument()

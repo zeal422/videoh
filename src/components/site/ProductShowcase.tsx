@@ -9,6 +9,7 @@ export const SCREENSHOT_ALT =
 const CHECKLIST = [
   'Multi-track timeline',
   'Text & titles',
+  'Auto captions',
   'Transitions & effects',
   'Audio editing',
   'Frame-by-frame control',
@@ -40,8 +41,8 @@ export function ProductShowcase() {
             <span className="block sm:whitespace-nowrap">Nothing you don&apos;t.</span>
           </h2>
           <p className="mt-5 max-w-md text-base leading-relaxed text-[var(--site-muted)] sm:text-[1.0625rem]">
-            Trim, cut, split, add text, transitions, and more. All in a clean, intuitive interface
-            that gets out of your way.
+            Trim, cut, split, add text, transitions, auto captions, and more. All in a clean,
+            intuitive interface that gets out of your way.
           </p>
           <ul className="mt-8 space-y-4">
             {CHECKLIST.map((item) => (
