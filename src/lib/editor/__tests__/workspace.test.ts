@@ -26,6 +26,7 @@ import {
   saveWorkspace,
   withHidden,
   withKeyframeGraphHeight,
+  withLibraryTab,
   withSize,
   WORKSPACE_STORAGE_KEY,
   workspaceToJSON,
@@ -45,7 +46,6 @@ function fakeStorage(initial: Record<string, string> = {}) {
 const FULL_RESET_LAYOUTS: Record<ResetGroupId, number[]> = {
   upper: [PANEL_BOUNDS.media.default, PANEL_BOUNDS.source.default, 44],
   top: [74, PANEL_BOUNDS.inspector.default],
-  bottom: [76, PANEL_BOUNDS.captions.default],
   vertical: [50, PANEL_BOUNDS.timeline.default],
 }
 
@@ -92,7 +92,7 @@ function trackerHarness() {
 }
 
 describe('defaults and catalog', () => {
-  it('default workspace: all panels visible, with bounded sizes and no collapsed key', () => {
+  it('default workspace: all five panels visible, with bounded sizes and no collapsed key', () => {
     const ws = defaultWorkspace()
     expect(ws.hidden).toEqual({
       media: false,
@@ -100,19 +100,19 @@ describe('defaults and catalog', () => {
       source: false,
       inspector: false,
       timeline: false,
-      captions: false,
     })
     expect('collapsed' in ws).toBe(false)
-    expect(ws.sizes.media).toBe(PANEL_BOUNDS.media.default)
-    expect(ws.sizes.source).toBe(PANEL_BOUNDS.source.default)
-    expect(ws.sizes.inspector).toBe(PANEL_BOUNDS.inspector.default)
-    expect(ws.sizes.timeline).toBe(PANEL_BOUNDS.timeline.default)
-    expect(ws.sizes.captions).toBe(PANEL_BOUNDS.captions.default)
+    expect(ws.libraryTab).toBe('media')
+    expect(ws.sizes).toEqual({
+      media: PANEL_BOUNDS.media.default,
+      source: PANEL_BOUNDS.source.default,
+      inspector: PANEL_BOUNDS.inspector.default,
+      timeline: PANEL_BOUNDS.timeline.default,
+    })
   })
 
-  it('panel catalog covers exactly the six workspace panels', () => {
+  it('panel catalog covers exactly the five workspace panels', () => {
     expect(PANELS.map((p) => p.id).sort()).toEqual([
-      'captions',
       'inspector',
       'media',
       'preview',
@@ -126,7 +126,7 @@ describe('defaults and catalog', () => {
   })
 
   it('default sizes respect the panel bounds', () => {
-    for (const key of ['media', 'source', 'inspector', 'timeline', 'captions'] as const) {
+    for (const key of ['media', 'source', 'inspector', 'timeline'] as const) {
       const b = PANEL_BOUNDS[key]
       expect(b.default).toBeGreaterThanOrEqual(b.min)
       expect(b.default).toBeLessThanOrEqual(b.max)
@@ -170,6 +170,14 @@ describe('immutable update helpers', () => {
     expect(ws.sizes.source).toBe(PANEL_BOUNDS.source.max)
     expect(ws.sizes.source).toBeGreaterThan(0)
   })
+
+  it('withLibraryTab switches the tab immutably and keeps identity when equal', () => {
+    const ws = defaultWorkspace()
+    const next = withLibraryTab(ws, 'captions')
+    expect(next.libraryTab).toBe('captions')
+    expect(ws.libraryTab).toBe('media')
+    expect(withLibraryTab(next, 'captions')).toBe(next)
+  })
 })
 
 describe('sanitizeWorkspace', () => {
@@ -200,10 +208,24 @@ describe('sanitizeWorkspace', () => {
     expect(legacy.sizes.source).toBe(PANEL_BOUNDS.source.default)
   })
 
-  it('clamps a legacy collapsed-strip size to the panel minimum', () => {
-    const legacy = sanitizeWorkspace({ sizes: { media: 2.5, captions: 0 } })
+  it('ignores legacy captions keys and an invalid library tab', () => {
+    const legacy = sanitizeWorkspace({
+      sizes: { media: 2.5, captions: 0 },
+      hidden: { captions: true },
+      libraryTab: 'words',
+    })
     expect(legacy.sizes.media).toBe(PANEL_BOUNDS.media.min)
-    expect(legacy.sizes.captions).toBe(PANEL_BOUNDS.captions.min)
+    expect((legacy.sizes as Record<string, unknown>).captions).toBeUndefined()
+    expect((legacy.hidden as Record<string, unknown>).captions).toBeUndefined()
+    expect(legacy.libraryTab).toBe('media')
+  })
+
+  it('loads a new-shape payload without captions keys and keeps a valid tab', () => {
+    const ws = sanitizeWorkspace({ sizes: { media: 20 }, libraryTab: 'project' })
+    expect(ws.libraryTab).toBe('project')
+    expect(ws.sizes).toEqual({ ...defaultWorkspace().sizes, media: 20 })
+    expect('captions' in ws.sizes).toBe(false)
+    expect('captions' in ws.hidden).toBe(false)
   })
 
   it('never lets a hostile collapsed value reach the returned state', () => {
@@ -375,7 +397,7 @@ describe('reset generation tracker', () => {
     expect(h.tracker.completedGroups()).toEqual(['upper'])
     h.setLayouts(FULL_RESET_LAYOUTS)
     h.runTimer()
-    expect(h.issued[1]).toEqual(['top', 'bottom', 'vertical'])
+    expect(h.issued[1]).toEqual(['top', 'vertical'])
     expect(h.tracker.pendingToken()).toBeNull()
   })
 
@@ -384,12 +406,11 @@ describe('reset generation tracker', () => {
     h.setLayouts({
       upper: FULL_RESET_LAYOUTS.upper,
       top: FULL_RESET_LAYOUTS.top,
-      bottom: FULL_RESET_LAYOUTS.bottom,
     })
     h.tracker.begin()
     h.runFrame()
     expect(h.tracker.pendingToken()).not.toBeNull()
-    expect(h.tracker.completedGroups().sort()).toEqual(['bottom', 'top', 'upper'])
+    expect(h.tracker.completedGroups().sort()).toEqual(['top', 'upper'])
   })
 
   it('exhaustion clears the token without completion', () => {
@@ -479,14 +500,46 @@ describe('workspace store persistence (0.18.0)', () => {
   })
 
   it('setSize clamps and persists without a collapsed branch', () => {
-    useWorkspaceStore.getState().setSize('captions', 90)
-    expect(useWorkspaceStore.getState().sizes.captions).toBe(PANEL_BOUNDS.captions.max)
+    useWorkspaceStore.getState().setSize('media', 90)
+    expect(useWorkspaceStore.getState().sizes.media).toBe(PANEL_BOUNDS.media.max)
     vi.advanceTimersByTime(400)
     const stored = JSON.parse(localStorage.getItem(WORKSPACE_STORAGE_KEY)!) as {
-      sizes: { captions: number }
+      sizes: { media: number }
     }
-    expect(stored.sizes.captions).toBe(PANEL_BOUNDS.captions.max)
+    expect(stored.sizes.media).toBe(PANEL_BOUNDS.media.max)
     expect('collapsed' in stored).toBe(false)
+  })
+
+  it('persists a tab change immediately and cancels a pending size write', () => {
+    useWorkspaceStore.getState().setSize('media', 25)
+    useWorkspaceStore.getState().setLibraryTab('captions')
+    vi.advanceTimersByTime(400)
+    const stored = JSON.parse(localStorage.getItem(WORKSPACE_STORAGE_KEY)!) as {
+      sizes: { media: number }
+      libraryTab: string
+    }
+    expect(stored.libraryTab).toBe('captions')
+    expect(stored.sizes.media).toBe(25)
+  })
+
+  it('showCaptionsTab selects Captions and shows a hidden Media panel', () => {
+    useWorkspaceStore.getState().setHidden('media', true)
+    useWorkspaceStore.getState().showCaptionsTab()
+    expect(useWorkspaceStore.getState().hidden.media).toBe(false)
+    expect(useWorkspaceStore.getState().libraryTab).toBe('captions')
+  })
+
+  it('showCaptionsTab is a no-op when the tab is already visible', () => {
+    useWorkspaceStore.getState().setLibraryTab('captions')
+    const before = useWorkspaceStore.getState()
+    useWorkspaceStore.getState().showCaptionsTab()
+    expect(useWorkspaceStore.getState()).toBe(before)
+  })
+
+  it('resets the library tab to Media', () => {
+    useWorkspaceStore.getState().setLibraryTab('captions')
+    useWorkspaceStore.getState().resetWorkspace()
+    expect(useWorkspaceStore.getState().libraryTab).toBe('media')
   })
 })
 
@@ -539,7 +592,6 @@ describe('reset tracker guard paths', () => {
     expect(h.tracker.noteLayout(token, 'upper', FULL_RESET_LAYOUTS.upper)).toBe(true)
     expect(h.tracker.pendingToken()).not.toBeNull()
     expect(h.tracker.noteLayout(token, 'top', FULL_RESET_LAYOUTS.top)).toBe(true)
-    expect(h.tracker.noteLayout(token, 'bottom', FULL_RESET_LAYOUTS.bottom)).toBe(true)
     expect(h.tracker.noteLayout(token, 'vertical', FULL_RESET_LAYOUTS.vertical)).toBe(true)
     expect(h.tracker.pendingToken()).toBeNull()
   })

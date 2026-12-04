@@ -35,7 +35,7 @@ Built with Next.js 16, React 19, TypeScript, zustand 5, Tailwind CSS 4, shadcn/u
   insert or overwrite, and sequence and clip markers carry names, eight colors, notes, and snapping.
 - **Text and graphics.** Styled text clips with built-in and uploaded fonts, built-in and saved
   presets, four animated text presets, six shape primitives, and a bundled local sticker set.
-  Direct dragging in the monitor, SRT import, an editable Captions panel with SRT/VTT download, and
+  Direct dragging in the monitor, SRT import, an editable Captions tab in the Media panel with SRT/VTT download, and
   on-device Generate Captions with word timestamps and a one-time 107 MB speech-to-text download;
   captions burn into the MP4. The Media panel's Project tab lists generated text, shapes, and
   compound clips in the active sequence and seeks to one on click.
@@ -70,9 +70,9 @@ Built with Next.js 16, React 19, TypeScript, zustand 5, Tailwind CSS 4, shadcn/u
   `<video>` element when a source has no usable sink. Offline MP4 export is frame-accurate H.264 with
   AAC, or Opus where AAC is unavailable,
   with progress, cancel, an in-dialog preview, and streamed export to disk.
-- **Workspace and persistence.** Six resizable panels, a Premiere-style menu bar, appearance
-  palettes, whole-document undo/redo, `.veproj.json` save/open, durable media storage, and autosave
-  with restore.
+- **Workspace and persistence.** Five resizable panels, with the Captions cue list as a third tab in the
+  Media panel. A Premiere-style menu bar, appearance palettes, whole-document undo/redo,
+  `.veproj.json` save/open, durable media storage, and autosave with restore.
 - **Durable media and freeze frame.** Imported bytes are stored on this device under a SHA-256 key, so
   a reload keeps working preview and frame-accurate export where the browser can store them. A write
   that fails (unsupported storage, quota, private mode) degrades to a session-only import that must be
@@ -219,17 +219,20 @@ bun run battery:pair   # dev + artifact concurrently (needs a current build and 
 PAIR_SHARDS=1 bun run battery:pair # sequential rollback, one session per leg
 ```
 
-Current state: **4324 tests across 146 files, all passing**. The enforced coverage floor is
+Current state: **4338 tests across 146 files, all passing**. The enforced coverage floor is
 98.5/98.5/98.5/98.5 over the Node-testable state modules; the current measured coverage is
 98.92/98.54/98.75/99.39. [docs/testing.md](docs/testing.md) has the inventory, the mocked
 browser harness, and the battery details.
 
 ## Workspace, site, and license
 
-The workspace has six panels (Media, Source Monitor, Program Monitor, Inspector, Timeline, Captions).
-They resize and close. Sizes and visibility persist, each panel header menu and the Window menu close
-or restore a panel, and closing the last panel in a row returns its space to the other row. Closing
-all six shows a recovery prompt; below 768px the layout falls back to a fixed stacked layout.
+The workspace has five panels (Media, Source Monitor, Program Monitor, Inspector, Timeline), and the
+Captions cue list is a third tab in Media (`Media | Project | Captions`). Panels resize and close.
+Sizes, visibility, and the active library tab persist, each panel header menu and the Window menu
+close or restore a panel, and closing the last panel in a row returns its space to the other row.
+Closing all five shows a recovery prompt; below 768px the layout falls back to a fixed stacked layout.
+`Window > Captions Workspace` widens Media, hides the Source monitor, and opens the Captions tab in one
+click, and Reset restores the five panels and the Media tab.
 
 The public site is part of the same Next.js app: `/` is the indexable landing page with the angled
 timeline hero, feature strip, product showcase, tools band, privacy panel, FAQ, and CTA; `/editor`
@@ -251,7 +254,7 @@ src/lib/editor/            # state core (commands, store, serialization) + brows
 src/components/editor/     # editor UI, including timeline/
 src/components/site/       # public header, footer, landing sections, legal shell
 src/hooks/editor/          # keyboard map and gesture state
-src/lib/editor/__tests__/  # 146 test files (4324 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
+src/lib/editor/__tests__/  # 146 test files (4338 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
 ```
 
 ## Known limitations

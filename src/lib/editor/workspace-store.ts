@@ -8,7 +8,9 @@ import {
   saveWorkspace,
   withHidden,
   withKeyframeGraphHeight,
+  withLibraryTab,
   withSize,
+  type LibraryTab,
   type PanelId,
   type PanelSizeId,
   type WorkspaceState,
@@ -27,6 +29,9 @@ interface WorkspaceStoreState extends WorkspaceState {
   setHidden: (id: PanelId, hidden: boolean) => void
   toggleHidden: (id: PanelId) => void
   setSize: (id: PanelSizeId, size: number) => void
+  setLibraryTab: (tab: LibraryTab) => void
+  /** Reveal the Media panel on the Captions tab (Generate Captions entry). */
+  showCaptionsTab: () => void
   setKeyframeGraphHeight: (property: KeyframeProperty, height: number) => void
   resetWorkspace: () => void
 }
@@ -83,6 +88,21 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         sizeDebounce = null
         persist(next)
       }, 300)
+    },
+
+    setLibraryTab: (tab) => {
+      const next = withLibraryTab(get(), tab)
+      if (next === get()) return
+      set(next)
+      persist(next)
+    },
+
+    showCaptionsTab: () => {
+      const current = get()
+      if (current.libraryTab === 'captions' && !current.hidden.media) return
+      const next = withHidden(withLibraryTab(current, 'captions'), 'media', false)
+      set(next)
+      persist(next)
     },
 
     setKeyframeGraphHeight: (property, height) => {

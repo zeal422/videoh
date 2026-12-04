@@ -1506,7 +1506,30 @@ g04_font_pick() {
 }
 
 # ————— C captions (0.8.5) —————
+# The cue list is a third tab in the left library (0.32.1), not a bottom-row
+# panel. Every caption step activates it first and proves it has a real rect.
+open_captions_tab() {
+  if ! panel_present panel-media; then
+    panel_toggle 'Media' media 1 || return 1
+    panel_present panel-media || {
+      echo "captions: Media did not open" >&2; return 1; }
+  fi
+  # A late version greeting can mount after the shard seed dismissed it on a
+  # loaded box; it would cover the library and swallow the tab click.
+  if [ "$(evaln 'document.querySelectorAll("[data-testid=release-notes-modal]").length')" = "1" ]; then
+    ab press Escape >/dev/null 2>&1
+    sleeps 0.4
+  fi
+  ab scrollintoview '#media-bin-tab-captions' >/dev/null 2>&1
+  ab click '#media-bin-tab-captions' >/dev/null 2>&1 || {
+    echo "captions: the Captions tab is missing" >&2; return 1; }
+  [ "$(evaln 'document.getElementById("media-bin-tab-captions")?.getAttribute("aria-selected")')" = "true" ] || {
+    echo "captions: the Captions tab did not activate" >&2; return 1; }
+  [ "$(evaln '(() => { const r = document.getElementById("panel-captions")?.getBoundingClientRect(); return r && r.width > 0 && r.height > 0 ? "visible" : "hidden"; })()')" = "visible" ] || {
+    echo "captions: the cue list has no visible rect" >&2; return 1; }
+}
 c01_captions_import() {
+  open_captions_tab || return 1
   local srt; srt="${TMPDIR:-/tmp}/battery-captions-$$.srt"
   cat > "$srt" << 'SRT'
 1
@@ -1540,8 +1563,9 @@ SRT
   snap | grep -q 'Beta' || { echo "c01: the Beta cue is missing" >&2; return 1; }
 }
 c02_captions_export() {
-  # The captions panel sits in the bottom row: scroll its button into view
-  # first, like every other below-the-fold control in this battery.
+  open_captions_tab || return 1
+  # The cue list lives in the left library's Captions tab: scroll its buttons
+  # into view first, like every other below-the-fold control in this battery.
   ab scrollintoview '[data-testid=captions-download]' >/dev/null 2>&1
   sleeps 0.3
   local out; out=$(mktemp /tmp/battery-captions.XXXXXX.srt)
@@ -1615,6 +1639,7 @@ c02_captions_export() {
 # instead of a full accessibility snapshot. The retry loops keep their counts;
 # only the readiness check and the fixed settle change.
 c03_captions_entry() {
+  open_captions_tab || return 1
   local before after
   before=$(clipcount)
   [ "${before:-0}" -gt 0 ] || { echo "c03: no clips for the captions entry" >&2; return 1; }
@@ -1656,8 +1681,12 @@ c03_captions_entry() {
   else
     ab press Escape >/dev/null 2>&1 || true
   fi
-  ab get count '[data-testid=captions-panel]' | grep -qx 1 || {
-    echo "c03: the captions panel did not reopen" >&2
+  [ "$(evaln '(() => { const r = document.getElementById("panel-captions")?.getBoundingClientRect(); return r && r.width > 0 && r.height > 0 ? "visible" : "hidden"; })()')" = "visible" ] || {
+    echo "c03: the captions cue list is not visible after the dialog" >&2
+    return 1
+  }
+  [ "$(evaln 'document.getElementById("media-bin-tab-captions")?.getAttribute("aria-selected")')" = "true" ] || {
+    echo "c03: the dialog did not leave the Captions tab active" >&2
     return 1
   }
   sleeps 0.5
@@ -2991,6 +3020,7 @@ menu_snapping() { # snapping starts ON → one toggle must show "Snapping off"
 # Panels
 panel_w() { evaln "document.getElementById('$1')?.getBoundingClientRect().width ?? 0"; }
 panel_h() { evaln "document.getElementById('$1')?.getBoundingClientRect().height ?? 0"; }
+# $1 is the full DOM id (`panel-media`); panel_toggle takes the short key.
 panel_present() { [ "$(evaln "document.getElementById('$1') ? 'present' : 'absent'")" = "present" ]; }
 panel_absent() { [ "$(evaln "document.getElementById('$1') ? 'present' : 'absent'")" = "absent" ]; }
 # One read for all panel geometry and presence. Widths keep one decimal so a
@@ -3063,12 +3093,12 @@ panel_defaults_ok() {
     const media = pct(w("panel-media"), w("panel-workspace"));
     const source = pct(w("panel-source"), w("panel-workspace"));
     const inspector = pct(w("panel-inspector"), w("panel-upper"));
-    const captions = pct(w("panel-captions"), w("panel-bottom"));
+    const timelineWidth = pct(w("panel-timeline"), w("panel-bottom"));
     const timeline = pct(h("panel-bottom"), h("panel-upper") + h("panel-bottom"));
     const ok = Math.abs(media - 32) <= 2 && Math.abs(source - 24) <= 2 &&
-      Math.abs(inspector - 26) <= 2 && Math.abs(captions - 24) <= 2 &&
+      Math.abs(inspector - 26) <= 2 && Math.abs(timelineWidth - 100) <= 1 &&
       Math.abs(timeline - 50) <= 2;
-    return ok ? "ok" : `media=${media.toFixed(1)} source=${source.toFixed(1)} inspector=${inspector.toFixed(1)} captions=${captions.toFixed(1)} timeline=${timeline.toFixed(1)}`;
+    return ok ? "ok" : `media=${media.toFixed(1)} source=${source.toFixed(1)} inspector=${inspector.toFixed(1)} timelineWidth=${timelineWidth.toFixed(1)} timeline=${timeline.toFixed(1)}`;
   })()')" = "ok" ]
 }
 persisted_size() { # $1 = a key in workspace.sizes
@@ -3150,7 +3180,6 @@ panels_close_bottom() {
   before=$(panel_state)
   before_h=$(panel_get "$before" upper.h)
   panel_close 'Timeline panel menu' timeline || return 1
-  panel_close 'Captions panel menu' captions || return 1
   [ "$(panel_get "$(panel_state)" bottom.p)" = "0" ] || { echo "panels: bottom group stayed mounted" >&2; return 1; }
   [ "$(panel_get "$(panel_state)" upper.p)" = "1" ] || { echo "panels: upper group disappeared with the bottom row" >&2; return 1; }
   wait_grew upper.h "$(panel_get "$before" upper.h)" 2 || true
@@ -3159,12 +3188,24 @@ panels_close_bottom() {
   [ "$(evaln "($after_h > $before_h + 2) ? 'grew' : 'same'")" = "grew" ] || {
     echo "panels: upper group did not reclaim the bottom row height ($before_h -> $after_h)" >&2; return 1; }
   panel_toggle 'Timeline' timeline 1 || return 1
-  panel_toggle 'Captions' captions 1 || return 1
   [ "$(panel_get "$(panel_state)" bottom.p)" = "1" ] || { echo "panels: bottom row did not return" >&2; return 1; }
+  # Start on the Media tab: from Captions the first toggle would return to
+  # Media and invert the assertion below.
+  ab scrollintoview '#media-bin-tab-media' >/dev/null 2>&1
+  ab click '#media-bin-tab-media' >/dev/null 2>&1 || true
+  sleeps 0.2
+  # Window > Captions toggles the library tab, not a bottom-row panel.
+  panel_toggle 'Captions' || return 1
+  [ "$(evaln 'document.getElementById("media-bin-tab-captions")?.getAttribute("aria-selected")')" = "true" ] || {
+    echo "panels: Window > Captions did not select the Captions tab" >&2; return 1; }
+  [ "$(panel_get "$(panel_state)" timeline.p)" = "1" ] || {
+    echo "panels: the Captions tab closed the timeline" >&2; return 1; }
+  panel_toggle 'Captions' || return 1
+  [ "$(evaln 'document.getElementById("media-bin-tab-media")?.getAttribute("aria-selected")')" = "true" ] || {
+    echo "panels: Window > Captions did not return to the Media tab" >&2; return 1; }
 }
 panels_hide_all() {
   panel_close 'Timeline panel menu' timeline || return 1
-  panel_close 'Captions panel menu' captions || return 1
   panel_close 'Inspector panel menu' inspector || return 1
   panel_close 'Source Monitor panel menu' source || return 1
   panel_close 'Program Monitor panel menu' preview || return 1
@@ -3200,14 +3241,13 @@ panels_reset_all() {
     echo "panels: Reset Workspace Layout unavailable" >&2; return 1; }
   ab wait --text 'Workspace layout reset'
   wait_defaults 12 || sleep 1
-  for id in media source preview inspector timeline captions; do
+  for id in media source preview inspector timeline; do
     [ "$(panel_get "$(panel_state)" "$id.p")" = "1" ] || { echo "panels: reset did not restore $id" >&2; return 1; }
   done
   panel_defaults_ok || { echo "panels: reset did not restore the default shares" >&2; return 1; }
 }
 panels_reset_reduced() {
   panel_close 'Timeline panel menu' timeline || return 1
-  panel_close 'Captions panel menu' captions || return 1
   panel_toggle 'Media' media 0 || return 1
   panel_toggle 'Source' source 0 || return 1
   panel_toggle 'Program Monitor' preview 0 || return 1
@@ -3219,7 +3259,7 @@ panels_reset_reduced() {
     echo "panels: reset from the reduced layout failed" >&2; return 1; }
   ab wait --text 'Workspace layout reset'
   wait_defaults 12 || sleep 1
-  for id in media source preview inspector timeline captions; do
+  for id in media source preview inspector timeline; do
     [ "$(panel_get "$(panel_state)" "$id.p")" = "1" ] || { echo "panels: reduced reset did not restore $id" >&2; return 1; }
   done
   panel_defaults_ok || { echo "panels: reduced reset did not restore the default shares" >&2; return 1; }
@@ -3228,51 +3268,6 @@ panels_reset_reduced() {
 panels_resize_bounds() {
   local share persisted started dragged
   panels_restore_full || return 1
-
-  # Captions max: drag its left handle far left. The UI caps it at 45% of the
-  # bottom row, and the observer must persist the clamped width rather than the
-  # pre-drag value.
-  started=$(evaln '(() => {
-    const h = document.querySelector("[aria-label=\"Resize captions panel (double-click to reset)\"]");
-    if (!h) return "missing";
-    const r = h.getBoundingClientRect();
-    h.dispatchEvent(new PointerEvent("pointerdown", {
-      pointerId: 31, pointerType: "mouse", isPrimary: true, bubbles: true,
-      cancelable: true, composed: true, button: 0, buttons: 1,
-      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
-    }));
-    return "ok";
-  })()')
-  [ "$started" = "ok" ] || { echo "panels: could not press the captions handle ($started)" >&2; return 1; }
-  sleep 0.3
-  dragged=$(evaln '(() => {
-    const h = document.querySelector("[aria-label=\"Resize captions panel (double-click to reset)\"]");
-    const row = document.getElementById("panel-bottom");
-    if (!h || !row) return "missing";
-    const r = h.getBoundingClientRect();
-    const x = r.left + r.width / 2;
-    const y = r.top + r.height / 2;
-    const dx = -Math.round(row.getBoundingClientRect().width * 0.6);
-    const ev = (type, cx, buttons) => document.body.dispatchEvent(new PointerEvent(type, {
-      pointerId: 31, pointerType: "mouse", isPrimary: true, bubbles: true,
-      cancelable: true, composed: true, button: 0, buttons,
-      clientX: cx, clientY: y,
-    }));
-    ev("pointermove", x + dx, 1);
-    ev("pointermove", x + dx, 1);
-    ev("pointerup", x + dx, 0);
-    return "ok";
-  })()')
-  [ "$dragged" = "ok" ] || { echo "panels: could not drag the captions handle ($dragged)" >&2; return 1; }
-  sleep 0.8
-  share=$(evaln '(() => { const w = (id) => document.getElementById(id)?.getBoundingClientRect().width ?? 0; const whole = w("panel-bottom"); return whole > 0 ? ((w("panel-captions") / whole) * 100).toFixed(1) : "0.0"; })()')
-  persisted=$(persisted_size captions)
-  [ "$(evaln "Math.abs($share - 45) <= 2 ? 'ok' : 'off'")" = "ok" ] || {
-    echo "panels: captions stopped at $share%, not the 45% max" >&2; return 1; }
-  [ "$(evaln "Math.abs($persisted - $share) <= 2 ? 'ok' : 'off'")" = "ok" ] || {
-    echo "panels: persisted captions $persisted does not match the visible $share" >&2; return 1; }
-  [ "$(evaln "($persisted <= 45.5) ? 'ok' : 'over'")" = "ok" ] || {
-    echo "panels: persisted captions $persisted exceeds the 45% cap" >&2; return 1; }
 
   # Timeline max: drag the vertical handle far up. The bottom share caps at 72%.
   started=$(evaln '(() => {
@@ -3364,18 +3359,48 @@ panels_resize_bounds() {
   panel_defaults_ok || { echo "panels: bounds step did not restore the default shares" >&2; return 1; }
 }
 
+panels_captions_workspace() {
+  local share
+  panels_restore_full || return 1
+  # `panels_restore_full` can leave the Window menu open when Reset is disabled
+  # (an already-default layout): its click lands on no item and Radix keeps the
+  # menu mounted. Close it before opening Window again.
+  ab press Escape >/dev/null 2>&1 || true
+  ab find role menuitem click --name 'Window' >/dev/null 2>&1 && sleep 0.3
+  wait_menu_item 'Captions Workspace' 4 || sleeps 0.3
+  ab find role menuitem click --name 'Captions Workspace' >/dev/null 2>&1 || {
+    echo "panels: Captions Workspace is missing" >&2; return 1; }
+  ab wait --text 'Captions workspace'
+  [ "$(evaln 'document.getElementById("media-bin-tab-captions")?.getAttribute("aria-selected")')" = "true" ] || {
+    echo "panels: Captions Workspace did not select the tab" >&2; return 1; }
+  [ "$(evaln 'document.getElementById("panel-source") ? "present" : "absent"')" = "absent" ] || {
+    echo "panels: Captions Workspace did not hide the Source monitor" >&2; return 1; }
+  share=$(evaln '(() => { const w = (id) => document.getElementById(id)?.getBoundingClientRect().width ?? 0; const whole = w("panel-workspace"); return whole > 0 ? ((w("panel-media") / whole) * 100).toFixed(1) : "0.0"; })()')
+  [ "$(evaln "Math.abs($share - 40) <= 2 ? 'ok' : 'off'")" = "ok" ] || {
+    echo "panels: Captions Workspace media share is $share%, not 40%" >&2; return 1; }
+  [ "$(evaln '(() => { const t = document.getElementById("panel-timeline")?.getBoundingClientRect().width ?? 0; const b = document.getElementById("panel-bottom")?.getBoundingClientRect().width ?? 0; return b > 0 && Math.abs(t - b) <= 2 ? "full" : "off"; })()')" = "full" ] || {
+    echo "panels: the timeline is not full width in the Captions workspace" >&2; return 1; }
+  [ "$(evaln 'document.querySelectorAll("[data-testid=captions-panel]").length')" = "1" ] || {
+    echo "panels: expected exactly one captions cue view" >&2; return 1; }
+  ab find role menuitem click --name 'Window' >/dev/null 2>&1 && sleep 0.3
+  ab find role menuitem click --name 'Reset Workspace Layout' >/dev/null 2>&1 || {
+    echo "panels: reset after the Captions workspace failed" >&2; return 1; }
+  ab wait --text 'Workspace layout reset'
+  wait_defaults 12 || sleep 1
+  [ "$(evaln 'document.getElementById("media-bin-tab-media")?.getAttribute("aria-selected")')" = "true" ] || {
+    echo "panels: reset did not return the Media tab" >&2; return 1; }
+  [ "$(evaln 'document.getElementById("panel-source") ? "present" : "absent"')" = "present" ] || {
+    echo "panels: reset did not restore the Source monitor" >&2; return 1; }
+  panel_defaults_ok || { echo "panels: reset did not restore the default shares" >&2; return 1; }
+}
+
 panels_double_click() {
-  # The bounds checks leave the layout at its defaults. A solo row has no handle
-  # at all; with Captions closed the horizontal captions handle must be gone.
-  # Then move the Inspector share off its default and prove the double-click
-  # restores it: from a default layout the final 26% check would pass even if
-  # resetPanel did nothing.
+  # The bounds checks leave the layout at its defaults; the workspace round
+  # trip restores them again. Then move the Inspector share off its default
+  # and prove the double-click restores it: from a default layout the final
+  # 26% check would pass even if resetPanel did nothing.
   panels_resize_bounds || return 1
-  panel_close 'Captions panel menu' || return 1
-  [ "$(evaln 'document.querySelector("[aria-label=\"Resize captions panel (double-click to reset)\"]") ? "present" : "absent"')" = "absent" ] || {
-    echo "panels: solo timeline still renders a captions handle" >&2; return 1; }
-  panel_toggle 'Captions' || return 1
-  sleep 0.5
+  panels_captions_workspace || return 1
 
   # The press goes to the handle; the move and release go to the gesture's
   # body listeners, which attach on the render after the press. So the press is
@@ -4629,7 +4654,7 @@ step "panels: close the bottom row and reclaim its height" panels_close_bottom
 step "panels: close all panels and reopen one from Window" panels_close_all
 step "panels: reset from all hidden"                panels_reset_all
 step "panels: reset from a reduced layout"          panels_reset_reduced
-step "panels: resize bounds and double-click reset" panels_double_click
+step "panels: bounds, Captions workspace, and double-click reset" panels_double_click
 step "f08 autosave: reload -> restore session"     f08_autosave
 step "f08 save: capture the .veproj.json download"  f08_capture_project
 step "f08 save: project download toast"            f08_save

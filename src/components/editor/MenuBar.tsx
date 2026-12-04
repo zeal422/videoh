@@ -100,12 +100,15 @@ function getServerFullscreenSnapshot() {
 export function MenuBar({
   onOpenExport,
   onResetLayout,
+  onCaptionsWorkspace,
   onOpenReleaseNotes,
 }: {
   onOpenExport: () => void
   /** Full reset: clears the workspace store AND imperatively resizes the live
    * panels (mounted panels never re-read defaultSize on their own). */
   onResetLayout: () => void
+  /** One-shot captions layout: Media 40, Source hidden, Captions selected. */
+  onCaptionsWorkspace: () => void
   /** Opens the shell's single ReleaseNotesModal. One instance lives in
    * EditorShell so the auto-open greeting and the menu entry share it. */
   onOpenReleaseNotes: () => void
@@ -124,6 +127,7 @@ export function MenuBar({
   const panelHidden = useWorkspaceStore((s) => s.hidden)
   const isMobile = useIsMobile()
   const sizes = useWorkspaceStore((s) => s.sizes)
+  const libraryTab = useWorkspaceStore((s) => s.libraryTab)
   const toggleHidden = useWorkspaceStore((s) => s.toggleHidden)
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -222,14 +226,15 @@ export function MenuBar({
     snapEnabled,
     proxiesEnabled,
     panelHidden,
+    libraryTab,
     isMobile,
     workspaceDirty:
       PANEL_IDS.some((id) => panelHidden[id]) ||
+      libraryTab !== 'media' ||
       sizes.media !== PANEL_BOUNDS.media.default ||
       sizes.source !== PANEL_BOUNDS.source.default ||
       sizes.inspector !== PANEL_BOUNDS.inspector.default ||
-      sizes.timeline !== PANEL_BOUNDS.timeline.default ||
-      sizes.captions !== PANEL_BOUNDS.captions.default,
+      sizes.timeline !== PANEL_BOUNDS.timeline.default,
   }
 
   const showError = useCallback((error: unknown) => {
@@ -401,8 +406,18 @@ export function MenuBar({
           case 'window.toggleTimeline':
             toggleHidden('timeline')
             break
-          case 'window.toggleCaptions':
-            toggleHidden('captions')
+          case 'window.toggleCaptions': {
+            const workspace = useWorkspaceStore.getState()
+            if (!workspace.hidden.media && workspace.libraryTab === 'captions') {
+              workspace.setLibraryTab('media')
+            } else {
+              workspace.showCaptionsTab()
+            }
+            break
+          }
+          case 'window.captionsWorkspace':
+            onCaptionsWorkspace()
+            toast({ title: 'Captions workspace' })
             break
           case 'window.resetLayout':
             onResetLayout()
@@ -439,6 +454,7 @@ export function MenuBar({
       onOpenExport,
       onOpenReleaseNotes,
       onResetLayout,
+      onCaptionsWorkspace,
       openGainDialog,
       openSettingsDialog,
       exportBundle,

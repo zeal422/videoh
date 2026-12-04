@@ -112,6 +112,7 @@ describe('Help menu entry point', () => {
           <MenuBar
             onOpenExport={() => {}}
             onResetLayout={() => {}}
+            onCaptionsWorkspace={() => {}}
             onOpenReleaseNotes={openNotes}
           />
           <ReleaseNotesModal open={notesOpen} onOpenChange={() => {}} />

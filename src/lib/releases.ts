@@ -22,6 +22,17 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.32.1',
+    date: '2026-12-03',
+    highlights: [
+      'Captions now live in the Media panel as a third tab, so the timeline spans the full width and the cue list keeps the top-row height',
+      'Window > Captions toggles the cue list, and Window > Captions Workspace widens Media, hides the Source monitor, and opens the tab in one click',
+      'Reset restores the five panels, the Media tab, and the default sizes; the active tab and sizes survive a reload',
+      'The Generate Captions dialog reveals the Captions tab on desktop even when the library is closed',
+      'The workspace drops the bottom captions panel and safely ignores old caption keys',
+    ],
+  },
+  {
     version: '0.32.0',
     date: '2026-12-02',
     highlights: [

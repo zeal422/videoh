@@ -682,11 +682,12 @@ describe('EditorShell panel model (static locks)', () => {
       'key="upper"',
       'key="bottom"',
       'key="timeline"',
-      'key="captions-handle"',
-      'key="captions"',
     ]) {
       expect(src).toContain(key)
     }
+    // Captions are a library tab now, not a bottom-row panel.
+    expect(src).not.toContain('key="captions-handle"')
+    expect(src).not.toContain('key="captions"')
     // The preview flag is the only group key.
     expect(src).toContain('key={`upper-${Number(!hidden.preview)}`}')
   })
@@ -695,8 +696,9 @@ describe('EditorShell panel model (static locks)', () => {
     const src = readFileSync('src/components/editor/EditorShell.tsx', 'utf8')
     expect(src).toContain('minSize={PANEL_BOUNDS.timeline.min}')
     expect(src).toContain('maxSize={showUpperArea ? PANEL_BOUNDS.timeline.max : undefined}')
-    expect(src).toContain('maxSize={!hidden.timeline ? PANEL_BOUNDS.captions.max : undefined}')
-    expect(src).toContain('defaultSize={hidden.timeline ? undefined : sizes.captions}')
+    expect(src).toContain('showBottomArea = !hidden.timeline')
+    expect(src).not.toContain('PANEL_BOUNDS.captions')
+    expect(src).not.toContain('sizes.captions')
     expect(src).not.toContain('hidden.timeline || collapsed.timeline')
   })
 
@@ -739,13 +741,119 @@ describe('EditorShell panel model (render)', () => {
     return trigger
   }
 
-  it('mounts all six panels and a panel menu on every desktop header', () => {
+  it('mounts all five panels and hosts captions in the Media tab', () => {
     renderShell()
-    for (const id of ['media', 'source', 'preview', 'inspector', 'timeline', 'captions']) {
+    for (const id of ['media', 'source', 'preview', 'inspector', 'timeline']) {
       expect(screen.getByTestId(`panel-menu-${id}`)).toBeInTheDocument()
     }
+    expect(screen.queryByTestId('panel-menu-captions')).not.toBeInTheDocument()
+    expect(document.getElementById('media-bin-tab-captions')).not.toBeNull()
+    expect(document.getElementById('panel-captions')).not.toBeNull()
     expect(screen.getByTestId('preview-canvas')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /program monitor/i })).toBeInTheDocument()
+  })
+
+  it('switches the library to Captions and keeps the timeline mounted', () => {
+    renderShell()
+    const captionsTab = screen.getByRole('tab', { name: 'Captions' })
+    expect(captionsTab).toHaveAttribute('aria-selected', 'false')
+    fireEvent.click(captionsTab)
+    expect(captionsTab).toHaveAttribute('aria-selected', 'true')
+    expect(useWorkspaceStore.getState().libraryTab).toBe('captions')
+    expect(screen.getByTestId('captions-panel')).toBeVisible()
+    expect(document.getElementById('panel-timeline')).not.toBeNull()
+    expect(
+      document.querySelector('[aria-label="Resize captions panel (double-click to reset)"]'),
+    ).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Media' }))
+    expect(captionsTab).toHaveAttribute('aria-selected', 'false')
+  })
+
+  it('moves the library tab with arrows, Home, and End', () => {
+    renderShell()
+    const media = screen.getByRole('tab', { name: 'Media' })
+    const project = screen.getByRole('tab', { name: 'Project' })
+    const captions = screen.getByRole('tab', { name: 'Captions' })
+    media.focus()
+    fireEvent.keyDown(media, { key: 'ArrowRight' })
+    expect(project).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(project, { key: 'ArrowRight' })
+    expect(captions).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(captions, { key: 'ArrowRight' })
+    expect(media).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(media, { key: 'End' })
+    expect(captions).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(captions, { key: 'Home' })
+    expect(media).toHaveAttribute('aria-selected', 'true')
+    expect(document.activeElement).toBe(media)
+  })
+
+  it('Window > Captions toggles the tab and its checkmark', async () => {
+    renderShell()
+    openWindowMenu()
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Captions' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    )
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Captions' }))
+    await waitFor(() => expect(useWorkspaceStore.getState().libraryTab).toBe('captions'))
+    openWindowMenu()
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Captions' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Captions' }))
+    await waitFor(() => expect(useWorkspaceStore.getState().libraryTab).toBe('media'))
+  })
+
+  it('Captions Workspace widens Media, hides Source, and Reset restores the layout', async () => {
+    // Start with the Media panel closed: the workspace must reveal it and
+    // still land on 40 after the remount.
+    const workspace = useWorkspaceStore.getState()
+    useWorkspaceStore.setState({ hidden: { ...workspace.hidden, media: true } })
+    renderShell()
+    openWindowMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Captions Workspace' }))
+    await waitFor(() => expect(useWorkspaceStore.getState().libraryTab).toBe('captions'))
+    expect(useWorkspaceStore.getState().hidden.media).toBe(false)
+    expect(useWorkspaceStore.getState().hidden.source).toBe(true)
+    expect(useWorkspaceStore.getState().sizes.media).toBe(40)
+    await act(async () => {
+      await h.pump.pump(2)
+    })
+    expect(useWorkspaceStore.getState().sizes.media).toBe(40)
+    expect(document.getElementById('panel-source')).toBeNull()
+    expect(screen.getByTestId('captions-panel')).toBeVisible()
+
+    openWindowMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: /reset workspace layout/i }))
+    await waitFor(() => expect(useWorkspaceStore.getState().libraryTab).toBe('media'))
+    expect(useWorkspaceStore.getState().hidden.source).toBe(false)
+    expect(useWorkspaceStore.getState().sizes.media).toBe(32)
+    await act(async () => {
+      await h.pump.pump(2)
+    })
+    expect(useWorkspaceStore.getState().sizes.media).toBe(32)
+  })
+
+  it('a tab switch before the workspace frame leaves the layout usable', async () => {
+    renderShell()
+    openWindowMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Captions Workspace' }))
+    act(() => useWorkspaceStore.getState().setLibraryTab('media'))
+    await act(async () => {
+      await h.pump.pump(2)
+    })
+    expect(useWorkspaceStore.getState().libraryTab).toBe('media')
+    expect(document.getElementById('panel-timeline')).not.toBeNull()
+    // The guard cleared, so a second apply still reaches the 40 share.
+    openWindowMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Captions Workspace' }))
+    await waitFor(() => expect(useWorkspaceStore.getState().libraryTab).toBe('captions'))
+    await act(async () => {
+      await h.pump.pump(2)
+    })
+    expect(useWorkspaceStore.getState().sizes.media).toBe(40)
   })
 
   it('closes a panel from its menu and restores it from the Window menu', async () => {
@@ -761,13 +869,13 @@ describe('EditorShell panel model (render)', () => {
     expect(screen.getByTestId('panel-menu-media')).toBeInTheDocument()
   })
 
-  it('closing every panel shows the empty state and Reset restores all six', async () => {
+  it('closing every panel shows the empty state and Reset restores all five', async () => {
     // Seed a non-default payload so the persisted-defaults assertion below
     // fails if resetWorkspace() does not actually write the defaults.
     window.localStorage.setItem(
       WORKSPACE_STORAGE_KEY,
       JSON.stringify({
-        sizes: { media: 12, source: 14, inspector: 16, timeline: 15, captions: 15 },
+        sizes: { media: 12, source: 14, inspector: 16, timeline: 15 },
         hidden: {},
         keyframeGraphHeights: {},
       }),
@@ -779,7 +887,6 @@ describe('EditorShell panel model (render)', () => {
         source: true,
         inspector: true,
         timeline: true,
-        captions: true,
       },
     })
     renderShell()
@@ -789,7 +896,7 @@ describe('EditorShell panel model (render)', () => {
     openWindowMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: /reset workspace layout/i }))
     await waitFor(() => {
-      for (const id of ['media', 'source', 'preview', 'inspector', 'timeline', 'captions']) {
+      for (const id of ['media', 'source', 'preview', 'inspector', 'timeline']) {
         expect(document.getElementById(`panel-${id}`)).not.toBeNull()
       }
     })
@@ -799,7 +906,6 @@ describe('EditorShell panel model (render)', () => {
       source: 24,
       inspector: 26,
       timeline: 50,
-      captions: 24,
     })
     const stored = () =>
       JSON.parse(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)!) as {
@@ -810,7 +916,6 @@ describe('EditorShell panel model (render)', () => {
       source: 24,
       inspector: 26,
       timeline: 50,
-      captions: 24,
     }
     expect(stored().sizes).toEqual(defaults)
     // The queued reset frame must not write a transient layout over the
@@ -859,7 +964,6 @@ describe('EditorShell panel model (render)', () => {
       source: 24,
       inspector: 26,
       timeline: 50,
-      captions: 24,
     })
     expect(document.getElementById('panel-inspector')).not.toBeNull()
     expect(screen.queryByTestId('workspace-empty')).not.toBeInTheDocument()
@@ -890,7 +994,6 @@ describe('EditorShell panel model (render)', () => {
       source: 24,
       inspector: 26,
       timeline: 50,
-      captions: 24,
     })
   })
 
@@ -927,7 +1030,6 @@ describe('EditorShell panel model (render)', () => {
       ['preview', 'Program Monitor panel menu', 'Program Monitor'],
       ['inspector', 'Inspector panel menu', 'Inspector'],
       ['timeline', 'Timeline panel menu', 'Timeline'],
-      ['captions', 'Captions panel menu', 'Captions'],
     ]
     for (const [id, menuName, windowName] of cases) {
       openPanelMenu(id)
@@ -968,10 +1070,10 @@ describe('EditorShell panel model (render)', () => {
     expect(document.getElementById('panel-bottom')).not.toBeNull()
   })
 
-  it('removes the bottom row when Timeline and Captions close', () => {
+  it('removes the bottom row when Timeline closes', () => {
     const workspace = useWorkspaceStore.getState()
     useWorkspaceStore.setState({
-      hidden: { ...workspace.hidden, timeline: true, captions: true },
+      hidden: { ...workspace.hidden, timeline: true },
     })
     renderShell()
     expect(document.getElementById('panel-bottom')).toBeNull()
@@ -1005,16 +1107,16 @@ describe('EditorShell panel model (render)', () => {
 
   it('moves focus to the first trigger when the last panel closes and others remain', async () => {
     renderShell()
-    const captionsTrigger = screen.getByTestId('panel-menu-captions')
+    const timelineTrigger = screen.getByTestId('panel-menu-timeline')
     const triggers = Array.from(
       document.querySelectorAll<HTMLElement>('[data-testid^="panel-menu-"]'),
     )
-    expect(triggers[triggers.length - 1]).toBe(captionsTrigger)
-    openPanelMenu('captions')
+    expect(triggers[triggers.length - 1]).toBe(timelineTrigger)
+    openPanelMenu('timeline')
     selectClosePanel()
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('panel-menu-media')))
-    expect(document.getElementById('panel-captions')).toBeNull()
-    expect(screen.getByTestId('panel-menu-timeline')).toBeInTheDocument()
+    expect(document.getElementById('panel-timeline')).toBeNull()
+    expect(screen.getByTestId('panel-menu-inspector')).toBeInTheDocument()
   })
 
   it('leaves Radix focus restoration intact for an outside click', async () => {
@@ -1048,7 +1150,6 @@ describe('EditorShell panel model (render)', () => {
         source: true,
         inspector: true,
         timeline: true,
-        captions: true,
       },
     })
     renderShell()
@@ -1090,6 +1191,7 @@ describe('EditorShell panel model (render)', () => {
     const timeline = document.getElementById('panel-timeline')
     openWindowMenu()
     fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Captions' }))
+    // The tab toggle changes the library, not the bottom row.
     expect(document.getElementById('panel-timeline')).toBe(timeline)
 
     const inspector = document.getElementById('panel-inspector')
@@ -1114,8 +1216,6 @@ describe('EditorShell panel model (render)', () => {
     expect(slider).toHaveAttribute('aria-valuenow', '0.95')
 
     openPanelMenu('timeline')
-    selectClosePanel()
-    openPanelMenu('captions')
     selectClosePanel()
     expect(document.getElementById('panel-bottom')).toBeNull()
     expect(screen.getByRole('slider', { name: 'Master volume' })).toBe(slider)
@@ -1269,9 +1369,9 @@ describe('playhead effect-contract', () => {
     compoundDocWithCue()
     // Already at the root, so no path transition fires the mirror effect: the
     // only engine seek the spy can observe is the explicit one in seekToCue.
-    // EditorShell already mounts a Captions panel; a second render would duplicate
-    // its buttons.
+    // EditorShell mounts the cue list in the Media panel's Captions tab.
     render(<EditorShell />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Captions' }))
     const seek = vi.spyOn(playbackRef.current!, 'seek')
     fireEvent.click(screen.getByRole('button', { name: 'Seek to cue 1' }))
     expect(useEditorStore.getState().activeSequencePath).toEqual([])
@@ -1284,6 +1384,7 @@ describe('playhead effect-contract', () => {
     // Same-path by construction (already at the root): the mirror never runs,
     // so the spy observes only the explicit seek in addCue.
     render(<EditorShell />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Captions' }))
     // Inside act(): the click handler closes over render-time state, so the
     // playhead set must commit before the click dispatches.
     act(() => {

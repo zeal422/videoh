@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.32.1] - 2026-12-03
+
+### Changed
+
+- The Captions cue list moves from the bottom row into the left Media panel as a third tab (`Media | Project | Captions`). The timeline spans the full bottom row, the Inspector stays beside the cue list, and the cue list gets the top-row height.
+- `Window > Captions` toggles the Captions tab instead of a panel: checked means Media is visible and the tab is active, and clicking it again returns to the Media tab. The new `Window > Captions Workspace` sets Media to 40 percent, hides the Source monitor, and selects the tab in one step. Reset restores the five panels, the Media tab, and the default sizes.
+- The Generate Captions dialog now reveals the Media panel on the Captions tab on desktop, so the primary generation entry works even when the library was closed.
+- The workspace state adds a persisted `libraryTab`, exposes `showCaptionsTab()`, and drops the bottom captions panel, its 45 percent cap, and its reset group. A legacy payload with `sizes.captions` or `hidden.captions` loads safely and lands on the Media tab.
+
+### Tests and docs
+
+- Five-panel workspace tests, three-tab keyboard navigation, the Window checkbox and workspace round trip, the dialog reveal, the full-width timeline lock, and the legacy-payload sanitize path. The suite now runs 4,338 tests across 146 files; measured coverage is 98.92 statements, 98.54 branches, 98.75 functions, and 99.39 lines. The 75-step battery opens the Captions tab explicitly, checks the full-width timeline, and runs the Captions workspace and Reset round trip; the dev and artifact legs passed 75/75 in 193s with `PAIR_EXIT=0`.
+- Updated the README, architecture, flows, design-system, structure, testing, roadmap, and feature docs. No project-format change; the project file stays v9.
+
 ## [0.32.0] - 2026-12-02
 
 ### Added

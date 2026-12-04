@@ -15,6 +15,8 @@ import { toast } from '@/hooks/use-toast'
 import { createClip, createDoc } from '@/lib/editor/factories'
 import { useCaptionDialogStore } from '@/lib/editor/caption-dialog-store'
 import { useEditorStore } from '@/lib/editor/store'
+import { useWorkspaceStore } from '@/lib/editor/workspace-store'
+import { defaultWorkspace } from '@/lib/editor/workspace'
 import type { CaptionGenerationState } from '@/hooks/editor/useCaptionGeneration'
 import { installBrowserMocks, type MockHarness } from './mocks/browser-mocks'
 
@@ -71,11 +73,13 @@ function openDialogStore() {
 }
 
 let harness: MockHarness
+const initialWorkspace = useWorkspaceStore.getInitialState()
 
 beforeEach(() => {
   harness = installBrowserMocks()
   useEditorStore.setState(useEditorStore.getInitialState(), true)
   useEditorStore.getState().replaceDoc(docWithClip())
+  useWorkspaceStore.setState(initialWorkspace, true)
   useCaptionDialogStore.setState({ open: false, request: 0 })
   vi.stubGlobal('Worker', class {})
   hookMock.mockReset()
@@ -103,6 +107,17 @@ describe('captions panel entry', () => {
 })
 
 describe('caption setup dialog', () => {
+  it('reveals the Media panel on the Captions tab when it opens', () => {
+    useWorkspaceStore.setState({
+      hidden: { ...defaultWorkspace().hidden, media: true },
+      libraryTab: 'project',
+    })
+    openDialogStore()
+    render(<CaptionGenerationDialog />)
+    expect(useWorkspaceStore.getState().hidden.media).toBe(false)
+    expect(useWorkspaceStore.getState().libraryTab).toBe('captions')
+  })
+
   it('renders the plain setup prompt with the measured size and privacy copy', () => {
     openDialogStore()
     render(<CaptionGenerationDialog />)

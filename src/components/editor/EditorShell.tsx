@@ -14,7 +14,6 @@ import { MediaBin } from './MediaBin'
 import { PreviewPanel } from './PreviewPanel'
 import { SourcePanel } from './SourcePanel'
 import { InspectorPanel } from './InspectorPanel'
-import { CaptionsPanel } from './CaptionsPanel'
 import { TimelinePanel } from './timeline/TimelinePanel'
 import { MarkerDialog } from './timeline/MarkerDialog'
 import { CaptionGenerationDialog } from './CaptionGenerationDialog'
@@ -60,16 +59,19 @@ import {
 import { disposeAll, syncFilmstrips } from '@/lib/editor/media/filmstrip-cache'
 import { toast } from '@/hooks/use-toast'
 
+const CAPTIONS_WORKSPACE_MEDIA_SIZE = 40
+
 /**
  * App shell — Premiere-style workspace layout:
  *
- *   menubar (top) · toolbar · [ (media | source | preview | inspector) over (timeline | captions) ] · status bar
+ *   menubar (top) · toolbar · [ (media | source | preview | inspector) over timeline ] · status bar
  *
  * Desktop (≥768px): every region is a resizable panel
  * (react-resizable-panels). Sizes persist to localStorage; the Window menu
  * and each panel header menu show/hide panels; double-clicking a resize handle
  * resets its neighbor. The inspector shares the top row, so the timeline spans
- * the full width below it. Mobile: fixed stacked layout (panels fall back to
+ * the full width below it. Captions live in the Media panel's tab strip, not in
+ * the bottom row. Mobile: fixed stacked layout (panels fall back to
  * their pre-workspace form). The status bar acts as the always-pinned footer of
  * the application.
  */
@@ -91,27 +93,38 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
   const resetWorkspace = useWorkspaceStore((s) => s.resetWorkspace)
   const upperRowPanelCount =
     Number(!hidden.media) + Number(!hidden.source) + Number(!hidden.preview)
-  const bottomRowPanelCount = Number(!hidden.timeline) + Number(!hidden.captions)
   const showUpperRow = !hidden.media || !hidden.preview || !hidden.source
   const showUpperArea = showUpperRow || !hidden.inspector
-  const showBottomArea = !hidden.timeline || !hidden.captions
+  const showBottomArea = !hidden.timeline
 
   // Imperative handles for "double-click handle → reset neighbor to default".
   const panelRefs = useRef<Partial<Record<PanelId, ImperativePanelHandle | null>>>({})
-  // The bottom group panel is a bare panel (no PanelShell chrome), so it
-  // carries its own ref: resetting the bottom height targets the group, not
-  // the timeline's width share inside it.
+  // The bottom row is a bare panel (no PanelShell chrome), so it carries its
+  // own ref: resetting the bottom height targets the row, while sizes.timeline
+  // keeps that row's vertical share.
   const bottomPanelRef = useRef<ImperativePanelHandle | null>(null)
   // Group refs feed the reset tracker's post-issue `getLayout()` reads, which
   // count an already-default layout that emits no onLayout change.
   const upperGroupRef = useRef<ImperativePanelGroupHandle | null>(null)
   const topRowGroupRef = useRef<ImperativePanelGroupHandle | null>(null)
-  const bottomGroupRef = useRef<ImperativePanelGroupHandle | null>(null)
   const verticalGroupRef = useRef<ImperativePanelGroupHandle | null>(null)
   const resetWriteRef = useRef(false)
+  // A Captions workspace apply persists the Media 40 share first and then
+  // resizes the mounted panel. While that is in flight the observer must not
+  // persist an intermediate layout (a Source hide or a Media remount).
+  const captionsWorkspaceRef = useRef(false)
+  const captionsWorkspaceFrameRef = useRef<number | null>(null)
 
   const registerRef = useCallback((id: PanelId, ref: ImperativePanelHandle | null) => {
     panelRefs.current[id] = ref
+  }, [])
+
+  const cancelCaptionsWorkspace = useCallback(() => {
+    if (captionsWorkspaceFrameRef.current !== null) {
+      cancelAnimationFrame(captionsWorkspaceFrameRef.current)
+      captionsWorkspaceFrameRef.current = null
+    }
+    captionsWorkspaceRef.current = false
   }, [])
 
   const issueResetResizes = useCallback((groups: ResetGroupId[]) => {
@@ -123,9 +136,6 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
     if (wanted.has('top') && (topRowGroupRef.current?.getLayout().length ?? 0) === 2) {
       panelRefs.current.inspector?.resize(PANEL_BOUNDS.inspector.default)
     }
-    if (wanted.has('bottom') && (bottomGroupRef.current?.getLayout().length ?? 0) === 2) {
-      panelRefs.current.captions?.resize(PANEL_BOUNDS.captions.default)
-    }
     if (wanted.has('vertical') && (verticalGroupRef.current?.getLayout().length ?? 0) === 2) {
       bottomPanelRef.current?.resize(PANEL_BOUNDS.timeline.default)
     }
@@ -135,7 +145,6 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
     (): Partial<Record<ResetGroupId, number[]>> => ({
       upper: upperGroupRef.current?.getLayout(),
       top: topRowGroupRef.current?.getLayout(),
-      bottom: bottomGroupRef.current?.getLayout(),
       vertical: verticalGroupRef.current?.getLayout(),
     }),
     [],
@@ -168,9 +177,10 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
       // Cancel on unmount: its timer and frame must not touch refs from a dead
       // tree.
       tracker.cancel()
+      cancelCaptionsWorkspace()
       resetTrackerRef.current = null
     }
-  }, [issueResetResizes, readResetLayouts])
+  }, [cancelCaptionsWorkspace, issueResetResizes, readResetLayouts])
 
   const resetPanel = useCallback(
     (id: PanelId) => {
@@ -179,10 +189,9 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
       if (id === 'timeline') return
       if ((id === 'media' || id === 'source') && upperRowPanelCount < 2) return
       if (id === 'inspector' && (!showUpperRow || hidden.inspector)) return
-      if (id === 'captions' && (hidden.timeline || hidden.captions)) return
       panelRefs.current[id]?.resize(bounds.default)
     },
-    [hidden.captions, hidden.inspector, hidden.timeline, showUpperRow, upperRowPanelCount],
+    [hidden.inspector, showUpperRow, upperRowPanelCount],
   )
 
   const resetBottomRow = useCallback(() => {
@@ -195,6 +204,7 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
   /** Window › Reset Workspace Layout: persist defaults, then let the tracker
    *  apply them to the live panels and wait for a post-issue layout per group. */
   const handleResetLayout = useCallback(() => {
+    cancelCaptionsWorkspace()
     resetWriteRef.current = true
     try {
       resetWorkspace()
@@ -202,7 +212,7 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
       resetWriteRef.current = false
     }
     resetTrackerRef.current?.begin()
-  }, [resetWorkspace])
+  }, [cancelCaptionsWorkspace, resetWorkspace])
 
   // Layout observers. Only persist while the measured panel is actually
   // rendered — otherwise group indices shift and would store the wrong panel.
@@ -240,23 +250,6 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
     [setSize, showBottomArea, showUpperArea],
   )
 
-  const handleBottomRowLayout = useCallback(
-    (layout: number[]) => {
-      const token = resetTrackerRef.current?.pendingToken() ?? null
-      if (token !== null) {
-        resetTrackerRef.current?.noteLayout(token, 'bottom', layout)
-        return
-      }
-      const bothVisible = !hidden.timeline && !hidden.captions
-      const entries: ExpectedPanelSlot[] = bothVisible
-        ? [{ index: 1, bounds: PANEL_BOUNDS.captions }]
-        : []
-      if (!isExpectedPanelLayout(layout, bottomRowPanelCount, entries)) return
-      if (bothVisible) setSize('captions', layout[1])
-    },
-    [bottomRowPanelCount, hidden.captions, hidden.timeline, setSize],
-  )
-
   const handleUpperRowLayout = useCallback(
     (layout: number[]) => {
       const token = resetTrackerRef.current?.pendingToken() ?? null
@@ -264,6 +257,9 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
         resetTrackerRef.current?.noteLayout(token, 'upper', layout)
         return
       }
+      // The Captions workspace writes Media 40 and then resizes the mounted
+      // panel; an intermediate remount or hide must not overwrite that share.
+      if (captionsWorkspaceRef.current) return
       // Without the preview's auto remainder the fixed panels normalize to the
       // full row, and a lone panel is forced to fill it. Neither value is the
       // user's chosen width, so persist nothing while the preview is hidden.
@@ -279,6 +275,36 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
     },
     [hidden.media, hidden.preview, hidden.source, setSize, upperRowPanelCount],
   )
+
+  /** Window › Captions Workspace: widen Media, hide Source, select Captions. */
+  const handleCaptionsWorkspace = useCallback(() => {
+    resetTrackerRef.current?.cancel()
+    cancelCaptionsWorkspace()
+    captionsWorkspaceRef.current = true
+    const workspace = useWorkspaceStore.getState()
+    // A hidden Media panel mounts from the persisted 40 share; resizing a
+    // handle from the old group would target a panel it no longer contains.
+    const mediaWasHidden = workspace.hidden.media
+    workspace.setHidden('source', true)
+    workspace.showCaptionsTab()
+    workspace.setSize('media', CAPTIONS_WORKSPACE_MEDIA_SIZE)
+    captionsWorkspaceFrameRef.current = requestAnimationFrame(() => {
+      captionsWorkspaceFrameRef.current = null
+      if (!captionsWorkspaceRef.current) return
+      const current = useWorkspaceStore.getState()
+      if (current.libraryTab !== 'captions' || current.hidden.media || mediaWasHidden) {
+        captionsWorkspaceRef.current = false
+        return
+      }
+      try {
+        panelRefs.current.media?.resize(CAPTIONS_WORKSPACE_MEDIA_SIZE)
+      } catch {
+        // The group can still be rebuilding from a just-hidden sibling. The
+        // persisted 40 is already in the store and applies on the next mount.
+      }
+      captionsWorkspaceRef.current = false
+    })
+  }, [cancelCaptionsWorkspace])
 
   // The initial doc never routes through installProject, so it must announce
   // itself here: without the shared hold, another tab could clean this
@@ -519,6 +545,7 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
       <MenuBar
         onOpenExport={() => setExportOpen(true)}
         onResetLayout={handleResetLayout}
+        onCaptionsWorkspace={handleCaptionsWorkspace}
         onOpenReleaseNotes={() => setReleaseNotesOpen(true)}
       />
       <Toolbar onOpenExport={() => setExportOpen(true)} />
@@ -582,9 +609,9 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
           </p>
         </div>
       ) : (
-        /* Root: top row (workspace | inspector) over the bottom row
-           (timeline | captions). The inspector shares the top row, so the
-           timeline spans the full width below it. */
+        /* Root: top row (workspace | inspector) over the timeline row. The
+           inspector shares the top row, so the timeline spans the full width
+           below it. Captions live in the Media panel's tab strip. */
         <ResizablePanelGroup
           direction="vertical"
           ref={verticalGroupRef}
@@ -732,16 +759,10 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
                 defaultSize={sizes.timeline}
                 className="min-h-0"
               >
-                {/* Bottom row: timeline | captions. The timeline fills the
-                    remainder horizontally (no defaultSize, like the preview
-                    upstairs); sizes.timeline keeps meaning the bottom group's
-                    vertical share. */}
-                <ResizablePanelGroup
-                  direction="horizontal"
-                  ref={bottomGroupRef}
-                  className="min-h-0"
-                  onLayout={handleBottomRowLayout}
-                >
+                {/* Bottom row: the timeline alone spans the full width. The
+                    caption cue list lives in the Media panel's tab strip, so
+                    sizes.timeline still means this group's vertical share. */}
+                <ResizablePanelGroup direction="horizontal" className="min-h-0">
                   {!hidden.timeline && (
                     <PanelShell
                       key="timeline"
@@ -752,28 +773,6 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
                       registerRef={registerRef}
                     >
                       <TimelinePanel />
-                    </PanelShell>
-                  )}
-                  {!hidden.timeline && !hidden.captions && (
-                    <HandleWithReset
-                      key="captions-handle"
-                      ariaLabel="Resize captions panel (double-click to reset)"
-                      onReset={() => resetPanel('captions')}
-                      onGestureStart={cancelPendingReset}
-                    />
-                  )}
-                  {!hidden.captions && (
-                    <PanelShell
-                      key="captions"
-                      id="captions"
-                      title="Captions"
-                      order={2}
-                      minSize={PANEL_BOUNDS.captions.min}
-                      maxSize={!hidden.timeline ? PANEL_BOUNDS.captions.max : undefined}
-                      defaultSize={hidden.timeline ? undefined : sizes.captions}
-                      registerRef={registerRef}
-                    >
-                      <CaptionsPanel />
                     </PanelShell>
                   )}
                 </ResizablePanelGroup>

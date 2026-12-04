@@ -27,6 +27,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { RecordingDialog } from '@/components/editor/RecordingDialog'
 import { ProjectItemsPanel } from '@/components/editor/ProjectItemsPanel'
+import { CaptionsPanel } from '@/components/editor/CaptionsPanel'
 import { Button } from '@/components/ui/button'
 import { StorageDialog } from '@/components/editor/StorageDialog'
 import { toast } from '@/hooks/use-toast'
@@ -46,6 +47,8 @@ import {
   relinkPatchFor,
 } from '@/lib/editor/project-io'
 import { useEditorStore, useStableDoc } from '@/lib/editor/store'
+import { useWorkspaceStore } from '@/lib/editor/workspace-store'
+import { LIBRARY_TABS, type LibraryTab } from '@/lib/editor/workspace'
 import type { MediaAsset } from '@/lib/editor/types'
 import { cn } from '@/lib/utils'
 
@@ -141,11 +144,18 @@ export function MediaBin({ className, heading = true }: { className?: string; he
 
   const mediaTabRef = useRef<HTMLButtonElement>(null)
   const projectTabRef = useRef<HTMLButtonElement>(null)
-  const [tab, setTab] = useState<'media' | 'project'>('media')
+  const captionsTabRef = useRef<HTMLButtonElement>(null)
+  const libraryTab = useWorkspaceStore((s) => s.libraryTab)
+  const setLibraryTab = useWorkspaceStore((s) => s.setLibraryTab)
 
-  const activateTab = (next: 'media' | 'project', focus = false) => {
-    setTab(next)
-    if (focus) (next === 'media' ? mediaTabRef.current : projectTabRef.current)?.focus()
+  const focusTab = (next: LibraryTab) => {
+    const ref = next === 'media' ? mediaTabRef : next === 'project' ? projectTabRef : captionsTabRef
+    ref.current?.focus()
+  }
+
+  const activateTab = (next: LibraryTab, focus = false) => {
+    setLibraryTab(next)
+    if (focus) focusTab(next)
   }
 
   // A native tablist: arrows move focus and activate (automatic activation),
@@ -158,12 +168,15 @@ export function MediaBin({ className, heading = true }: { className?: string; he
     }
     if (e.key === 'End') {
       e.preventDefault()
-      activateTab('project', true)
+      activateTab('captions', true)
       return
     }
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     e.preventDefault()
-    activateTab(tab === 'media' ? 'project' : 'media', true)
+    const index = LIBRARY_TABS.indexOf(libraryTab)
+    const step = e.key === 'ArrowRight' ? 1 : -1
+    const next = LIBRARY_TABS[(index + step + LIBRARY_TABS.length) % LIBRARY_TABS.length]!
+    activateTab(next, true)
   }
 
   return (
@@ -171,21 +184,21 @@ export function MediaBin({ className, heading = true }: { className?: string; he
       aria-label="Media bin"
       className={cn('flex min-h-0 flex-col bg-card', className)}
       onDragOver={(e) => {
-        // Suppress the browser's file-navigation default on BOTH tabs; only
+        // Suppress the browser's file-navigation default on every tab; only
         // the Media tab treats the drop as an import.
         e.preventDefault()
-        if (tab === 'media') e.dataTransfer.dropEffect = 'copy'
+        if (libraryTab === 'media') e.dataTransfer.dropEffect = 'copy'
       }}
       onDrop={(e) => {
         e.preventDefault()
-        if (tab !== 'media') return
+        if (libraryTab !== 'media') return
         if (e.dataTransfer.files.length) void importFiles(e.dataTransfer.files)
       }}
     >
       <div
         role="tablist"
-        aria-label="Media and project"
-        className="flex items-center gap-1 px-3 pt-2"
+        aria-label="Library tabs"
+        className="flex items-center gap-1 overflow-x-auto px-2 pt-2"
         onKeyDown={onTabKeyDown}
       >
         <Button
@@ -193,12 +206,12 @@ export function MediaBin({ className, heading = true }: { className?: string; he
           type="button"
           role="tab"
           id="media-bin-tab-media"
-          aria-selected={tab === 'media'}
+          aria-selected={libraryTab === 'media'}
           aria-controls="media-bin-panel-media"
-          tabIndex={tab === 'media' ? 0 : -1}
+          tabIndex={libraryTab === 'media' ? 0 : -1}
           size="sm"
-          variant={tab === 'media' ? 'secondary' : 'ghost'}
-          className="h-7 text-xs"
+          variant={libraryTab === 'media' ? 'secondary' : 'ghost'}
+          className="h-7 shrink-0 px-2 text-xs"
           onClick={() => activateTab('media')}
         >
           Media
@@ -208,15 +221,30 @@ export function MediaBin({ className, heading = true }: { className?: string; he
           type="button"
           role="tab"
           id="media-bin-tab-project"
-          aria-selected={tab === 'project'}
+          aria-selected={libraryTab === 'project'}
           aria-controls="media-bin-panel-project"
-          tabIndex={tab === 'project' ? 0 : -1}
+          tabIndex={libraryTab === 'project' ? 0 : -1}
           size="sm"
-          variant={tab === 'project' ? 'secondary' : 'ghost'}
-          className="h-7 text-xs"
+          variant={libraryTab === 'project' ? 'secondary' : 'ghost'}
+          className="h-7 shrink-0 px-2 text-xs"
           onClick={() => activateTab('project')}
         >
           Project
+        </Button>
+        <Button
+          ref={captionsTabRef}
+          type="button"
+          role="tab"
+          id="media-bin-tab-captions"
+          aria-selected={libraryTab === 'captions'}
+          aria-controls="media-bin-panel-captions"
+          tabIndex={libraryTab === 'captions' ? 0 : -1}
+          size="sm"
+          variant={libraryTab === 'captions' ? 'secondary' : 'ghost'}
+          className="h-7 shrink-0 px-2 text-xs"
+          onClick={() => activateTab('captions')}
+        >
+          Captions
         </Button>
       </div>
 
@@ -224,8 +252,8 @@ export function MediaBin({ className, heading = true }: { className?: string; he
         role="tabpanel"
         id="media-bin-panel-media"
         aria-labelledby="media-bin-tab-media"
-        hidden={tab !== 'media'}
-        className={cn('min-h-0 flex-1 flex-col', tab === 'media' ? 'flex' : 'hidden')}
+        hidden={libraryTab !== 'media'}
+        className={cn('min-h-0 flex-1 flex-col', libraryTab === 'media' ? 'flex' : 'hidden')}
       >
         <div
           className={cn('flex items-center justify-between gap-2 px-3 py-2', heading && 'border-b')}
@@ -345,11 +373,23 @@ export function MediaBin({ className, heading = true }: { className?: string; he
         role="tabpanel"
         id="media-bin-panel-project"
         aria-labelledby="media-bin-tab-project"
-        hidden={tab !== 'project'}
-        className={cn('min-h-0 flex-1 flex-col', tab === 'project' ? 'flex' : 'hidden')}
+        hidden={libraryTab !== 'project'}
+        className={cn('min-h-0 flex-1 flex-col', libraryTab === 'project' ? 'flex' : 'hidden')}
       >
         <div className="editor-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-2">
           <ProjectItemsPanel />
+        </div>
+      </div>
+
+      <div
+        role="tabpanel"
+        id="media-bin-panel-captions"
+        aria-labelledby="media-bin-tab-captions"
+        hidden={libraryTab !== 'captions'}
+        className={cn('min-h-0 flex-1 flex-col', libraryTab === 'captions' ? 'flex' : 'hidden')}
+      >
+        <div id="panel-captions" className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <CaptionsPanel />
         </div>
       </div>
     </aside>

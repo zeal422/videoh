@@ -73,7 +73,12 @@ describe('menubar version label', () => {
 
   it('shows the running version as a static muted label at the right edge', () => {
     render(
-      <MenuBar onOpenExport={() => {}} onResetLayout={() => {}} onOpenReleaseNotes={() => {}} />,
+      <MenuBar
+        onOpenExport={() => {}}
+        onResetLayout={() => {}}
+        onCaptionsWorkspace={() => {}}
+        onOpenReleaseNotes={() => {}}
+      />,
     )
     const label = screen.getByTestId('menubar-version')
     const right = screen.getByTestId('menubar-right')
@@ -95,7 +100,12 @@ describe('menubar version label', () => {
 
   it('renders the videoh wordmark as a link outside the menubar', () => {
     render(
-      <MenuBar onOpenExport={() => {}} onResetLayout={() => {}} onOpenReleaseNotes={() => {}} />,
+      <MenuBar
+        onOpenExport={() => {}}
+        onResetLayout={() => {}}
+        onCaptionsWorkspace={() => {}}
+        onOpenReleaseNotes={() => {}}
+      />,
     )
     const wordmark = screen.getByTestId('editor-wordmark')
     const menubar = screen.getByRole('menubar')
@@ -152,7 +162,12 @@ describe('menubar checkbox semantics', () => {
 
   function renderBar() {
     render(
-      <MenuBar onOpenExport={() => {}} onResetLayout={() => {}} onOpenReleaseNotes={() => {}} />,
+      <MenuBar
+        onOpenExport={() => {}}
+        onResetLayout={() => {}}
+        onCaptionsWorkspace={() => {}}
+        onOpenReleaseNotes={() => {}}
+      />,
     )
   }
 
@@ -218,7 +233,12 @@ describe('menubar Add Edit (0.20.0)', () => {
 
   function renderBar() {
     render(
-      <MenuBar onOpenExport={() => {}} onResetLayout={() => {}} onOpenReleaseNotes={() => {}} />,
+      <MenuBar
+        onOpenExport={() => {}}
+        onResetLayout={() => {}}
+        onCaptionsWorkspace={() => {}}
+        onOpenReleaseNotes={() => {}}
+      />,
     )
   }
 
@@ -289,7 +309,12 @@ describe('sequence settings dialog', () => {
 
   function renderBar() {
     render(
-      <MenuBar onOpenExport={() => {}} onResetLayout={() => {}} onOpenReleaseNotes={() => {}} />,
+      <MenuBar
+        onOpenExport={() => {}}
+        onResetLayout={() => {}}
+        onCaptionsWorkspace={() => {}}
+        onOpenReleaseNotes={() => {}}
+      />,
     )
   }
 
@@ -393,7 +418,12 @@ describe('appearance dialog', () => {
 
   it('opens from View and applies the selected palette', async () => {
     render(
-      <MenuBar onOpenExport={() => {}} onResetLayout={() => {}} onOpenReleaseNotes={() => {}} />,
+      <MenuBar
+        onOpenExport={() => {}}
+        onResetLayout={() => {}}
+        onCaptionsWorkspace={() => {}}
+        onOpenReleaseNotes={() => {}}
+      />,
     )
     await userEvent.setup().click(screen.getByText('View'))
     await userEvent.setup().click(screen.getByText('Appearance…'))
@@ -485,7 +515,12 @@ describe('menubar fullscreen button', () => {
   function KeyboardHarness() {
     useEditorKeyboard(() => {})
     return (
-      <MenuBar onOpenExport={() => {}} onResetLayout={() => {}} onOpenReleaseNotes={() => {}} />
+      <MenuBar
+        onOpenExport={() => {}}
+        onResetLayout={() => {}}
+        onCaptionsWorkspace={() => {}}
+        onOpenReleaseNotes={() => {}}
+      />
     )
   }
 
@@ -501,7 +536,12 @@ describe('menubar fullscreen button', () => {
         {withKeyboard ? (
           <KeyboardHarness />
         ) : (
-          <MenuBar onOpenExport={() => {}} onResetLayout={() => {}} onOpenReleaseNotes={() => {}} />
+          <MenuBar
+            onOpenExport={() => {}}
+            onResetLayout={() => {}}
+            onCaptionsWorkspace={() => {}}
+            onOpenReleaseNotes={() => {}}
+          />
         )}
         {withToaster && <Toaster />}
       </>,

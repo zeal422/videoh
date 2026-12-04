@@ -14,7 +14,7 @@
  *    state logic against regressions.
  */
 
-import type { PanelId } from './workspace'
+import type { LibraryTab, PanelId } from './workspace'
 import { CURRENT_VERSION } from '../releases'
 
 export type MenuId =
@@ -81,6 +81,7 @@ export type MenuActionId =
   | 'window.toggleInspector'
   | 'window.toggleTimeline'
   | 'window.toggleCaptions'
+  | 'window.captionsWorkspace'
   | 'window.resetLayout'
   | 'help.shortcuts'
   | 'help.releaseNotes'
@@ -148,6 +149,8 @@ export interface MenuContext {
   canAddMarker: boolean
   /** True = the panel is currently closed (Window menu checkboxes). */
   panelHidden: Record<PanelId, boolean>
+  /** Active left-library tab (Window > Captions checks only the Captions tab). */
+  libraryTab: LibraryTab
   /** True when the layout differs from the default (hidden or resized). */
   workspaceDirty: boolean
   /**
@@ -672,7 +675,16 @@ export const MENU_SPECS: MenuSpec[] = [
         label: 'Captions',
         action: 'window.toggleCaptions',
         enabled: (ctx) => !ctx.isMobile,
-        checked: (ctx) => !ctx.panelHidden.captions,
+        // Checked means the library is open on its Captions tab, so the
+        // checkbox and the visible cue list cannot disagree.
+        checked: (ctx) => !ctx.panelHidden.media && ctx.libraryTab === 'captions',
+      },
+      {
+        id: 'window.captionsWorkspace',
+        kind: 'item',
+        label: 'Captions Workspace',
+        action: 'window.captionsWorkspace',
+        enabled: (ctx) => !ctx.isMobile,
       },
       { id: 'window.sep1', kind: 'separator' },
       {

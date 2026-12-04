@@ -246,6 +246,17 @@ describe('media pool layout + dedup wiring', () => {
     expect(bin).toMatch(/'flex min-h-0 flex-col bg-card'/)
   })
 
+  it('hosts the cue list in a third library tab with the captions panel id', () => {
+    const bin = read('src/components/editor/MediaBin.tsx')
+    expect(bin).toMatch(/id="media-bin-tab-captions"/)
+    expect(bin).toMatch(/id="media-bin-panel-captions"/)
+    expect(bin).toMatch(/id="panel-captions"/)
+    expect(bin).toMatch(/<CaptionsPanel \/>/)
+    expect(bin).toMatch(/LIBRARY_TABS/)
+    // One cue view only: the shell no longer imports the panel.
+    expect(read('src/components/editor/EditorShell.tsx')).not.toMatch(/CaptionsPanel/)
+  })
+
   it('keeps both relink sites on the shared patch helper', () => {
     // One field list for the bin's manual relink and the import auto-relink: a
     // hand-rolled list once dropped `file`, which silently removes the media

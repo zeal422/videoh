@@ -15,8 +15,12 @@
 import { isAnimatableProperty } from './keyframes'
 import type { KeyframeProperty } from './types'
 
-export type PanelId = 'media' | 'preview' | 'source' | 'inspector' | 'timeline' | 'captions'
-export type PanelSizeId = 'media' | 'source' | 'inspector' | 'timeline' | 'captions'
+export type PanelId = 'media' | 'preview' | 'source' | 'inspector' | 'timeline'
+export type PanelSizeId = 'media' | 'source' | 'inspector' | 'timeline'
+/** Left library tab. The Captions cue list is a tab, not a panel. */
+export type LibraryTab = 'media' | 'project' | 'captions'
+
+export const LIBRARY_TABS: readonly LibraryTab[] = ['media', 'project', 'captions']
 
 export interface PanelInfo {
   id: PanelId
@@ -30,7 +34,6 @@ export const PANELS: PanelInfo[] = [
   { id: 'source', title: 'Source Monitor' },
   { id: 'inspector', title: 'Inspector' },
   { id: 'timeline', title: 'Timeline' },
-  { id: 'captions', title: 'Captions' },
 ]
 
 export const PANEL_IDS: PanelId[] = PANELS.map((p) => p.id)
@@ -50,7 +53,6 @@ export const PANEL_BOUNDS: Record<PanelSizeId, PanelBounds> = {
   source: { default: 24, min: 14, max: 44 },
   inspector: { default: 26, min: 16, max: 46 },
   timeline: { default: 50, min: 15, max: 72 },
-  captions: { default: 24, min: 15, max: 45 },
 }
 
 export interface WorkspaceState {
@@ -59,9 +61,10 @@ export interface WorkspaceState {
     source: number
     inspector: number
     timeline: number
-    captions: number
   }
   hidden: Record<PanelId, boolean>
+  /** Active left-library tab. Persisted with the layout, defaults to Media. */
+  libraryTab: LibraryTab
   /**
    * Inspector keyframe graph height per property, in CSS pixels (0.18.0).
    * UI state only: it must never enter the Doc or the undo history.
@@ -83,7 +86,6 @@ export function defaultWorkspace(): WorkspaceState {
       source: PANEL_BOUNDS.source.default,
       inspector: PANEL_BOUNDS.inspector.default,
       timeline: PANEL_BOUNDS.timeline.default,
-      captions: PANEL_BOUNDS.captions.default,
     },
     hidden: {
       media: false,
@@ -91,8 +93,8 @@ export function defaultWorkspace(): WorkspaceState {
       source: false,
       inspector: false,
       timeline: false,
-      captions: false,
     },
+    libraryTab: 'media',
     keyframeGraphHeights: {},
   }
 }
@@ -103,6 +105,10 @@ function clamp(value: number, min: number, max: number): number {
 
 function asBool(value: unknown): boolean {
   return value === true
+}
+
+function asLibraryTab(value: unknown): LibraryTab {
+  return value === 'media' || value === 'project' || value === 'captions' ? value : 'media'
 }
 
 function sanitizePanelIdSet(raw: unknown, panelIds: PanelId[]): Record<PanelId, boolean> {
@@ -123,7 +129,8 @@ export function sanitizeWorkspace(raw: unknown): WorkspaceState {
   const obj = raw as Record<string, unknown>
 
   // Only known panel sizes are read; unknown keys are ignored (forward compat).
-  const sizeKeys: PanelSizeId[] = ['media', 'source', 'inspector', 'timeline', 'captions']
+  // A legacy `captions` key from before 0.32.1 is unknown and drops.
+  const sizeKeys: PanelSizeId[] = ['media', 'source', 'inspector', 'timeline']
   const sizes = { ...fallback.sizes }
   for (const key of sizeKeys) {
     const value = (obj.sizes as Record<string, unknown> | null)?.[key]
@@ -147,6 +154,7 @@ export function sanitizeWorkspace(raw: unknown): WorkspaceState {
   return {
     sizes,
     hidden: sanitizePanelIdSet(obj.hidden, panelIds),
+    libraryTab: asLibraryTab(obj.libraryTab),
     keyframeGraphHeights: heights,
   }
 }
@@ -186,6 +194,12 @@ export function saveWorkspace(
 /** Immutable update helper: show/hide a panel (Window menu / panel menu). */
 export function withHidden(state: WorkspaceState, id: PanelId, hidden: boolean): WorkspaceState {
   return { ...state, hidden: { ...state.hidden, [id]: hidden } }
+}
+
+/** Immutable update helper: switch the left library tab. */
+export function withLibraryTab(state: WorkspaceState, tab: LibraryTab): WorkspaceState {
+  if (state.libraryTab === tab) return state
+  return { ...state, libraryTab: tab }
 }
 
 /** Immutable update helper: store a panel size observed from the layout engine. */
@@ -241,7 +255,7 @@ export function isExpectedPanelLayout(
   return true
 }
 
-export type ResetGroupId = 'upper' | 'top' | 'bottom' | 'vertical'
+export type ResetGroupId = 'upper' | 'top' | 'vertical'
 
 export interface ResetGroupSpec {
   id: ResetGroupId
@@ -260,7 +274,6 @@ export const RESET_GROUP_SPECS: readonly ResetGroupSpec[] = [
     ],
   },
   { id: 'top', expectedLength: 2, entries: [{ index: 1, bounds: PANEL_BOUNDS.inspector }] },
-  { id: 'bottom', expectedLength: 2, entries: [{ index: 1, bounds: PANEL_BOUNDS.captions }] },
   { id: 'vertical', expectedLength: 2, entries: [{ index: 1, bounds: PANEL_BOUNDS.timeline }] },
 ]
 

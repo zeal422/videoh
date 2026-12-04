@@ -99,7 +99,7 @@ src/components/
 │   ├── PanelMenu.tsx             #   header Close Panel menu + DOM-order focus handoff
 │   ├── NamedSlider.tsx           #   slider wrapper that names the thumb
 │   ├── Toolbar.tsx               #   tools, history, tracks, save/open, export
-│   ├── MediaBin.tsx              #   Media/Project tabs, import, relink, drag source, bin row selection
+│   ├── MediaBin.tsx              #   Media/Project/Captions tabs, import, relink, drag source, bin row selection
 │   ├── ProjectItemsPanel.tsx     #   Project tab: generated text/shape/compound rows, select and seek
 │   ├── SourcePanel.tsx           #   source monitor: preview, transport, mark In/Out
 │   ├── PreviewPanel.tsx          #   program monitor + transport + click-select, snapping, text drag, gizmo, overlays
@@ -116,7 +116,7 @@ src/components/
 │   ├── effect-controls/
 │   │   ├── EffectControlsPanel.tsx   # keyframes, graph, audio shaping, speed/reverse
 │   │   └── AppliedEffectsSection.tsx # effect stack, picker, matte/keyer controls
-│   ├── CaptionsPanel.tsx         #   captions: cue list, SRT import/export, VTT export, New Cue, Generate entry
+│   ├── CaptionsPanel.tsx         #   Captions tab: cue list, SRT import/export, VTT export, New Cue, Generate entry
 │   ├── CaptionGenerationDialog.tsx # shell-level setup/generate dialog: 107 MB prompt, ready, progress, remove
 │   ├── StatusBar.tsx             #   pinned footer
 │   ├── ExportDialog.tsx          #   export: quality, progress, preview, download
@@ -208,8 +208,8 @@ src/lib/editor/
 ├── store.ts              # zustand store: doc, history, transients, selection, playhead, zoom
 ├── serialization.ts      # .veproj.json v9 (v1 to v8 still load): serialize / parse / hydrate, fonts, shapes, stretch, media content hash
 ├── persistence.ts        # debounced localStorage autosave; readValidAutosave returns a typed PendingRestore
-├── workspace.ts          # panel + keyframe-graph layout state (pure)
-├── workspace-store.ts    # zustand wrapper over workspace.ts (layout + graph heights)
+├── workspace.ts          # panel + keyframe-graph layout state and the persisted library tab (pure)
+├── workspace-store.ts    # zustand wrapper over workspace.ts (layout, library tab, graph heights)
 ├── theme.ts              # appearance palette ids/labels + preference read/write (pure)
 ├── menus.ts              # menu bar model (pure)
 ├── project-io.ts         # save claim, open/rehydrate, import-media, bundle export/import, and the one install path; holds the project lock
@@ -265,7 +265,7 @@ src/lib/editor/
 │   ├── offline.ts        # pure frame/audio export plan + gain/crossfade schedules (Node-testable)
 │   ├── options.ts        # pure container matrix, output bounds/bitrate, contain fit (Node-testable)
 │   └── mp4.ts            # WebCodecs export pipeline: MP4/MOV/MKV/WAV/MP3/M4A + downloadBlob
-└── __tests__/            # 146 test files (4324 tests) in `src/lib/editor/__tests__/`: see testing.md
+└── __tests__/            # 146 test files (4338 tests) in `src/lib/editor/__tests__/`: see testing.md
     └── mocks/
         └── browser-mocks.ts   # FakeAudioContext / media elements / canvas / presented-frame queue
 ```

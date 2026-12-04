@@ -82,8 +82,8 @@ function baseCtx(overrides: Partial<MenuContext> = {}): MenuContext {
       source: false,
       inspector: false,
       timeline: false,
-      captions: false,
     },
+    libraryTab: 'media',
     workspaceDirty: false,
     isMobile: false,
     ...overrides,
@@ -202,7 +202,7 @@ describe('menu structure (Premiere Pro–style)', () => {
     expect(itemOf('Sequence', 'sequence.settings').action).toBe('sequence.settings')
   })
 
-  it('Window menu toggles all six workspace panels + reset', () => {
+  it('Window menu toggles five panels, the Captions tab, and reset', () => {
     const menu = findMenu('Window')
     const toggles = menu.items.filter((i) => i.kind === 'checkbox')
     expect(toggles.map((i) => i.action)).toEqual([
@@ -214,6 +214,8 @@ describe('menu structure (Premiere Pro–style)', () => {
       'window.toggleCaptions',
     ])
     expect(itemOf('Window', 'window.source').label).toBe('Source Monitor')
+    expect(itemOf('Window', 'window.captions').label).toBe('Captions')
+    expect(itemOf('Window', 'window.captionsWorkspace').action).toBe('window.captionsWorkspace')
     expect(itemOf('Window', 'window.reset').action).toBe('window.resetLayout')
   })
 
@@ -373,7 +375,7 @@ describe('menu state resolution (buildMenus)', () => {
       source: true,
     }
     const ctx = baseCtx({
-      panelHidden: { ...defaultWorkspace().hidden, ...hiddenPanels } as MenuContext['panelHidden'],
+      panelHidden: { ...defaultWorkspace().hidden, ...hiddenPanels },
     })
     const window = buildMenus(ctx).find((m) => m.spec.id === 'window')!
     expect(window.items.find((i) => i.spec.id === 'window.media')!.checked).toBe(false)
@@ -381,7 +383,24 @@ describe('menu state resolution (buildMenus)', () => {
     expect(window.items.find((i) => i.spec.id === 'window.source')!.checked).toBe(false)
     expect(window.items.find((i) => i.spec.id === 'window.preview')!.checked).toBe(true)
     expect(window.items.find((i) => i.spec.id === 'window.timeline')!.checked).toBe(true)
-    expect(window.items.find((i) => i.spec.id === 'window.captions')!.checked).toBe(true)
+  })
+
+  it('Window > Captions checks only when Media is visible and its tab is active', () => {
+    const captionsItem = (ctx: MenuContext) =>
+      buildMenus(ctx)
+        .find((m) => m.spec.id === 'window')!
+        .items.find((i) => i.spec.id === 'window.captions')!
+    expect(captionsItem(baseCtx()).checked).toBe(false)
+    expect(captionsItem(baseCtx({ libraryTab: 'captions' })).checked).toBe(true)
+    // A hidden library wins: the queued tab must not claim to be on screen.
+    expect(
+      captionsItem(
+        baseCtx({
+          libraryTab: 'captions',
+          panelHidden: { ...defaultWorkspace().hidden, media: true },
+        }),
+      ).checked,
+    ).toBe(false)
   })
 
   it('Window panel toggles disable on mobile (no workspace panels there)', () => {
@@ -413,7 +432,6 @@ describe('menu state resolution (buildMenus)', () => {
           source: false,
           inspector: false,
           timeline: false,
-          captions: false,
         },
         workspaceDirty: true,
       }),

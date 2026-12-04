@@ -20,8 +20,8 @@ Stable hooks used across flows and tests:
 - `[data-lane-kind]` on each lane and `[data-track-row]` on the newly inserted row
 - `[data-drop-blocked="true"]` — a lane marked as an illegal drop target for the duration of a drag
 - `[data-timeline-scroll]` — the timeline's scroll container
-- Panel ids `panel-media`, `panel-source`, `panel-preview`, `panel-inspector`, `panel-timeline`,
-  `panel-captions`
+- Panel ids `panel-media`, `panel-source`, `panel-preview`, `panel-inspector`, `panel-timeline`; the
+  `panel-captions` host is the Media panel's Captions tab, not a bottom-row panel
 - `[data-testid="source-panel"]` (with `data-selected-asset`), `[data-testid="source-preview"]`,
   `[data-testid="source-image"]` (stills), `[data-testid="source-time"]`, `[data-testid="source-mark-in"]`,
   `[data-testid="source-mark-out"]`, `[data-testid="source-clear"]`, `[data-testid="source-span"]`
@@ -482,7 +482,13 @@ Stable hooks used across flows and tests:
 
 ## Captions
 
-- **SRT import.** The Captions panel's Import SRT reads a `.srt` file, parses
+The cue list is the third tab in the Media panel (`Media | Project | Captions`), so the timeline
+spans the full bottom row and the Inspector stays beside the list. `Window > Captions` toggles the
+tab (checked only when Media is visible and the tab is active); `Window > Captions Workspace` sets
+Media to 40 percent, hides the Source monitor, and selects the tab; Reset restores the five panels
+and the Media tab. On desktop, opening the Generate Captions dialog reveals the tab as well.
+
+- **SRT import.** The Captions tab's Import SRT reads a `.srt` file, parses
   it (malformed cues skip with a count), and stamps one flagged text clip per
   cue on a first-free `Captions` track in one undo step. A file with zero
   valid cues, or an unreadable file, toasts a refusal and writes nothing.
@@ -523,7 +529,8 @@ Stable hooks used across flows and tests:
   sends it to a module worker. Download and warmup progress are announced;
   Cancel terminates the worker and changes neither the document nor history.
   The dialog is mounted in the editor shell, so the clip context menu and
-  the Sequence menu open it even when the Captions panel is closed or absent.
+  the Sequence menu open it even when the library is closed; on desktop,
+  opening it reveals the Media panel on the Captions tab.
 - **Insertion.** The pure parser validates every model chunk, resolves open
   ends, merges overlaps, and groups words into at most two lines and six
   seconds. Cue overflow coalesces to 2,000 cues rather than truncating text.
@@ -537,11 +544,11 @@ Stable hooks used across flows and tests:
   through the shared text draw, with no visibility toggle in this release.
   Below 768 px the shell mounts a fixed compact layout with no workspace
   panel system (the menu bar, toolbar, export dialog and status bar still
-  render, but the Source and Captions panels are not mounted and the Window
-  visibility toggles render disabled). The setup dialog is still mounted at
-  the shell root, so the clip menu and Sequence menu open it and generated
-  cues land on the timeline; SRT import, SRT/VTT export and New Cue remain
-  desktop-panel actions.
+  render; the compact Media bin is CSS-hidden, the Source panel is not mounted,
+  and the Window visibility toggles render disabled). The setup dialog is still
+  mounted at the shell root, so the clip menu and Sequence menu open it and
+  generated cues land on the timeline; SRT import, SRT/VTT export and New Cue
+  remain desktop-panel actions.
 
 ## Layers, opacity, and playback
 
@@ -1186,7 +1193,7 @@ Stable hooks used across flows and tests:
 
 - Every panel is resizable and closable. Each desktop panel header offers a `Close Panel` menu, and
   the Window menu restores a closed panel. Closing the last panel in a row unmounts that row and
-  returns its space to the other row; closing all six shows the empty-workspace recovery prompt.
+  returns its space to the other row; closing all five shows the empty-workspace recovery prompt.
   Sizes and visibility persist across sessions (`src/lib/editor/workspace.ts`), and a corrupt stored
   layout is sanitized instead of crashing. A legacy `collapsed` payload is ignored.
 - The menu bar mirrors Premiere Pro's menus with **no dead items** and **no fake shortcuts**: item

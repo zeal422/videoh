@@ -276,10 +276,10 @@ them:
 - **Responsive shell.** At ≥768 px the shell is the resizable panel workspace; below 768 px it falls
   back to a fixed stacked layout. Panel sizes and visibility persist via `workspace.ts`. Every
   desktop panel header carries a panel menu with `Close Panel`; the Window menu restores it. A solo
-  group fills its row, and the empty state replaces the workspace when all six panels are closed.
+  group fills its row, and the empty state replaces the workspace when all five panels are closed.
   Double-click a resize handle to reset its neighbor, or use Window > Reset Workspace Layout; the
   action is enabled whenever the layout deviates from the default.
-- **The Source monitor is one of the six workspace panels** (`panel-source`, the upper row is
+- **The Source monitor is one of the five workspace panels** (`panel-source`, the upper row is
   `media | source | preview`), built like the inspector: a `PanelShell` plus a `HandleWithReset`
   inside the upper `ResizablePanelGroup`. The Source Monitor sits before the Program Monitor because
   the preview is the row's auto-sized remainder; the observer maps Media and Source by their visible
@@ -291,17 +291,18 @@ them:
   singleton `<video data-testid="source-preview">`; a still renders as
   `<img data-testid="source-image">` inside the same `aspect-video` black host instead, because a
   `<video>` cannot decode a PNG (left alone it showed a black box with a demuxer error).
-- **The bottom row is timeline plus captions, below the top row.** The Captions panel docks
-  to the right of the timeline (`panel-captions`, same flex chain as every other panel). The timeline
-  fills the horizontal remainder with no stored width (like the Program Monitor upstairs); only the
-  captions width persists, capped at 45 while both panels share the row, while `sizes.timeline` keeps
-  meaning the bottom group's vertical share (15 to 72 while both rows are visible). Solo rows fill.
-  The inspector shares the top row with the workspace, so the bottom row spans the full width below
-  it. It follows the flex-chain rule above.
+- **The bottom row is the timeline alone.** The timeline spans the full width under the top row, and
+  `sizes.timeline` keeps the bottom group's vertical share (15 to 72 while both rows are visible).
+  The Captions cue list is a third tab in the Media panel (`Media | Project | Captions`, with
+  `panel-captions` on the tab host) instead of a bottom-row panel, so the Inspector and the cue list
+  can be visible together and the timeline never narrows. The tab strip is compact and horizontally
+  scrollable at the 12 percent Media minimum; `Window > Captions Workspace` sets Media 40 and hides
+  Source for comfortable editing. It follows the flex-chain rule above.
 - **Reference geometry.** The desktop panel tree is `(media | source | preview | inspector) over
-(timeline | captions)`, with the inspector in the top row. Panel defaults are `PANEL_BOUNDS` shares
+timeline`, with the inspector in the top row. Panel defaults are `PANEL_BOUNDS` shares
   of their own group: media 32 (about 24% of the full viewport beside the 26% inspector), source 24,
-  inspector 26 (top row), timeline 50 (stacked workspace height), captions 24. The Program Monitor
+  inspector 26 (top row), timeline 50 (stacked workspace height). The Captions tab has no stored
+  size; the default tab is Media, and the Captions workspace uses a 40 percent Media share. The Program Monitor
   uses the same 28px `PanelShell` header as the other panels, with its canvas, scopes, and transport
   inside `PreviewPanel`.
   Track rows are 44px video, 40px audio, and 36px text, with a 168px sticky header. The header holds

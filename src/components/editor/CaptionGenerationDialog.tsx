@@ -109,7 +109,7 @@ export function CaptionGenerationDialog() {
     if (!open) return
     generationRef.current.open()
     generationRef.current.checkEngine()
-    useWorkspaceStore.getState().setHidden('captions', false)
+    useWorkspaceStore.getState().showCaptionsTab()
   }, [open, request])
 
   useEffect(() => {

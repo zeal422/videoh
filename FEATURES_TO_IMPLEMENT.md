@@ -1,6 +1,6 @@
 # Features to implement
 
-A working checklist of editor capabilities. `[x]` means shipped, `[ ]` means open. The detailed sections below cover the open work and keep shipped context. This is a planning document, not a commitment or a release plan. It was written against `v0.31.4` on 2026-12-01 and updated for the `v0.32.0` caption MVP.
+A working checklist of editor capabilities. `[x]` means shipped, `[ ]` means open. The detailed sections below cover the open work and keep shipped context. This is a planning document, not a commitment or a release plan. It was written against `v0.31.4` on 2026-12-01 and updated for the `v0.32.1` captions left-dock patch.
 
 The analysis is based on the current code, not only on the roadmap. Each item names the existing surface it would extend, so the work can start without another survey.
 
@@ -25,10 +25,10 @@ Check an item only when it ships. The priority table and sections below explain 
 
 ## Where the codebase is now
 
-- Branch `updates`, one commit past tag `v0.31.3`, with the `v0.32.0` caption MVP in the working tree.
-- 146 test files and 4,324 tests. Documented coverage is 98.92 statements, 98.54 branches, 98.75 functions, and 99.39 lines against a 98.5 floor.
+- Branch `updates`; the v0.32.0 caption MVP is committed and the v0.32.1 captions left-dock patch is in the working tree.
+- 146 test files and 4,338 tests. Documented coverage is 98.92 statements, 98.54 branches, 98.75 functions, and 99.39 lines against a 98.5 floor.
 - The browser battery is 75 steps. The project format is version 9.
-- The latest release adds on-device auto captions; the rest of the list below is workflow, organization, and text-based editing work.
+- The latest patch moves the cue list into the Media panel's Captions tab; the v0.32.0 release added on-device auto captions. The rest of the list below is workflow, organization, and text-based editing work.
 - The Premiere gap tiers in `ROADMAP.md` are marked complete. What remains there is a short list of deliberate non-goals.
 
 The editing core is strong: multi-track timeline, links, compound clips, effects and keyframes, text and captions, on-device auto captions, recording, offline MP4 export, durable media, and project bundles. The missing pieces are workflow, organization, and text-based editing around that core.
@@ -39,7 +39,7 @@ Keep these in mind when scoping new work. The gaps below are real, but most of t
 
 - **Timeline editing:** selection, razor, ripple trim, slip, pen, multi-select, marquee, track targeting, ripple delete, close gaps, join clips, insert and overwrite placement, and three-point editing.
 - **Effects and color:** transitions, opacity, blend modes, crop, chroma key, track mattes, motion blur, easing, grading, scopes, and LUTs.
-- **Text and captions:** styled text, fonts, text presets, shapes, stickers, SRT import, a Captions panel, SRT/VTT download, and on-device auto captions.
+- **Text and captions:** styled text, fonts, text presets, shapes, stickers, SRT import, a Captions tab in the Media panel, SRT/VTT download, and on-device auto captions.
 - **Audio:** per-clip gain, pan, EQ, compressor, denoise, volume automation, auto-ducking, track mute and solo, and a master volume.
 - **Recording:** voiceover, screen, and camera capture through the normal media path.
 - **Delivery:** offline H.264 and AAC export, audio-only export, MOV and MKV, custom resolution and bitrate, and project bundles.
@@ -66,13 +66,13 @@ The sizes are relative, not estimates in days. The order is a recommendation, no
 
 **Why it matters.** The editor can now transcribe the sequence mix on-device and stamp timed cues, but the transcript is still only an input to that one action. The next step is text-based editing, where the transcript itself becomes the editing surface. That is the slowest remaining step in the common short-form workflow.
 
-**What exists.** The shipped caption pipeline lives in `src/lib/editor/caption-generation.ts` (parser, word-timestamp cue builder, pinned model) and `src/lib/editor/media/transcribe-worker.ts` (Whisper base q8 on the single-threaded WASM path). `src/hooks/editor/useCaptionGeneration.ts` owns the 16 kHz mix, cache checks, worker lifecycle, and `importCaptions` dispatch. `src/components/editor/CaptionGenerationDialog.tsx` is the setup, ready, progress, and Remove dialog, reachable from the clip menu, the Sequence menu, and the Captions panel. `src/lib/editor/media/caption-cache.ts` verifies and removes the pinned cache. Existing SRT/VTT support, the Captions panel, and `commandsToAddCaptionCue` are unchanged and still handle manual cues.
+**What exists.** The shipped caption pipeline lives in `src/lib/editor/caption-generation.ts` (parser, word-timestamp cue builder, pinned model) and `src/lib/editor/media/transcribe-worker.ts` (Whisper base q8 on the single-threaded WASM path). `src/hooks/editor/useCaptionGeneration.ts` owns the 16 kHz mix, cache checks, worker lifecycle, and `importCaptions` dispatch. `src/components/editor/CaptionGenerationDialog.tsx` is the setup, ready, progress, and Remove dialog, reachable from the clip menu, the Sequence menu, and the Captions tab in the Media panel. `src/lib/editor/media/caption-cache.ts` verifies and removes the pinned cache. Existing SRT/VTT support, the Captions tab, and `commandsToAddCaptionCue` are unchanged and still handle manual cues.
 
 **What remains.**
 
 - Text-based editing: a transcript panel where deleting words cuts the video, reusing the word timings the worker already returns.
 - Transcribe a selected clip, not only the full sequence mix.
-- Merge and split cues in the Captions panel, and edit text before stamping.
+- Merge and split cues in the Captions tab, and edit text before stamping.
 - Cache a transcript per asset so a re-run does not redo the same audio.
 - Validate transcription quality on real devices for the curated languages.
 
