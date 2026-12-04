@@ -54,7 +54,8 @@ import { isAutomationGestureLive } from './gesture-state'
  * | D                      | Duplicate selection                                |
  * | M                      | Add marker (clip marker when a clip is selected)   |
  * | Shift+M / Ctrl+Shift+M | Go to next / previous marker                       |
- * | I / O                  | Mark source In / Out at the source playhead        |
+ * | I / O                  | Mark source In / Out; sequence In / Out when no source is loaded |
+ * | Shift+I / Shift+O      | Always mark the root sequence In / Out              |
  * | , / .                  | Insert / overwrite the marked source at the playhead |
  * | Shift+E                | Mute / unmute the selected clip's audio side (app   |
  * |                        | mapping: Premiere uses Shift+E for clip enable)     |
@@ -347,18 +348,21 @@ export function useEditorKeyboard(onSave: () => void, enabled = true): void {
           break
         }
         case 'i':
-        case 'I': {
-          // Premiere: I marks the source In at the source monitor's playhead.
-          // Ignored without a source selection (and inside form fields, like
-          // every binding here).
-          if (!store.sourceAssetId) break
-          store.markSourceIn()
-          break
-        }
+        case 'I':
         case 'o':
         case 'O': {
-          if (!store.sourceAssetId) break
-          store.markSourceOut()
+          const markIn = e.key.toLowerCase() === 'i'
+          // Shift always targets the root sequence, so a loaded source asset
+          // cannot hide the sequence marks. Plain I/O keep the source behavior
+          // when a source is loaded, and mark the sequence otherwise.
+          if (e.shiftKey || !store.sourceAssetId) {
+            if (store.activeSequencePath.length > 0) break
+            e.preventDefault()
+            run(markIn ? 'sequence.markIn' : 'sequence.markOut')
+            break
+          }
+          if (markIn) store.markSourceIn()
+          else store.markSourceOut()
           break
         }
         case ',':

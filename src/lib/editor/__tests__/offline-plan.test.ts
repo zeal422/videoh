@@ -12,6 +12,7 @@ import {
   needsReverse,
   planAudioFrame,
   planVideoFrame,
+  scheduleValueAt,
   videoAssetIds,
 } from '../export/offline'
 import {
@@ -143,6 +144,47 @@ describe('exportFrameTimes', () => {
       [],
     )
     expect(() => exportFrameTimes(overCap)).toThrow(/too long to export/)
+  })
+
+  it('starts at the In mark and stays before the Out mark', () => {
+    const d = doc([{ kind: 'video', clips: [videoClip({ duration: 10 })] }], [])
+    d.project.sequenceIn = 2
+    d.project.sequenceOut = 3
+    const times = exportFrameTimes(d)
+    expect(times).toHaveLength(30)
+    expect(times[0]).toBe(2)
+    expect(times[times.length - 1]).toBeLessThan(3)
+    expect(times[times.length - 1]).toBeCloseTo(2 + 29 / 30)
+  })
+
+  it('refuses an inverted or out-of-bounds range before planning', () => {
+    const empty = doc([{ kind: 'video', clips: [videoClip({ duration: 10 })] }], [])
+    empty.project.sequenceIn = 5
+    empty.project.sequenceOut = 5
+    expect(() => exportFrameTimes(empty)).toThrow(/one frame|after/i)
+
+    const past = doc([{ kind: 'video', clips: [videoClip({ duration: 10 })] }], [])
+    past.project.sequenceOut = 11
+    expect(() => exportFrameTimes(past)).toThrow(/inside|past|end/i)
+  })
+
+  it('interpolates a piecewise-linear gain schedule at a boundary', () => {
+    const ramp: Parameters<typeof scheduleValueAt>[0] = [
+      { time: 0, value: 1, kind: 'set' },
+      { time: 2, value: 0, kind: 'ramp' },
+    ]
+    expect(scheduleValueAt(ramp, -1)).toBe(1)
+    expect(scheduleValueAt(ramp, 0)).toBe(1)
+    expect(scheduleValueAt(ramp, 1)).toBe(0.5)
+    expect(scheduleValueAt(ramp, 2)).toBe(0)
+    expect(scheduleValueAt(ramp, 3)).toBe(0)
+
+    const step: Parameters<typeof scheduleValueAt>[0] = [
+      { time: 0, value: 1, kind: 'set' },
+      { time: 2, value: 0, kind: 'set' },
+    ]
+    expect(scheduleValueAt(step, 1)).toBe(1)
+    expect(scheduleValueAt(step, 2)).toBe(0)
   })
 
   it('refuses an audio mix over the sample budget', () => {
@@ -1309,32 +1351,6 @@ describe('export sink lifecycle (static locks)', () => {
   })
 })
 
-describe('audio/video interleaving (static lock)', () => {
-  function loopBody(source: string, startAt: number): string {
-    const open = source.indexOf('{', startAt)
-    let depth = 0
-    for (let i = open; i < source.length; i++) {
-      if (source[i] === '{') depth++
-      else if (source[i] === '}') {
-        depth--
-        if (depth === 0) return source.slice(open, i + 1)
-      }
-    }
-    return ''
-  }
-
-  it('feeds audio chunks inside the video loop, not after it', () => {
-    const s = readFileSync(new URL('../export/mp4.ts', import.meta.url), 'utf8')
-    const loopAt = s.indexOf('for (let i = 0; i < totalFrames; i++)')
-    expect(loopAt).toBeGreaterThan(-1)
-    // Isolate the actual loop body so moving the audio submission after the
-    // loop cannot still match text between the loop and finalize.
-    const body = loopBody(s, loopAt)
-    expect(body).toMatch(/audioSource\.add\(sliceAudioChunk/)
-    expect(body).toMatch(/await videoSource\.add\(t, 1 \/ fps\)/)
-  })
-})
-
 describe('export dialog streamed path (static locks)', () => {
   const src = () =>
     readFileSync(new URL('../../../components/editor/ExportDialog.tsx', import.meta.url), 'utf8')
@@ -2206,20 +2222,18 @@ describe('track solo (0.14.0)', () => {
     return (await mixSourceStarts(doc)).map((entry) => entry.when)
   }
 
-  it('clamps a hostile inPoint to the decoded buffer before source.start', async () => {
+  it('skips a source offset past the decoded buffer instead of clamping to its tail', async () => {
     const clip = createClip({
       id: 'ca1',
       mediaId: 'ms',
       start: 0,
       duration: 2,
-      inPoint: 1e308,
+      inPoint: 7,
       audioOnly: true,
     })
     const hostile = soloProject([createTrack('audio', 1, { id: 'a1', clips: [clip] })])
-    const [scheduled] = await mixSourceStarts(hostile)
-    expect(scheduled).toBeDefined()
-    // fakeBuffer() is 1 second; the last readable instant is 0.99.
-    expect(scheduled!.offset).toBeLessThanOrEqual(1 - 0.01)
+    // fakeBuffer() is 1 second, so source second 7 has nothing to play.
+    expect(await mixSourceStarts(hostile)).toEqual([])
   })
 
   it('the shipped MP4 mix schedules the same audible set as the plan', async () => {

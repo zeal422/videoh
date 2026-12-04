@@ -44,6 +44,7 @@ export function scanOfflineClips(
   doc: Doc,
   visit: (entry: OfflineScanEntry) => boolean | void,
   descend: (entry: OfflineScanEntry) => boolean = () => true,
+  range?: { start: number; end: number },
 ): void {
   // A valid sequence graph may share a child sequence through several
   // compounds. Do not walk the same child window twice: the visible clips and
@@ -54,15 +55,19 @@ export function scanOfflineClips(
     tracks: readonly Track[],
     windowEnd: number = Number.POSITIVE_INFINITY,
     sequenceId?: string,
+    offset = 0,
   ): void => {
     if (done) return
     if (sequenceId !== undefined) {
       // A compound always renders its child from child time zero (it has no
       // source window), so a sequence's visible span is [0, windowEnd]. Key by
       // the LOCAL end: the same child window at different root positions is
-      // one scan, while a partially visible window stays distinct from a full
-      // one.
-      const key = `${sequenceId}\u0000${windowEnd}`
+      // one scan. A ranged scan also keys by the root offset, because the same
+      // local window can intersect the export range differently at another
+      // placement.
+      const key = range
+        ? `${sequenceId}\u0000${windowEnd}\u0000${offset}`
+        : `${sequenceId}\u0000${windowEnd}`
       if (seen.has(key)) return
       seen.add(key)
     }
@@ -74,6 +79,9 @@ export function scanOfflineClips(
         // A nested clip outside its container's visible span is never
         // rendered or mixed, so its missing bytes cannot matter.
         if (clip.start >= windowEnd) continue
+        const startAt = offset + clip.start
+        const localEnd = Math.min(clip.duration, windowEnd - clip.start)
+        if (range && (startAt + localEnd <= range.start || startAt >= range.end)) continue
         const entry: OfflineScanEntry = {
           clip,
           track,
@@ -85,7 +93,12 @@ export function scanOfflineClips(
           if (sequence && descend(entry)) {
             // The child starts at local zero; the parent's remaining visible
             // span caps how much of it renders.
-            scan(sequence.tracks, Math.min(clip.duration, windowEnd - clip.start), sequence.id)
+            scan(
+              sequence.tracks,
+              Math.min(clip.duration, windowEnd - clip.start),
+              sequence.id,
+              startAt,
+            )
           }
           continue
         }
@@ -107,15 +120,20 @@ export function scanOfflineClips(
  * export dialog shares this predicate for video containers; audio-only
  * containers use `offlineAudibleMedia` instead.
  */
-export function hasOfflineMedia(doc: Doc): boolean {
+export function hasOfflineMedia(doc: Doc, range?: { start: number; end: number }): boolean {
   let offline = false
-  scanOfflineClips(doc, ({ clip, asset }) => {
-    if (!clip.mediaId) return
-    if (!asset || asset.missing || !asset.url) {
-      offline = true
-      return true
-    }
-  })
+  scanOfflineClips(
+    doc,
+    ({ clip, asset }) => {
+      if (!clip.mediaId) return
+      if (!asset || asset.missing || !asset.url) {
+        offline = true
+        return true
+      }
+    },
+    undefined,
+    range,
+  )
   return offline
 }
 
@@ -127,7 +145,7 @@ export function hasOfflineMedia(doc: Doc): boolean {
  * An unresolved mediaId carries no kind or audio flag, so it cannot be proven
  * silent; it is treated as a possible audio source and named by its id.
  */
-export function offlineAudibleMedia(doc: Doc): string[] {
+export function offlineAudibleMedia(doc: Doc, range?: { start: number; end: number }): string[] {
   const names: string[] = []
   const seen = new Set<string>()
   scanOfflineClips(
@@ -151,6 +169,7 @@ export function offlineAudibleMedia(doc: Doc): string[] {
       names.push(name)
     },
     ({ clip, track, audibleTracks }) => !clip.muted && audibleTracks.has(track.id),
+    range,
   )
   return names
 }

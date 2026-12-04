@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   containRect,
   containerSpec,
+  DELIVERY_PRESETS,
   estimateExportBytesForOptions,
   EXPORT_BITRATE_MAX,
   EXPORT_BITRATE_MIN,
@@ -10,6 +11,7 @@ import {
   EXPORT_MAX_DIMENSION,
   EXPORT_MIN_DIMENSION,
   isAudioOnlyContainer,
+  matchDeliveryPreset,
   resolveOutputSize,
   resolveVideoBitrate,
   type ExportContainer,
@@ -196,5 +198,87 @@ describe('estimateExportBytesForOptions', () => {
     expect(
       estimateExportBytesForOptions({ duration: -2, container: 'wav', quality: 'medium' }),
     ).toBe(0)
+  })
+})
+
+describe('delivery presets (0.33.0)', () => {
+  it('publishes the four exact portrait and landscape targets', () => {
+    expect(DELIVERY_PRESETS).toEqual([
+      {
+        id: 'landscape',
+        label: '16:9, 1920 x 1080, 12 Mbps',
+        width: 1920,
+        height: 1080,
+        bitrate: 12_000_000,
+        container: 'mp4',
+      },
+      {
+        id: 'vertical',
+        label: '9:16, 1080 x 1920, 12 Mbps',
+        width: 1080,
+        height: 1920,
+        bitrate: 12_000_000,
+        container: 'mp4',
+      },
+      {
+        id: 'square',
+        label: '1:1, 1080 x 1080, 10 Mbps',
+        width: 1080,
+        height: 1080,
+        bitrate: 10_000_000,
+        container: 'mp4',
+      },
+      {
+        id: 'portrait',
+        label: '4:5, 1080 x 1350, 10 Mbps',
+        width: 1080,
+        height: 1350,
+        bitrate: 10_000_000,
+        container: 'mp4',
+      },
+    ])
+  })
+
+  it('matches only a complete preset and returns null for custom fields', () => {
+    expect(
+      matchDeliveryPreset({
+        width: 1080,
+        height: 1920,
+        bitrate: 12_000_000,
+        container: 'mp4',
+      }),
+    ).toBe('vertical')
+    expect(
+      matchDeliveryPreset({
+        width: 1080,
+        height: 1920,
+        bitrate: 10_000_000,
+        container: 'mp4',
+      }),
+    ).toBeNull()
+    expect(
+      matchDeliveryPreset({
+        width: 1080,
+        height: 1920,
+        bitrate: 12_000_000,
+        container: 'mov',
+      }),
+    ).toBeNull()
+    expect(
+      matchDeliveryPreset({
+        width: undefined,
+        height: 1920,
+        bitrate: 12_000_000,
+        container: 'mp4',
+      }),
+    ).toBeNull()
+    expect(
+      matchDeliveryPreset({
+        width: 1080,
+        height: 1920,
+        bitrate: 12_000_000,
+        container: 'wav',
+      }),
+    ).toBeNull()
   })
 })

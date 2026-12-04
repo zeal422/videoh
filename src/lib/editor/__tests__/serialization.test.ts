@@ -13,6 +13,7 @@ import { createDefaultTextStyle, createShapeClip, createTrack } from '../factori
 import { createShapeStyle } from '../shapes'
 import { fontFamilyForId } from '../fonts'
 import { parseCubeLut } from '../lut'
+import { sequenceRangeError } from '../sequence-range'
 
 /** An identity cube of the given size, in `.cube` row order (red fastest). */
 function identityCubeText(size: number): string {
@@ -84,9 +85,9 @@ describe('serializeDoc', () => {
     expect(json.media[0].waveformPeaks).toEqual([0.1, 0.5, 0.9])
     expect(json.media[0].thumbnail).toBeTruthy()
     // Pin the WIRE value, not the constant serializeDoc itself stamps: the
-    // round-trip contract is "this text is version 9", and a literal here
+    // round-trip contract is "this text is version 10", and a literal here
     // notices a silent constant change instead of restating it.
-    expect(json.version).toBe(9)
+    expect(json.version).toBe(10)
     expect(json.project.tracks[0].clips[0].transitionOut).toEqual({
       type: 'crossfade',
       duration: 0.5,
@@ -859,7 +860,7 @@ describe('marker serialization (0.5.5)', () => {
       },
     ]
     const json = serializeDoc(doc)
-    expect(json.version).toBe(9)
+    expect(json.version).toBe(10)
     expect(json.project.textPresets).toEqual(doc.project.textPresets)
     const back = deserializeDoc(json)
     expect(back.doc.project.textPresets).toEqual(doc.project.textPresets)
@@ -934,7 +935,7 @@ describe('marker serialization (0.5.5)', () => {
     doc.project.luts = [lut]
     doc.project.tracks[0].clips[0].lutId = 'lut_fixed'
     const json = serializeDoc(doc)
-    expect(json.version).toBe(9)
+    expect(json.version).toBe(10)
     expect(json.project.luts).toEqual([lut])
     const back = deserializeDoc(json)
     expect(back.doc.project.luts).toEqual([lut])
@@ -1339,7 +1340,7 @@ describe('effects serialization (0.8.6)', () => {
     doc.project.tracks[1].clips[0].blendMode = 'multiply'
     doc.project.tracks[1].visible = false
     const json = serializeDoc(doc)
-    expect(json.version).toBe(9)
+    expect(json.version).toBe(10)
     const { doc: loaded } = deserializeDoc(JSON.parse(JSON.stringify(json)))
     expect(loaded.project.tracks[1].clips[0].effects).toEqual([
       { id: 'fx_crop', type: 'crop', left: 10, right: 0, top: 0, bottom: 0, feather: 5 },
@@ -1443,7 +1444,7 @@ describe('track solo and lock serialization (0.14.0)', () => {
 
   it('round-trips solo and locked at v9', () => {
     const json = serializeDoc(flagsDoc())
-    expect(json.version).toBe(9)
+    expect(json.version).toBe(10)
     const { doc } = deserializeDoc(JSON.parse(JSON.stringify(json)))
     expect(doc.project.tracks[0].locked).toBe(true)
     expect(doc.project.tracks[0].solo).toBeUndefined()
@@ -1499,11 +1500,11 @@ describe('track solo and lock serialization (0.14.0)', () => {
 describe('media content hash serialization (0.23.0)', () => {
   const HASH = 'a'.repeat(64)
 
-  it('round-trips a valid content hash and writes schema version 9', () => {
+  it('round-trips a valid content hash and writes schema version 10', () => {
     const doc = makeDoc()
     doc.media[0].contentHash = HASH
     const wire = serializeDoc(doc)
-    expect(wire.version).toBe(9)
+    expect(wire.version).toBe(10)
     expect(wire.media[0].contentHash).toBe(HASH)
     const { doc: restored } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(restored.media[0].contentHash).toBe(HASH)
@@ -1589,10 +1590,10 @@ describe('fonts and shapes at schema v7 (0.25.0)', () => {
     return doc
   }
 
-  it('writes version 9 and round-trips a project font and a shape clip', () => {
+  it('writes version 10 and round-trips a project font and a shape clip', () => {
     const doc = docWithFontAndShape()
     const wire = serializeDoc(doc)
-    expect(wire.version).toBe(9)
+    expect(wire.version).toBe(10)
     expect(wire.project.fonts).toEqual([font()])
     const { doc: loaded } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(loaded.project.fonts).toEqual([font()])
@@ -1763,7 +1764,7 @@ describe('track groups and brand kit at the current schema (0.26.0 features)', (
 
   it('round-trips a two-track group and a brand kit at v9', () => {
     const wire = serializeDoc(v8Doc())
-    expect(wire.version).toBe(9)
+    expect(wire.version).toBe(10)
     const { doc } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(doc.project.trackGroups).toEqual([{ id: 'grp_pair', name: 'Pair' }])
     expect(doc.project.tracks.map((track) => track.groupId)).toEqual(['grp_pair', 'grp_pair'])
@@ -2827,5 +2828,87 @@ describe('serialization empty-map cleanup (0.29.0)', () => {
       rawClip({ id: 'al', start: 0, duration: 2, mediaId: 'gone', stretchY: 3 }, 'audio', media),
     ).doc
     expect(audioLane.project.tracks[0]!.clips[0]!.stretchY).toBeUndefined()
+  })
+})
+
+describe('root sequence range (0.33.0)', () => {
+  function rangeDoc() {
+    const doc = createDoc()
+    const asset = createMediaAsset({ id: 'a', kind: 'video', name: 'a.mp4', duration: 10 })
+    doc.media = [asset]
+    doc.project.tracks[0] = createTrack('video', 1, {
+      id: 'v1',
+      clips: [createClip({ id: 'c1', mediaId: 'a', start: 0, duration: 10, inPoint: 0 })],
+    })
+    doc.project.tracks[1] = createTrack('audio', 1, { id: 'a1' })
+    return doc
+  }
+
+  it('round-trips both marks at v10', () => {
+    const doc = rangeDoc()
+    doc.project.sequenceIn = 2
+    doc.project.sequenceOut = 8
+    const json = serializeDoc(doc)
+    expect(json.version).toBe(10)
+    expect(json.project).toMatchObject({ sequenceIn: 2, sequenceOut: 8 })
+    const loaded = deserializeDoc(JSON.parse(JSON.stringify(json))).doc
+    expect(loaded.project.sequenceIn).toBe(2)
+    expect(loaded.project.sequenceOut).toBe(8)
+  })
+
+  it('loads a v9 file with no range', () => {
+    const json = serializeDoc(rangeDoc()) as unknown as Record<string, unknown>
+    json.version = 9
+    const loaded = deserializeDoc(JSON.parse(JSON.stringify(json))).doc
+    expect(loaded.project.sequenceIn).toBeUndefined()
+    expect(loaded.project.sequenceOut).toBeUndefined()
+  })
+
+  it('keeps sub-frame authored marks while dropping hostile and inverted ones', () => {
+    const base = JSON.parse(JSON.stringify(serializeDoc(rangeDoc()))) as {
+      project: Record<string, unknown>
+    }
+
+    const negative = structuredClone(base)
+    negative.project.sequenceIn = -1
+    negative.project.sequenceOut = 5
+    const negativeDoc = deserializeDoc(negative).doc
+    expect(negativeDoc.project.sequenceIn).toBeUndefined()
+    expect(negativeDoc.project.sequenceOut).toBe(5)
+
+    const inverted = structuredClone(base)
+    inverted.project.sequenceIn = 6
+    inverted.project.sequenceOut = 4
+    const invertedDoc = deserializeDoc(inverted).doc
+    expect(invertedDoc.project.sequenceIn).toBeUndefined()
+    expect(invertedDoc.project.sequenceOut).toBeUndefined()
+
+    const subFrame = structuredClone(base)
+    subFrame.project.sequenceIn = 2
+    subFrame.project.sequenceOut = 2 + 1 / 120
+    const subFrameDoc = deserializeDoc(subFrame).doc
+    // A rate change can shrink a previously valid range below one frame. Keep
+    // the authored marks so the user can correct them; export stays blocked.
+    expect(subFrameDoc.project.sequenceIn).toBe(2)
+    expect(subFrameDoc.project.sequenceOut).toBeCloseTo(2 + 1 / 120)
+    expect(sequenceRangeError(subFrameDoc)).toMatch(/one frame/i)
+
+    const oneFrame = structuredClone(base)
+    oneFrame.project.sequenceIn = 2
+    oneFrame.project.sequenceOut = 2 + 1 / 30
+    const oneFrameDoc = deserializeDoc(oneFrame).doc
+    expect(oneFrameDoc.project.sequenceIn).toBe(2)
+    expect(oneFrameDoc.project.sequenceOut).toBeCloseTo(2 + 1 / 30)
+  })
+
+  it('omits cleared marks from the saved JSON', () => {
+    const doc = rangeDoc()
+    doc.project.sequenceIn = 2
+    doc.project.sequenceOut = 8
+    delete doc.project.sequenceIn
+    delete doc.project.sequenceOut
+    const json = serializeDoc(doc)
+    expect('sequenceIn' in json.project).toBe(false)
+    expect('sequenceOut' in json.project).toBe(false)
   })
 })

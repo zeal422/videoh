@@ -5,6 +5,37 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.33.0] - 2026-12-04
+
+### Added
+
+- Root sequence In/Out marks: `Project.sequenceIn` and `Project.sequenceOut` persist in project format v10, resolve to the full sequence when absent, and drive an always-visible work-area bar in the lower ruler.
+- The Sequence menu gains Mark In, Mark Out, and Clear In and Out. `Shift+I` and `Shift+O` always mark the root sequence; plain `I` and `O` mark the source when one is loaded and the sequence otherwise.
+- Export renders only the resolved range for video and audio. The video loop starts at the In mark, the audio mix schedules only sources inside the window with boundary-time automation values, and audio chunk pacing stays relative to the ranged mix.
+- Four delivery presets set output width, height, bitrate, and MP4 in one click: 16:9, 9:16, 1:1, and 4:5. Manual field edits return the selector to Custom.
+- Monitor safe-zone guides (90 percent action, 80 percent title) toggle as a local view option and never burn into an export.
+
+### Changed
+
+- The export dialog shows Full sequence or the In/Out summary and refuses Start for an empty, inverted, sub-frame, or past-the-end range.
+- The timeline work area is an always-visible bar in the lower ruler, spanning the full sequence until a mark is set. The In/Out handles at its ends set the marks, and dragging the bar's center slides the whole range without moving the playhead. The ruler above the bar still scrubs.
+- The project format moves to v10. Versions 1 to 9 still load with no range; older builds refuse a v10 file.
+
+### Fixed
+
+- Dragging the rose playhead line over the tracks scrubs instead of moving the clip underneath. The per-lane grab strips cover the full lane; only a lane whose clip-marker tab overlaps the playhead keeps its bottom inset, so that marker stays clickable.
+- Inside a compound sequence, the playhead line and grab strips start below the breadcrumb, and the drag clamps to the open sequence's duration instead of the root timeline.
+- A razor cut at the playhead receives the press because the grab strips step aside while the razor is active.
+- A left-edge playhead grab can reach zero, the first pointer keeps control of the scrub, and a move without the primary button ends the drag instead of seeking on hover.
+- Range drags measure against the ruler so timeline scrolling does not shrink the edit. The first pointer keeps control, navigating into a child sequence retires a pending drag, and overlapping one-frame handles keep outward hit targets.
+- The exporter skips an audio source offset past the decoded buffer instead of clamping it to the buffer tail, so a relinked shorter file cannot schedule a silent sliver.
+- The export dialog names the selected range when it has no audible audio and keeps the timeline wording for a full-sequence export.
+
+### Tests and docs
+
+- Added the pure range model, command, builder, serialization, frame-plan, audio-window, preset, dialog, ruler, keyboard, menu, and monitor tests. The suite now runs 148 files and 4,416 tests. `bun run test:coverage` is green at 98.93 statements, 98.56 branches, 98.76 functions, and 99.40 lines. The 76-step battery passes 76/76 on both legs with `PAIR_EXIT=0` in 202s.
+- Updated the README, architecture, flows, testing, structure, design-system, roadmap, and feature checklist.
+
 ## [0.32.2] - 2026-12-04
 
 ### Changed

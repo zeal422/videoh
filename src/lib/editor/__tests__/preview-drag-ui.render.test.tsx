@@ -552,3 +552,54 @@ describe('preview text drag gesture start (0.29.6)', () => {
     expect(textStyleX()).toBeCloseTo(0.6, 5)
   })
 })
+
+describe('preview safe zones (0.33.0)', () => {
+  it('toggles the overlay without writing the doc or history', () => {
+    docWithSelectedTextClip()
+    render(<PreviewPanel />)
+    const beforeDoc = useEditorStore.getState().doc
+    const beforePast = useEditorStore.getState().past.length
+    const toggle = screen.getByTestId('safe-zones-toggle')
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByTestId('safe-zones-overlay')).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('safe-zones-overlay')).toBeInTheDocument()
+    expect(screen.getByTestId('safe-zone-action')).toBeInTheDocument()
+    expect(screen.getByTestId('safe-zone-title')).toBeInTheDocument()
+    expect(useEditorStore.getState().doc).toBe(beforeDoc)
+    expect(useEditorStore.getState().past.length).toBe(beforePast)
+
+    fireEvent.click(toggle)
+    expect(screen.queryByTestId('safe-zones-overlay')).not.toBeInTheDocument()
+
+    act(() => {
+      useEditorStore.setState({ eyedropper: { clipId: 'c1', effectId: 'fx' } })
+    })
+    expect(screen.queryByTestId('safe-zones-toggle')).not.toBeInTheDocument()
+    act(() => {
+      useEditorStore.setState({ eyedropper: null })
+    })
+    expect(screen.getByTestId('safe-zones-toggle')).toBeInTheDocument()
+  })
+
+  it('hides the guides while the eyedropper is armed and restores them', () => {
+    docWithSelectedTextClip()
+    render(<PreviewPanel />)
+    fireEvent.click(screen.getByTestId('safe-zones-toggle'))
+    expect(screen.getByTestId('safe-zones-overlay')).toBeInTheDocument()
+
+    act(() => {
+      useEditorStore.setState({ eyedropper: { clipId: 'c1', effectId: 'fx' } })
+    })
+    expect(screen.queryByTestId('safe-zones-toggle')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('safe-zones-overlay')).not.toBeInTheDocument()
+
+    act(() => {
+      useEditorStore.setState({ eyedropper: null })
+    })
+    expect(screen.getByTestId('safe-zones-toggle')).toBeInTheDocument()
+    expect(screen.getByTestId('safe-zones-overlay')).toBeInTheDocument()
+  })
+})

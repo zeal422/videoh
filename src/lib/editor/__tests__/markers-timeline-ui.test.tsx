@@ -601,7 +601,7 @@ describe('static-source locks (stacking, mount points)', () => {
   it('the schema is v9 and hydrates marker arrays', () => {
     // v5 added the media content hash (0.23.0); the literal is pinned on
     // purpose, so a silent version change is noticed instead of restated.
-    expect(serialization).toContain('SERIALIZATION_VERSION = 9')
+    expect(serialization).toContain('SERIALIZATION_VERSION = 10')
     expect(serialization).toContain('function hydrateMarkers')
   })
 

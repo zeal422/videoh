@@ -2068,7 +2068,7 @@ e06_effects_export() {
     return 1
   }
   ab find role button click --name 'Export' >/dev/null && sleep 0.8
-  ab find role button click --name 'Start export' >/dev/null && sleep 1
+  start_export >/dev/null && sleep 1
   # Local completion poll (export_done is local to f07_export): the
   # completion toast lives ~1s, so accept the persistent result view too.
   # Elapsed-time deadline (not a count): the deadline is approximate (whole-
@@ -3520,6 +3520,19 @@ f08_save() {
 }
 
 # ————— F7 export —————
+# The export dialog scrolls at short viewports, so bring its primary action into
+# view before the real click. A blind role click can land on the backdrop and
+# close the dialog when the button starts below the fold.
+start_export() {
+  ab eval '(() => {
+    const b = [...document.querySelectorAll("button")].find((x) => x.innerText.trim() === "Start export");
+    if (!b) return "missing";
+    b.scrollIntoView({ block: "center" });
+    return "ok";
+  })()' >/dev/null 2>&1
+  sleeps 0.3
+  ab find role button click --name 'Start export' >/dev/null
+}
 delete_clip() { # delete_clip <name-regex>
   local r; r=$(firstref "button \"Clip $1")
   if [ -n "$r" ]; then
@@ -3745,7 +3758,7 @@ mute_all_audio() {
 
 f07_export() {
   ab find role button click --name 'Export' >/dev/null && sleep 0.8
-  ab find role button click --name 'Start export' >/dev/null && sleep 1
+  start_export >/dev/null && sleep 1
   # The completion toast lives ~1s (radix auto-dismiss); `ab wait --text` polls
   # too slowly and raced it (three consecutive hangs here), so poll fast and
   # also accept the result view itself, which persists in the done phase.
@@ -3826,7 +3839,7 @@ f07_export() {
   ab press Home >/dev/null 2>&1 && sleeps 0.6
 
   ab find role button click --name 'Export' >/dev/null && sleep 0.8
-  ab find role button click --name 'Start export' >/dev/null && sleep 1
+  start_export >/dev/null && sleep 1
   export_done || return 1
   cool_rgb=$(export_rgb_sums)
   cool=${cool_rgb%% *}
@@ -3908,7 +3921,7 @@ f07_export() {
   }
 
   ab find role button click --name 'Export' >/dev/null && sleep 0.8
-  ab find role button click --name 'Start export' >/dev/null && sleep 1
+  start_export >/dev/null && sleep 1
   export_done || { f07_lut_fail "f07: no export-complete signal for the LUT render"; return 1; }
   lut_rgb=$(export_rgb_sums)
   [ -n "$lut_rgb" ] || { f07_lut_fail "f07: could not sample the LUT export"; return 1; }
@@ -3937,6 +3950,196 @@ f07_close_dialog() {
   ! snap | grep -q 'Export video'
 }
 
+# f07b: the persisted root range drives export. The reopened f07 timeline is
+# 2s long, so mark 0..1s, slide the work-area bar to 0.5..1.5s without moving
+# the playhead, exercise a delivery preset, export one second, read the result
+# duration, then clear the range back to the always-visible full-sequence bar.
+f07b_range_body() {
+  ab find role button click --name 'Go to start (Home)' >/dev/null 2>&1 && sleeps 0.4
+  local full_out
+  full_out=$(evaln 'document.querySelector("[data-testid=sequence-range-out]")?.dataset.rangeTime ?? "none"')
+  [ "$full_out" != "none" ] || {
+    echo "f07b: full-sequence Out missing before marks" >&2
+    return 1
+  }
+  # Shift+I/O always target the sequence, even with a source asset loaded.
+  ab press Shift+i >/dev/null 2>&1 && sleeps 0.3
+  step_frames 30 || return 1
+  ab press Shift+o >/dev/null 2>&1 && sleeps 0.4
+
+  local in_t out_t band
+  in_t=$(evaln 'document.querySelector("[data-testid=sequence-range-in]")?.dataset.rangeTime ?? "none"')
+  out_t=$(evaln 'document.querySelector("[data-testid=sequence-range-out]")?.dataset.rangeTime ?? "none"')
+  band=$(evaln 'document.querySelector("[data-testid=sequence-range-band]") ? "present" : "gone"')
+  [ "$in_t" = "0" ] || { echo "f07b: In mark reads $in_t" >&2; return 1; }
+  [ "$out_t" = "1" ] || { echo "f07b: Out mark reads $out_t" >&2; return 1; }
+  [ "$band" = "present" ] || { echo "f07b: work-area band missing" >&2; return 1; }
+
+  # Premiere-style bar body: slide the center by half the 1s bar and confirm
+  # both marks move together while the playhead stays put.
+  local play_before play_after rect sx sy half
+  play_before=$(evaln '((document.querySelector("[data-testid=time-display]")?.innerText ?? "").split("/")[0] ?? "").trim()')
+  rect=$(evaln '(() => {
+    const el = document.querySelector("[data-testid=sequence-range-body]");
+    if (!el) return "none";
+    const r = el.getBoundingClientRect();
+    return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2), Math.round(r.width / 2)].join(",");
+  })()')
+  [ "$rect" != "none" ] || { echo "f07b: work-area body missing" >&2; return 1; }
+  IFS=',' read -r sx sy half <<<"$rect"
+  ab mouse move "$sx" "$sy" >/dev/null 2>&1
+  ab mouse down >/dev/null 2>&1
+  ab mouse move "$((sx + half / 2))" "$sy" >/dev/null 2>&1
+  ab mouse move "$((sx + half))" "$sy" >/dev/null 2>&1
+  sleeps 0.2
+  ab mouse up >/dev/null 2>&1
+  sleeps 0.4
+  in_t=$(evaln 'document.querySelector("[data-testid=sequence-range-in]")?.dataset.rangeTime ?? "none"')
+  out_t=$(evaln 'document.querySelector("[data-testid=sequence-range-out]")?.dataset.rangeTime ?? "none"')
+  between "$in_t" 0.48 0.52 || { echo "f07b: bar slide moved In to $in_t" >&2; return 1; }
+  between "$out_t" 1.48 1.52 || { echo "f07b: bar slide moved Out to $out_t" >&2; return 1; }
+  play_after=$(evaln '((document.querySelector("[data-testid=time-display]")?.innerText ?? "").split("/")[0] ?? "").trim()')
+  [ "$play_after" = "$play_before" ] || {
+    echo "f07b: bar slide moved the playhead ($play_before to $play_after)" >&2
+    return 1
+  }
+
+  ab find role button click --name 'Export' >/dev/null && sleep 0.8
+  local summary
+  summary=$(evaln 'document.querySelector("[data-testid=export-range-summary]")?.innerText ?? ""')
+  case "$summary" in
+    *"0:00.5 to 0:01.5"*) ;;
+    *) echo "f07b: range summary reads '$summary'" >&2; return 1 ;;
+  esac
+
+  # Delivery presets write the output fields; pick 9:16, verify them, then
+  # return to 16:9 so the export stays the project aspect and fast.
+  ab eval 'document.querySelector("[data-testid=export-delivery-preset]").click()' >/dev/null 2>&1
+  sleeps 0.4
+  ab find role option click --name '9:16, 1080 x 1920, 12 Mbps' >/dev/null 2>&1 || {
+    echo "f07b: 9:16 preset option missing" >&2
+    return 1
+  }
+  sleeps 0.4
+  [ "$(evaln 'document.querySelector("#export-width")?.value')" = "1080" ] || {
+    echo "f07b: preset did not write the width" >&2
+    return 1
+  }
+  [ "$(evaln 'document.querySelector("#export-height")?.value')" = "1920" ] || {
+    echo "f07b: preset did not write the height" >&2
+    return 1
+  }
+  [ "$(evaln 'document.querySelector("#export-bitrate")?.value')" = "12" ] || {
+    echo "f07b: preset did not write the bitrate" >&2
+    return 1
+  }
+
+  ab eval 'document.querySelector("[data-testid=export-delivery-preset]").click()' >/dev/null 2>&1
+  sleeps 0.4
+  ab find role option click --name '16:9, 1920 x 1080, 12 Mbps' >/dev/null 2>&1 || {
+    echo "f07b: 16:9 preset option missing" >&2
+    return 1
+  }
+  sleeps 0.4
+
+  start_export >/dev/null && sleep 1
+  local deadline=$((SECONDS + 240))
+  local dur=''
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    dur=$(evaln 'document.querySelector("[data-testid=export-result-video]")?.duration ?? ""')
+    if awk -v v="$dur" 'BEGIN { d = v - 1; if (d < 0) d = -d; exit !(d <= 0.02) }'; then
+      break
+    fi
+    [ "$(evaln 'document.body.innerText.includes("Export failed")')" = "true" ] && break
+    sleep 0.25
+  done
+  awk -v v="$dur" 'BEGIN { d = v - 1; if (d < 0) d = -d; exit !(d <= 0.02) }' || {
+    echo "f07b: ranged export duration reads '$dur'" >&2
+    return 1
+  }
+
+  # A duration-only check would pass a 0..1s output for this 0.5..1.5s range.
+  # Output 0.5s is timeline 1.0s: compare the decoded frame with the preview
+  # parked there. Both carry the same grade, so only the source time matters.
+  local preview_w preview_h preview_sum export_rgb export_sum r g b
+  preview_w=$(evaln 'document.querySelector("[data-testid=preview-canvas]")?.width ?? 0')
+  preview_h=$(evaln 'document.querySelector("[data-testid=preview-canvas]")?.height ?? 0')
+  [ "$preview_w" -gt 0 ] 2>/dev/null && [ "$preview_h" -gt 0 ] 2>/dev/null || {
+    echo "f07b: preview canvas is missing before the frame comparison" >&2
+    return 1
+  }
+  preview_sum=$(settled_sum '[data-testid=preview-canvas]')
+  [ -n "$preview_sum" ] || {
+    echo "f07b: preview frame at the range midpoint did not settle" >&2
+    return 1
+  }
+  export_rgb=$(export_rgb_sums 0.5 "$preview_w" "$preview_h")
+  IFS=' ' read -r r g b <<<"${export_rgb:-}"
+  case "${r:-}${g:-}${b:-}" in
+    '' | *[!0-9]*) echo "f07b: could not sample the exported 0.5s frame ($export_rgb)" >&2; return 1 ;;
+  esac
+  export_sum=$((r + g + b))
+  awk -v p="$preview_sum" -v e="$export_sum" 'BEGIN {
+    if (p <= 0 || e <= 0) exit 1
+    d = p - e
+    if (d < 0) d = -d
+    exit !(d <= p * 0.10)
+  }' || {
+    echo "f07b: exported 0.5s frame ($export_sum, rgb $export_rgb) does not match preview $preview_sum" >&2
+    return 1
+  }
+
+  ab find role button click --name 'Close' >/dev/null 2>&1 && sleep 0.4
+  ab find role menuitem click --name 'Sequence' >/dev/null 2>&1 && sleep 0.3
+  ab find role menuitem click --name 'Clear In and Out' >/dev/null 2>&1 || {
+    echo "f07b: Clear In and Out did not dispatch" >&2
+    return 1
+  }
+  sleeps 0.4
+  [ "$(evaln 'document.querySelector("[data-testid=sequence-range-band]") ? "present" : "gone"')" = "present" ] || {
+    echo "f07b: clearing the range hid the work area" >&2
+    return 1
+  }
+  in_t=$(evaln 'document.querySelector("[data-testid=sequence-range-in]")?.dataset.rangeTime ?? "none"')
+  out_t=$(evaln 'document.querySelector("[data-testid=sequence-range-out]")?.dataset.rangeTime ?? "none"')
+  [ "$in_t" = "0" ] || { echo "f07b: cleared In reads $in_t" >&2; return 1; }
+  # "none" must fail the numeric check, never pass a string comparison.
+  awk -v v="$out_t" -v want="$full_out" 'BEGIN {
+    if (v !~ /^[0-9]+(\.[0-9]+)?$/) exit 1
+    d = v - want
+    if (d < 0) d = -d
+    exit !(d <= 0.04)
+  }' || {
+    echo "f07b: cleared Out reads $out_t, full-sequence end is $full_out" >&2
+    return 1
+  }
+}
+
+# The ranged step changes editor state (marks, dialog, preset fields). Whatever
+# fails after that point must leave the page clean for the next step, without
+# hiding the original failure.
+f07b_cleanup() {
+  ab find role button click --name 'Cancel' >/dev/null 2>&1 || true
+  sleeps 0.2
+  ab find role button click --name 'Close' >/dev/null 2>&1 || true
+  sleeps 0.2
+  ab find role menuitem click --name 'Sequence' >/dev/null 2>&1 || true
+  sleeps 0.2
+  ab find role menuitem click --name 'Clear In and Out' >/dev/null 2>&1 || true
+  sleeps 0.2
+  # A disabled Clear leaves the Sequence menu open; never hand that to the next
+  # step.
+  ab press Escape >/dev/null 2>&1 || true
+  sleeps 0.2
+}
+
+f07b_range() {
+  local status=0
+  f07b_range_body || status=$?
+  f07b_cleanup
+  return "$status"
+}
+
 # The per-channel sums ("r g b") of the export dialog's decoded output at
 # 0.60s (the doc time f06 sampled). Every read seeks the same way, so the
 # differentials stay valid even if the element never seeks. "" on failure.
@@ -3944,12 +4147,14 @@ f07_close_dialog() {
 # plus a mediaTime check against frame PTS 0.6 proves the requested frame
 # was presented; every timeout path fails closed to "" and cancels the pending
 # frame callback on the way out.
-export_rgb_sums() {
+export_rgb_sums() { # export_rgb_sums [time] [target-width] [target-height]
+  local time="${1:-0.6}" width="${2:-0}" height="${3:-0}"
+  ab eval "window.__erg_t = $time; window.__erg_w = $width; window.__erg_h = $height; 'ok'" >/dev/null 2>&1
   ab eval '(() => {
     const v = document.querySelector("[data-testid=export-result-video]");
     window.__erg = "wait";
     if (!v) { window.__erg = "no-video"; return "kick"; }
-    const T = 0.6001, PTS = 0.6, EPS = 0.017;
+    const PTS = Number(window.__erg_t) || 0.6, T = PTS + 0.0001, EPS = 0.017;
     const finish = (s) => { window.__erg = s; };
     const watch = () => {
       try {
@@ -4003,9 +4208,20 @@ export_rgb_sums() {
     const v = document.querySelector("[data-testid=export-result-video]");
     if (!v || !v.videoWidth) return "";
     const c = document.createElement("canvas");
-    c.width = v.videoWidth; c.height = v.videoHeight;
+    const w = Number(window.__erg_w) || v.videoWidth;
+    const h = Number(window.__erg_h) || v.videoHeight;
+    c.width = w; c.height = h;
     const ctx = c.getContext("2d");
-    ctx.drawImage(v, 0, 0);
+    // Contain, like the preview, so letterboxed targets compare against the
+    // same black bars instead of stretching the picture into them.
+    const scale = Math.min(w / v.videoWidth, h / v.videoHeight);
+    const dw = v.videoWidth * scale;
+    const dh = v.videoHeight * scale;
+    const dx = (w - dw) / 2;
+    const dy = (h - dh) / 2;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(v, dx, dy, dw, dh);
     const d = ctx.getImageData(0, 0, c.width, c.height).data;
     let r = 0, g = 0, b = 0;
     for (let i = 0; i < d.length; i += 40) { r += d[i]; g += d[i+1]; b += d[i+2]; }
@@ -4524,7 +4740,7 @@ shard_of() {
     c01_captions_import | c02_captions_export | c03_captions_entry | e00_effects_tab | e01_crop_add_remove | e02_blend_mode | e03_chroma_hex | e04_matte_masks_and_survives_hide | e05_blur_accumulates | e06_effects_export | f05_reverse | f05_reverse_frame | f05b_curve_handles | g01_shape | g02_sticker)
       echo 2
       ;;
-    panels_close_media | panels_close_preview | panels_hide_upper | panels_close_bottom | panels_close_all | panels_reset_all | panels_reset_reduced | f08_autosave | f08_capture_project | f08_save | f07_open_project | f07_prep | f07_export | f07_close_dialog)
+    panels_close_media | panels_close_preview | panels_hide_upper | panels_close_bottom | panels_close_all | panels_reset_all | panels_reset_reduced | f08_autosave | f08_capture_project | f08_save | f07_open_project | f07_prep | f07_export | f07_close_dialog | f07b_range)
       echo 3
       ;;
     f05_blend_parity | f05_mute | f05_gain | panels_double_click | menus_open | menu_snapping | settings_width | f06_scopes_fill | f02_ratestretch_relinked | f06_lut | f12_ripple | f12_slip | f12_pen | console_clean)
@@ -4662,6 +4878,7 @@ step "f07 roundtrip: New Project + reopen the saved file" f07_open_project
 step "f07 export prep: normalize aux clips"        f07_prep
 step "f07 export: renders graded pixels to completion" f07_export
 step "f07 export: dialog closes cleanly"           f07_close_dialog
+step "f07b range: In/Out drive a ranged export and presets" f07b_range
 step "settings: width change resizes canvas"       settings_width
 step "f06 scopes: waveform tiles the meter canvas on a square project" f06_scopes_fill
 step "f02 rate stretch: relinked-shorter asset recovers" f02_ratestretch_relinked

@@ -70,6 +70,25 @@ describe('preview panel layout wiring', () => {
     expect(panel).not.toMatch(/\bsm:flex\b/) // viewport variant must not return
   })
 
+  it('keeps the safe-zone toggle in the scopes header, outside the canvas and transport', () => {
+    const panel = read('src/components/editor/PreviewPanel.tsx')
+    const scopes = read('src/components/editor/ScopesPanel.tsx')
+    const canvas = panel.indexOf('data-testid="preview-canvas"')
+    const scopesPanel = panel.indexOf('<ScopesPanel')
+    const toggle = panel.indexOf('data-testid="safe-zones-toggle"')
+    const transport = panel.indexOf('data-testid="play-pause"')
+    expect(canvas).toBeGreaterThan(-1)
+    expect(scopesPanel).toBeGreaterThan(canvas)
+    // The toggle is the scopes header's actions prop, before the transport.
+    expect(toggle).toBeGreaterThan(scopesPanel)
+    expect(toggle).toBeLessThan(transport)
+    // ScopesPanel renders those actions in its header, not in the meters.
+    expect(scopes.indexOf('{actions}')).toBeGreaterThan(
+      scopes.indexOf('data-testid="scopes-panel"'),
+    )
+    expect(scopes.indexOf('{actions}')).toBeLessThan(scopes.indexOf('data-testid="scopes-meters"'))
+  })
+
   it('uses the padded transport clock, not the compact formatter', () => {
     const panel = read('src/components/editor/PreviewPanel.tsx')
     expect(panel).toContain('formatTransportTime(playhead)')

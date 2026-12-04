@@ -3,12 +3,15 @@ import {
   commandsToAddMarker,
   commandsToAddShape,
   commandsToAddText,
+  commandsToClearSequenceRange,
   commandsToCreateCompoundClip,
   commandsToDeleteClips,
   commandsToDeleteMarker,
   commandsToDuplicateClips,
   commandsToJoinClips,
   commandsToLinkClips,
+  commandsToMarkSequenceIn,
+  commandsToMarkSequenceOut,
   commandsToRippleDeleteClips,
   commandsToSplitAllAt,
   commandsToSplitClipsAt,
@@ -332,6 +335,13 @@ export function executeAction(action: ExecutorActionId, ctx: ActionContext): Act
         },
       ])
     }
+
+    case 'sequence.markIn':
+      return handled(commandsToMarkSequenceIn(state.doc, state.playhead))
+    case 'sequence.markOut':
+      return handled(commandsToMarkSequenceOut(state.doc, state.playhead))
+    case 'sequence.clearRange':
+      return handled(commandsToClearSequenceRange(state.doc))
 
     case 'marker.add':
       return handled(commandsToAddMarker(state.doc, state.playhead, ids, state.activeSequencePath))

@@ -156,10 +156,13 @@ export class FakeAudioBuffer {
 
 class FakeOfflineParam {
   value = 1
-  setValueAtTime(): this {
+  calls: { method: 'set' | 'ramp'; value: number; time: number }[] = []
+  setValueAtTime(value: number, time: number): this {
+    this.calls.push({ method: 'set', value, time })
     return this
   }
-  linearRampToValueAtTime(): this {
+  linearRampToValueAtTime(value: number, time: number): this {
+    this.calls.push({ method: 'ramp', value, time })
     return this
   }
   setTargetAtTime(): this {
@@ -172,32 +175,64 @@ class FakeOfflineParam {
 
 /** A minimal OfflineAudioContext for the export audio mix. */
 export class FakeOfflineContext {
+  static instances: FakeOfflineContext[] = []
   destination = { connect: () => undefined }
   sampleRate = 48_000
+  numberOfChannels = 2
+  length = 48_000
   currentTime = 0
+  /** Every buffer source start, in the order the scheduler created them. */
+  starts: { when: number; offset: number; duration: number }[] = []
+  /** Every gain and shaping param, for envelope assertions. */
+  params: FakeOfflineParam[] = []
+  /** Optional deterministic PCM fill for tests that assert slice content. */
+  static renderSample: ((index: number, channel: number) => number) | null = null
+  /** Decoded source length for `decodeAudioData`, in seconds. */
+  static decodeSeconds = 1
+
+  constructor(options: { numberOfChannels?: number; length?: number; sampleRate?: number } = {}) {
+    this.numberOfChannels = options.numberOfChannels ?? 2
+    this.length = options.length ?? 48_000
+    this.sampleRate = options.sampleRate ?? 48_000
+    FakeOfflineContext.instances.push(this)
+  }
 
   createGain() {
-    return { gain: new FakeOfflineParam(), connect: () => undefined }
+    const gain = new FakeOfflineParam()
+    this.params.push(gain)
+    return { gain, connect: () => undefined }
   }
   createStereoPanner() {
-    return { pan: new FakeOfflineParam(), connect: () => undefined }
+    const pan = new FakeOfflineParam()
+    this.params.push(pan)
+    return { pan, connect: () => undefined }
   }
   createBiquadFilter() {
+    const frequency = new FakeOfflineParam()
+    const Q = new FakeOfflineParam()
+    const gain = new FakeOfflineParam()
+    this.params.push(frequency, Q, gain)
     return {
       type: '',
-      frequency: new FakeOfflineParam(),
-      Q: new FakeOfflineParam(),
-      gain: new FakeOfflineParam(),
+      frequency,
+      Q,
+      gain,
       connect: () => undefined,
     }
   }
   createDynamicsCompressor() {
+    const threshold = new FakeOfflineParam()
+    const knee = new FakeOfflineParam()
+    const ratio = new FakeOfflineParam()
+    const attack = new FakeOfflineParam()
+    const release = new FakeOfflineParam()
+    this.params.push(threshold, knee, ratio, attack, release)
     return {
-      threshold: new FakeOfflineParam(),
-      knee: new FakeOfflineParam(),
-      ratio: new FakeOfflineParam(),
-      attack: new FakeOfflineParam(),
-      release: new FakeOfflineParam(),
+      threshold,
+      knee,
+      ratio,
+      attack,
+      release,
       connect: () => undefined,
     }
   }
@@ -206,14 +241,34 @@ export class FakeOfflineContext {
       buffer: null,
       playbackRate: new FakeOfflineParam(),
       connect: () => undefined,
-      start: () => undefined,
+      start: (when: number, offset: number, duration: number) => {
+        this.starts.push({ when, offset, duration })
+      },
     }
   }
   decodeAudioData(): Promise<FakeAudioBuffer> {
-    return Promise.resolve(new FakeAudioBuffer())
+    return Promise.resolve(
+      new FakeAudioBuffer({
+        length: Math.round(this.sampleRate * FakeOfflineContext.decodeSeconds),
+        sampleRate: this.sampleRate,
+      }),
+    )
   }
   startRendering(): Promise<FakeAudioBuffer> {
-    return Promise.resolve(new FakeAudioBuffer())
+    // A real OfflineAudioContext renders exactly the requested frame count.
+    const buffer = new FakeAudioBuffer({
+      numberOfChannels: this.numberOfChannels,
+      length: this.length,
+      sampleRate: this.sampleRate,
+    })
+    const sampleAt = FakeOfflineContext.renderSample
+    if (sampleAt) {
+      for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+        const data = buffer.getChannelData(channel)
+        for (let i = 0; i < data.length; i++) data[i] = sampleAt(i, channel)
+      }
+    }
+    return Promise.resolve(buffer)
   }
 }
 

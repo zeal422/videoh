@@ -58,6 +58,7 @@ import {
   base64ToBytes,
   lutGridByteLength,
 } from './lut'
+import { sanitizeSequenceRangeField } from './sequence-range'
 import { applyMarkerPatch, isMarkerColor } from './markers'
 import {
   isValidContentHash,
@@ -119,11 +120,12 @@ import type {
  * compound-clip sequences (0.8.1); v5 added the per-asset media content hash
  * (0.23.0); v6 added clip rotation and the flip pair (0.24.0); v7 added the
  * project font library and shape clips (0.25.0); v8 added track groups and the
- * brand kit (0.26.0); v9 added the static stretch pair (0.29.5). The loader
- * accepts every version from 1 up to the current one, so older files load with
- * the newer features absent; only files from a NEWER app version are refused.
+ * brand kit (0.26.0); v9 added the static stretch pair (0.29.5); v10 added the
+ * root sequence In/Out range (0.33.0). The loader accepts every version from 1
+ * up to the current one, so older files load with the newer features absent;
+ * only files from a NEWER app version are refused.
  */
-export const SERIALIZATION_VERSION = 9
+export const SERIALIZATION_VERSION = 10
 export const PROJECT_FILE_EXTENSION = '.veproj.json'
 
 export interface SerializedMedia {
@@ -291,16 +293,29 @@ export function deserializeDoc(data: unknown): {
       : isValidProjectId(projectRaw.id)
         ? projectRaw.id
         : recoveredProjectId(projectRaw.id)
+  // The same clamps `setProjectSettings` applies: a hand-edited file cannot
+  // install a value the UI would reject. Without them a hostile fps makes
+  // the export frame count Infinity (the render loop never terminates) and a
+  // hostile width lands on canvas.width unchecked.
+  const projectWidth = clamp(
+    Math.round(numOr(projectRaw.width, 1920)),
+    PROJECT_MIN_W,
+    PROJECT_MAX_W,
+  )
+  const projectHeight = clamp(
+    Math.round(numOr(projectRaw.height, 1080)),
+    PROJECT_MIN_H,
+    PROJECT_MAX_H,
+  )
+  const projectFps = clamp(Math.round(numOr(projectRaw.fps, 30)), FPS_MIN, FPS_MAX)
+  const projectRange = hydrateSequenceRange(projectRaw.sequenceIn, projectRaw.sequenceOut)
   const project: Project = {
     id: projectId,
     name: typeof projectRaw.name === 'string' ? projectRaw.name : 'Imported Project',
-    // The same clamps `setProjectSettings` applies: a hand-edited file cannot
-    // install a value the UI would reject. Without them a hostile fps makes
-    // the export frame count Infinity (the render loop never terminates) and a
-    // hostile width lands on canvas.width unchecked.
-    width: clamp(Math.round(numOr(projectRaw.width, 1920)), PROJECT_MIN_W, PROJECT_MAX_W),
-    height: clamp(Math.round(numOr(projectRaw.height, 1080)), PROJECT_MIN_H, PROJECT_MAX_H),
-    fps: clamp(Math.round(numOr(projectRaw.fps, 30)), FPS_MIN, FPS_MAX),
+    width: projectWidth,
+    height: projectHeight,
+    fps: projectFps,
+    ...projectRange,
     ...(projectMarkers ? { markers: projectMarkers } : {}),
     ...(projectDefaults ? { keyframeDefaults: projectDefaults } : {}),
     ...(projectLuts ? { luts: projectLuts } : {}),
@@ -403,6 +418,30 @@ export function deserializeDoc(data: unknown): {
   for (const sequence of project.sequences ?? []) dropLaneClips(sequence.tracks)
 
   return { doc, missingMediaIds, warnings: hydrationWarnings(stats) }
+}
+
+/**
+ * Hydrates the root sequence range. A valid single mark survives, so a user
+ * can save Mark In without Mark Out. A finite pair also survives when a
+ * project-rate change makes it shorter than one frame: dropping both authored
+ * marks would lose the user's range, and `sequenceRangeError` already blocks
+ * export until it is corrected. An inverted pair still drops both because no
+ * command can author it, so it is file corruption rather than a repairable
+ * range.
+ */
+function hydrateSequenceRange(
+  rawIn: unknown,
+  rawOut: unknown,
+): Pick<Project, 'sequenceIn' | 'sequenceOut'> {
+  const inValue = sanitizeSequenceRangeField(rawIn)
+  const outValue = sanitizeSequenceRangeField(rawOut)
+  const sequenceIn = typeof inValue === 'number' ? inValue : undefined
+  const sequenceOut = typeof outValue === 'number' ? outValue : undefined
+  if (sequenceIn !== undefined && sequenceOut !== undefined && sequenceOut < sequenceIn) return {}
+  return {
+    ...(sequenceIn !== undefined ? { sequenceIn } : {}),
+    ...(sequenceOut !== undefined ? { sequenceOut } : {}),
+  }
 }
 
 /** Hydrates a track list (root or a compound sequence). */

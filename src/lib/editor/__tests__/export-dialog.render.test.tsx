@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   audioSupported: true,
   offlineAll: false,
   offlineAudio: [] as string[],
+  offlineRanges: [] as Array<{ kind: 'all' | 'audio'; start?: number; end?: number }>,
+  audible: true,
 }))
 
 vi.mock('../export/mp4', async (importOriginal) => {
@@ -25,15 +27,21 @@ vi.mock('../export/mp4', async (importOriginal) => {
     webCodecsSupported: () => true,
     audioCodecSupported: () => mocks.audioSupported,
     probeExportCodecs: async () => mocks.codecs,
-    hasAudibleMix: () => true,
+    hasAudibleMix: () => mocks.audible,
     exportTimeline: mocks.exportTimeline,
     downloadBlob: mocks.downloadBlob,
   }
 })
 
 vi.mock('../offline', () => ({
-  hasOfflineMedia: () => mocks.offlineAll,
-  offlineAudibleMedia: () => mocks.offlineAudio,
+  hasOfflineMedia: (_doc: unknown, range?: { start: number; end: number }) => {
+    mocks.offlineRanges.push({ kind: 'all', start: range?.start, end: range?.end })
+    return mocks.offlineAll
+  },
+  offlineAudibleMedia: (_doc: unknown, range?: { start: number; end: number }) => {
+    mocks.offlineRanges.push({ kind: 'audio', start: range?.start, end: range?.end })
+    return mocks.offlineAudio
+  },
 }))
 
 function doc() {
@@ -80,6 +88,8 @@ beforeEach(() => {
   mocks.audioSupported = true
   mocks.offlineAll = false
   mocks.offlineAudio = []
+  mocks.offlineRanges = []
+  mocks.audible = true
   mocks.exportTimeline.mockReset()
   mocks.downloadBlob.mockReset()
 })
@@ -203,6 +213,37 @@ describe('export dialog offline gate (0.21.0)', () => {
     render(<ExportDialog open onOpenChange={() => {}} />)
     expect(screen.getByRole('button', { name: 'Start export' })).toBeDisabled()
     expect(screen.getByTestId('export-offline-warning')).toBeInTheDocument()
+  })
+})
+
+describe('export dialog no-audio copy', () => {
+  it('names the selected range when it has no audible audio', async () => {
+    const ranged = doc()
+    ranged.project.sequenceIn = 0.5
+    ranged.project.sequenceOut = 1.5
+    useEditorStore.setState({ doc: ranged })
+    render(<ExportDialog open onOpenChange={() => {}} />)
+    const user = await openFormatMenu()
+    await user.click(screen.getByRole('option', { name: 'WAV audio' }))
+
+    // Flip the mix to silent without changing the selected audio container.
+    mocks.audible = false
+    act(() => useEditorStore.setState({ doc: { ...ranged } }))
+    expect(screen.getByTestId('export-container-unsupported')).toHaveTextContent(
+      'The selected range (0:00.5 to 0:01.5) has no audible audio. Move the marks or clear them to export the full timeline.',
+    )
+  })
+
+  it('keeps the timeline copy when the full sequence has no audible audio', async () => {
+    render(<ExportDialog open onOpenChange={() => {}} />)
+    const user = await openFormatMenu()
+    await user.click(screen.getByRole('option', { name: 'WAV audio' }))
+
+    mocks.audible = false
+    act(() => useEditorStore.setState({ doc: doc() }))
+    expect(screen.getByTestId('export-container-unsupported')).toHaveTextContent(
+      'The timeline has no audible audio. Add audio or export a video.',
+    )
   })
 })
 
@@ -551,5 +592,113 @@ describe('export project guard (0.25.0)', () => {
     // The dialog never left setup: no result, still ready to start.
     expect(screen.getByRole('button', { name: 'Start export' })).toBeInTheDocument()
     expect(screen.queryByTestId('export-result-video')).not.toBeInTheDocument()
+  })
+})
+
+describe('export dialog range and delivery presets (0.33.0)', () => {
+  function videoDoc() {
+    const next = createDoc()
+    const asset = createMediaAsset({
+      id: 'mv',
+      kind: 'video',
+      name: 'clip.mp4',
+      duration: 10,
+      width: 1920,
+      height: 1080,
+      url: 'blob:v',
+    })
+    next.media = [asset]
+    next.project.tracks[0] = createTrack('video', 1, {
+      clips: [createClip({ id: 'cv', mediaId: 'mv', start: 0, duration: 10 })],
+    })
+    return next
+  }
+
+  it('shows the full sequence and a ranged summary', () => {
+    useEditorStore.setState({ doc: videoDoc() })
+    const first = render(<ExportDialog open onOpenChange={() => {}} />)
+    expect(screen.getByTestId('export-range-summary')).toHaveTextContent('Full sequence (0:10.0)')
+    first.unmount()
+
+    const ranged = videoDoc()
+    ranged.project.sequenceIn = 1
+    ranged.project.sequenceOut = 3
+    useEditorStore.setState({ doc: ranged })
+    render(<ExportDialog open onOpenChange={() => {}} />)
+    expect(screen.getByTestId('export-range-summary')).toHaveTextContent(
+      'Range 0:01.0 to 0:03.0 (0:02.0)',
+    )
+  })
+
+  it('blocks Start and explains an invalid range', () => {
+    const ranged = videoDoc()
+    ranged.project.sequenceIn = 5
+    ranged.project.sequenceOut = 5
+    useEditorStore.setState({ doc: ranged })
+    render(<ExportDialog open onOpenChange={() => {}} />)
+    expect(screen.getByTestId('export-range-error')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start export' })).toBeDisabled()
+  })
+
+  it('fills all four fields from a preset and falls back to Custom on edit', async () => {
+    useEditorStore.setState({ doc: videoDoc() })
+    render(<ExportDialog open onOpenChange={() => {}} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('export-delivery-preset'))
+    await user.click(screen.getByRole('option', { name: '9:16, 1080 x 1920, 12 Mbps' }))
+    expect(screen.getByLabelText('Output width (px)')).toHaveValue(1080)
+    expect(screen.getByLabelText('Output height (px)')).toHaveValue(1920)
+    expect(screen.getByLabelText('Video bitrate (Mbps, optional)')).toHaveValue(12)
+    expect(screen.getByTestId('export-delivery-preset')).toHaveTextContent(
+      '9:16, 1080 x 1920, 12 Mbps',
+    )
+
+    fireEvent.change(screen.getByLabelText('Output width (px)'), { target: { value: '1280' } })
+    expect(screen.getByTestId('export-delivery-preset')).toHaveTextContent('Custom')
+  })
+
+  it('checks the offline gate against the selected range', async () => {
+    const ranged = videoDoc()
+    ranged.project.sequenceIn = 2
+    ranged.project.sequenceOut = 4
+    useEditorStore.setState({ doc: ranged })
+    render(<ExportDialog open onOpenChange={() => {}} />)
+    const user = await openFormatMenu()
+    await user.click(screen.getByRole('option', { name: 'WAV audio' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Start export' })).not.toBeDisabled(),
+    )
+    expect(mocks.offlineRanges).toContainEqual({ kind: 'audio', start: 2, end: 4 })
+  })
+
+  it('checks the video offline gate against the selected range', () => {
+    const ranged = videoDoc()
+    ranged.project.sequenceIn = 2
+    ranged.project.sequenceOut = 4
+    useEditorStore.setState({ doc: ranged })
+    render(<ExportDialog open onOpenChange={() => {}} />)
+    expect(mocks.offlineRanges).toContainEqual({ kind: 'all', start: 2, end: 4 })
+  })
+
+  it('passes the persisted range to the exporter on the doc', async () => {
+    const ranged = videoDoc()
+    ranged.project.sequenceIn = 1
+    ranged.project.sequenceOut = 3
+    useEditorStore.setState({ doc: ranged })
+    mocks.exportTimeline.mockResolvedValue({
+      kind: 'blob',
+      blob: new Blob(['x'], { type: 'video/mp4' }),
+      mimeType: 'video/mp4',
+      duration: 2,
+    })
+    render(<ExportDialog open onOpenChange={() => {}} />)
+    expect(screen.getByTestId('export-size-estimate')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Start export' }))
+    await waitFor(() => expect(mocks.exportTimeline).toHaveBeenCalledTimes(1))
+    const [doc] = mocks.exportTimeline.mock.calls[0] as [
+      { project: { sequenceIn?: number; sequenceOut?: number } },
+    ]
+    expect(doc.project.sequenceIn).toBe(1)
+    expect(doc.project.sequenceOut).toBe(3)
   })
 })

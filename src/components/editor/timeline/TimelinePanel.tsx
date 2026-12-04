@@ -1,6 +1,14 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   Volume2,
   VolumeX,
@@ -49,6 +57,7 @@ import { toast } from '@/hooks/use-toast'
 import { Ruler } from './Ruler'
 import { ClipView, computeFadeIn } from './ClipView'
 import { SequenceMarkers } from './SequenceMarkers'
+import { SequenceRange } from './SequenceRange'
 import {
   filmstripProgressSnapshot,
   filmstripsReady,
@@ -76,6 +85,7 @@ import {
 import { autoScrollStep, autoScrollStepX, nextZoomPxPerSec } from '@/lib/editor/timeline-scroll'
 import { canCloseGaps } from '@/lib/editor/timeline-edit-plan'
 import {
+  activeSequenceDuration,
   activeTracks,
   docDuration,
   findSequence,
@@ -90,7 +100,7 @@ import {
   trackGroupById,
   trackGroupMembership,
 } from '@/lib/editor/track-groups'
-import { markersEnd } from '@/lib/editor/markers'
+import { markersEnd, visibleClipMarkers } from '@/lib/editor/markers'
 import { applySnap, computeSnapPoints } from '@/lib/editor/snap'
 import { playbackRef } from '@/lib/editor/playback/engine-ref'
 import { useEditorStore } from '@/lib/editor/store'
@@ -108,6 +118,26 @@ const TRACK_HEIGHT: Record<TrackKind, number> = {
 }
 const RULER_HEIGHT = 28
 const TAIL_PADDING_SEC = 20
+/** Grab width around the 1px playhead line so the line itself can be dragged. */
+const PLAYHEAD_HIT_WIDTH = 9
+/** Bottom of a lane reserved for the clip inset plus the 8px marker tabs. */
+const PLAYHEAD_HIT_BOTTOM_INSET = 16
+/** Clip marker tab width (`w-2` in ClipMarkers). */
+const CLIP_MARKER_TAB_WIDTH = 8
+
+/**
+ * True when a clip marker tab in this lane overlaps the playhead grab strip.
+ * Only then may the strip stop above the tab row; everywhere else it covers
+ * the whole lane so a lower press scrubs instead of moving the clip.
+ */
+function markerTabAtPlayhead(track: Track, playhead: number, pxPerSec: number): boolean {
+  const reach = (PLAYHEAD_HIT_WIDTH + CLIP_MARKER_TAB_WIDTH) / 2
+  return track.clips.some((clip) =>
+    visibleClipMarkers(clip).some(
+      ({ timelineTime }) => Math.abs((timelineTime - playhead) * pxPerSec) <= reach,
+    ),
+  )
+}
 
 /** Lane highlight while dragged media hovers over the row itself (drop ONTO the track). */
 const LANE_DROP_HIGHLIGHT: Record<TrackKind, string> = {
@@ -141,7 +171,7 @@ type DropIndicator =
  * exactly like it covers the line.
  *
  * Two more artifact rules learned the hard way (user screenshots):
- * - The line/guide are confined to the track rows (top: RULER_HEIGHT,
+ * - The line/guide are confined to the track rows (top: rowsTop,
  *   height: tracksHeight) — running to the content bottom painted a stray
  *   dot in the empty strip below the last row where no header can cover it.
  * - Row separators live on the lane + header cells, NOT on the row div:
@@ -168,6 +198,7 @@ export function TimelinePanel() {
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const scrubbingRef = useRef(false)
+  const playheadDragRef = useRef<{ pointerId: number; offset: number } | null>(null)
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null)
   /** Group rename dialog target and draft (0.26.0). */
   const [groupEdit, setGroupEdit] = useState<TrackGroup | null>(null)
@@ -221,6 +252,16 @@ export function TimelinePanel() {
   // timeline renders and gestures over THIS list, so editing a nested sequence
   // never touches a root lane.
   const activeSequencePath = useEditorStore((s) => s.activeSequencePath)
+  // The compound breadcrumb is a real row between the ruler and the lanes.
+  // Measure it so the playhead line, grab strips and row overlays start at the
+  // first lane instead of the ruler bottom. Zero when the breadcrumb is absent.
+  const breadcrumbRef = useRef<HTMLDivElement>(null)
+  const [breadcrumbHeight, setBreadcrumbHeight] = useState(0)
+  useLayoutEffect(() => {
+    const el = breadcrumbRef.current
+    setBreadcrumbHeight(el ? el.getBoundingClientRect().height : 0)
+  }, [activeSequencePath])
+  const rowsTop = RULER_HEIGHT + breadcrumbHeight
   const tracks = useMemo(() => activeTracks(doc, activeSequencePath), [doc, activeSequencePath])
   // True only after every mounted video/image strip request has settled; the
   // screenshot procedure waits on this root marker instead of a hand-picked clip.
@@ -239,9 +280,10 @@ export function TimelinePanel() {
   // reach them or a marker would be parked off-screen with no way to scroll
   // to it. Markers are root-scoped, so a child sequence shows none.
   const markerEnd = useMemo(() => markersEnd(doc.project), [doc.project])
+  const rangeEnd = activeSequencePath.length === 0 ? (doc.project.sequenceOut ?? 0) : 0
   const contentWidth = Math.max(
     600,
-    (Math.max(duration, markerEnd) + TAIL_PADDING_SEC) * pxPerSec,
+    (Math.max(duration, markerEnd, rangeEnd) + TAIL_PADDING_SEC) * pxPerSec,
     viewportLaneWidth,
   )
   // Total pixel height of the track rows — bounds the playhead line and snap
@@ -301,19 +343,23 @@ export function TimelinePanel() {
 
   /**
    * Pointer position in lane coordinates: x from the lanes' origin (after the
-   * sticky header column), y from the top of the first row (after the ruler).
-   * The content box is re-read on every call, so the mapping stays correct
-   * while the view auto-scrolls under a stationary pointer.
+   * sticky header column), y from the top of the first row (after the ruler
+   * and any compound breadcrumb). The content box is re-read on every call, so
+   * the mapping stays correct while the view auto-scrolls under a stationary
+   * pointer.
    */
-  const lanePointFromClient = useCallback((clientX: number, clientY: number) => {
-    const contentEl = contentRef.current
-    if (!contentEl) return null
-    const rect = contentEl.getBoundingClientRect()
-    return {
-      x: clientX - rect.left - TRACK_HEADER_WIDTH,
-      y: clientY - rect.top - RULER_HEIGHT,
-    }
-  }, [])
+  const lanePointFromClient = useCallback(
+    (clientX: number, clientY: number) => {
+      const contentEl = contentRef.current
+      if (!contentEl) return null
+      const rect = contentEl.getBoundingClientRect()
+      return {
+        x: clientX - rect.left - TRACK_HEADER_WIDTH,
+        y: clientY - rect.top - rowsTop,
+      }
+    },
+    [rowsTop],
+  )
 
   /** Vertical span of every lane in lane coordinates, from the same row-height
    *  constants the lanes render with. */
@@ -500,6 +546,65 @@ export function TimelinePanel() {
     window.addEventListener('pointercancel', g.onCancel, true)
   }
 
+  /**
+   * The playhead line doubles as a scrub handle. The ruler already scrubs, but
+   * the long pink line is the affordance users reach for over the clips. When
+   * it was pointer-events-none, that press fell through to the clip and moved
+   * it instead. The narrow wrapper captures the drag without widening the line.
+   */
+  const playheadTimeAt = (clientX: number, clientY: number): number => {
+    const point = lanePointFromClient(clientX, clientY)
+    // Signed: the grab offset is computed from this, and movePlayheadDrag does
+    // the final [0, duration] clamp. Pre-clamping here made a left-edge grab
+    // carry a positive offset it could never spend, so the playhead could not
+    // reach zero.
+    return point ? point.x / pxPerSec : 0
+  }
+
+  const beginPlayheadDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    // One pointer owns the scrub. A second press must not replace the owner
+    // and strand the first pointer's capture.
+    if (playheadDragRef.current) return
+    const time = playheadTimeAt(e.clientX, e.clientY)
+    playheadDragRef.current = { pointerId: e.pointerId, offset: playhead - time }
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      /* headless/automation: proceed without capture */
+    }
+    playbackRef.current?.pause()
+    playbackRef.current?.seek(playhead)
+  }
+
+  const movePlayheadDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = playheadDragRef.current
+    if (!drag || e.pointerId !== drag.pointerId) return
+    // A release outside the strip (or a lane removed under the capture) must
+    // not leave a hover seeking with no button down.
+    if (e.buttons === 0) {
+      playheadDragRef.current = null
+      return
+    }
+    const store = useEditorStore.getState()
+    const duration = activeSequenceDuration(store.doc, store.activeSequencePath)
+    const next = Math.min(Math.max(playheadTimeAt(e.clientX, e.clientY) + drag.offset, 0), duration)
+    playbackRef.current?.seek(next)
+  }
+
+  const endPlayheadDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = playheadDragRef.current
+    if (!drag || e.pointerId !== drag.pointerId) return
+    playheadDragRef.current = null
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    } catch {
+      /* synthetic pointer */
+    }
+  }
+
   // Unmount safety net: never leave window listeners or a rAF loop behind.
   useEffect(
     () => () => {
@@ -529,7 +634,7 @@ export function TimelinePanel() {
       if (e.clientY < scrollRect.top + RULER_HEIGHT) return null
       if (e.clientX < scrollRect.left + TRACK_HEADER_WIDTH) return null
       const heights = tracks.map((t) => TRACK_HEIGHT[t.kind])
-      const target = computeTrackDropTarget(e.clientY - contentRect.top - RULER_HEIGHT, heights)
+      const target = computeTrackDropTarget(e.clientY - contentRect.top - rowsTop, heights)
       if (!target) return null
       if (target.mode === 'lane') return { mode: 'lane', index: target.index }
       const dragKind = mediaKindFromDragEvent(e)
@@ -542,7 +647,7 @@ export function TimelinePanel() {
         name: previewTrackName(doc, kind, activeSequencePath[activeSequencePath.length - 1]),
       }
     },
-    [doc, tracks, activeSequencePath],
+    [doc, tracks, activeSequencePath, rowsTop],
   )
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -827,6 +932,8 @@ export function TimelinePanel() {
                   scrubbingRef.current = false
                 }}
               />
+              {/* Sequence In/Out work area, below the marker tabs */}
+              <SequenceRange pxPerSec={pxPerSec} />
               {/* Sequence markers: DOM overlay above the ruler canvas */}
               <SequenceMarkers pxPerSec={pxPerSec} />
             </div>
@@ -847,6 +954,7 @@ export function TimelinePanel() {
               Each crumb jumps to that level; "Project" returns to the root. */}
           {activeSequencePath.length > 0 && (
             <div
+              ref={breadcrumbRef}
               data-testid="sequence-breadcrumb"
               className="flex items-center gap-1 border-b border-border/60 bg-background/80 px-2 py-1 text-[11px]"
             >
@@ -954,16 +1062,54 @@ export function TimelinePanel() {
           {/* playhead line — starts BELOW the ruler (the diamond lives in the
               ruler row above), spans exactly the track rows, and paints UNDER
               the sticky headers (z-30) so scrolling it beneath the header
-              column hides it instead of slicing through the V1/A1 labels */}
+              column hides it instead of slicing through the V1/A1 labels. */}
           <div
             aria-hidden="true"
+            data-testid="playhead-line"
             className="pointer-events-none absolute z-20 w-px bg-rose-500/90"
             style={{
               left: TRACK_HEADER_WIDTH + playhead * pxPerSec,
-              top: RULER_HEIGHT,
+              top: rowsTop,
               height: tracksHeight,
             }}
           />
+          {/* Per-lane grab strips: pressing the line scrubs instead of
+              falling through to the clip. They cover the whole lane except
+              when a clip marker tab sits on the playhead; only that lane
+              keeps the bottom inset so the marker stays clickable. The razor
+              owns every press over a clip, so the strips step aside. */}
+          {activeTool !== 'razor' &&
+            laneBoxes(tracks).map((box) => {
+              const track = tracks.find((t) => t.id === box.trackId)
+              const reserveMarkerRow =
+                track !== undefined && markerTabAtPlayhead(track, playhead, pxPerSec)
+              return (
+                <div
+                  key={`playhead-hit-${box.trackId}`}
+                  aria-hidden="true"
+                  data-playhead-hit={box.trackId}
+                  className="absolute z-20 cursor-ew-resize touch-none"
+                  style={{
+                    left: TRACK_HEADER_WIDTH + playhead * pxPerSec - PLAYHEAD_HIT_WIDTH / 2,
+                    top: rowsTop + box.top,
+                    height: Math.max(
+                      0,
+                      box.height - (reserveMarkerRow ? PLAYHEAD_HIT_BOTTOM_INSET : 0),
+                    ),
+                    width: PLAYHEAD_HIT_WIDTH,
+                  }}
+                  onPointerDown={beginPlayheadDrag}
+                  onPointerMove={movePlayheadDrag}
+                  onPointerUp={endPlayheadDrag}
+                  onPointerCancel={endPlayheadDrag}
+                  onLostPointerCapture={(e) => {
+                    if (playheadDragRef.current?.pointerId === e.pointerId) {
+                      playheadDragRef.current = null
+                    }
+                  }}
+                />
+              )
+            })}
 
           {/* snap guide — above clips, below playhead/headers/ruler, and
               confined to the track rows like the playhead line */}
@@ -973,7 +1119,7 @@ export function TimelinePanel() {
               className="pointer-events-none absolute z-[15] w-px bg-amber-300"
               style={{
                 left: TRACK_HEADER_WIDTH + snapLine * pxPerSec,
-                top: RULER_HEIGHT,
+                top: rowsTop,
                 height: tracksHeight,
               }}
             />
@@ -989,7 +1135,7 @@ export function TimelinePanel() {
               className="pointer-events-none absolute z-[12] rounded-sm border border-rose-400/80 bg-rose-500/10"
               style={{
                 left: TRACK_HEADER_WIDTH + marquee.left,
-                top: RULER_HEIGHT + marquee.top,
+                top: rowsTop + marquee.top,
                 width: Math.max(0, marquee.right - marquee.left),
                 height: Math.max(0, marquee.bottom - marquee.top),
               }}
@@ -1010,7 +1156,7 @@ export function TimelinePanel() {
                 width: contentWidth,
                 // Keep the 2px line fully inside the rows region — at the top
                 // boundary it would otherwise hide under the sticky ruler.
-                top: RULER_HEIGHT + Math.max(0, dropIndicator.top - 1),
+                top: rowsTop + Math.max(0, dropIndicator.top - 1),
               }}
             >
               <div

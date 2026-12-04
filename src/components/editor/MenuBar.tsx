@@ -48,6 +48,7 @@ import {
 } from '@/lib/editor/links'
 import { EditorCommandError } from '@/lib/editor/commands'
 import { activeSequenceDuration, activeTracks, findClip } from '@/lib/editor/factories'
+import { sequenceRangeActive, sequenceRangeMin } from '@/lib/editor/sequence-range'
 import { cn } from '@/lib/utils'
 import { GAIN_MAX, GAIN_MIN } from '@/lib/editor/constants'
 import { buildMenus, type MenuActionId, type MenuContext } from '@/lib/editor/menus'
@@ -223,6 +224,10 @@ export function MenuBar({
     hasMarkers,
     hasSelectedMarker: !!selectedMarker && markerSelectionExists(doc, selectedMarker),
     canAddMarker: selections.length > 0 || activeSequencePath.length === 0,
+    hasSequenceRange: activeSequencePath.length === 0 && sequenceRangeActive(doc),
+    canMarkSequenceRange:
+      activeSequencePath.length === 0 &&
+      activeSequenceDuration(doc, activeSequencePath) >= sequenceRangeMin(doc),
     snapEnabled,
     proxiesEnabled,
     panelHidden,
@@ -858,7 +863,8 @@ const SHORTCUT_ROWS: [string, string][] = [
   ['M', 'Add marker at playhead (clip marker when a clip is selected)'],
   ['Shift+M / Ctrl+Shift+M', 'Go to next / previous marker'],
   ['Shift+E', 'Mute / unmute the selected clip’s audio side'],
-  ['I / O', 'Mark source In / Out at the source playhead'],
+  ['I / O', 'Mark source In / Out; sequence In / Out when no source is loaded'],
+  ['Shift+I / Shift+O', 'Always mark the root sequence In / Out'],
   [', / .', 'Insert / overwrite the marked source at the playhead'],
   ['G', 'Audio Gain dialog'],
   ['T', 'Add text clip at playhead (Type tool)'],

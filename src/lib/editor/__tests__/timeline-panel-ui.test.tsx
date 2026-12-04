@@ -11,6 +11,7 @@ import { applyCommands } from '@/lib/editor/commands'
 import * as commandsModule from '@/lib/editor/commands'
 import { installBrowserMocks, type MockHarness } from './mocks/browser-mocks'
 import { currentTransientToken, editorStore, isTransientActive, useEditorStore } from '../store'
+import { playbackRef } from '@/lib/editor/playback/engine-ref'
 import { PPS_DEFAULT } from '@/lib/editor/constants'
 import { createClip, createDoc, createMediaAsset, createTrack, sourceTimeAt } from '../factories'
 import { toast } from '@/hooks/use-toast'
@@ -55,6 +56,31 @@ function docWithClips(): { doc: Doc; asset: MediaAsset; trackId: string } {
     },
     asset,
     trackId: track.id,
+  }
+}
+
+/** Root is 10s; the open compound child is 2s. */
+function nestedDoc(): Doc {
+  const asset = createMediaAsset({ kind: 'video', duration: 10, name: 'nested.mp4' })
+  const rootTrack = createTrack('video', 1)
+  rootTrack.clips = [
+    createClip({ id: 'root_clip', mediaId: asset.id, start: 0, duration: 10, inPoint: 0 }),
+  ]
+  const childTrack = createTrack('video', 1)
+  childTrack.clips = [
+    createClip({ id: 'child_clip', mediaId: asset.id, start: 0, duration: 2, inPoint: 0 }),
+  ]
+  return {
+    project: {
+      tracks: [rootTrack],
+      sequences: [{ id: 'seq1', name: 'Inner', tracks: [childTrack] }],
+      id: 'p_nested',
+      name: 'nested',
+      width: 1920,
+      height: 1080,
+      fps: 30,
+    },
+    media: [asset],
   }
 }
 
@@ -776,6 +802,369 @@ describe('marquee selection (box drag on empty lane space)', () => {
     // no box is ever drawn, so the drag cannot select either.
     expect(useEditorStore.getState().selections).toEqual([])
     expect(screen.queryByTestId('marquee-rect')).toBeNull()
+  })
+})
+
+describe('playhead line scrub', () => {
+  it('drags the playhead from the track area instead of the clip underneath', () => {
+    const { doc, asset } = docWithClips()
+    doc.project.tracks[0].clips = [
+      createClip({ id: 'clip_a', mediaId: asset.id, start: 0, duration: 5, inPoint: 0 }),
+    ]
+    useEditorStore.setState({ doc, playhead: 1, pxPerSec: PPS_DEFAULT, selections: [] })
+    const seek = vi.fn((t: number) => useEditorStore.getState().setPlayhead(t))
+    playbackRef.current = { seek, pause: vi.fn() } as unknown as typeof playbackRef.current
+    try {
+      render(<TimelinePanel />)
+      const content = document.querySelector('[data-timeline-scroll] > div') as HTMLElement
+      content.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 0,
+          right: 2000,
+          bottom: 200,
+          width: 2000,
+          height: 200,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect
+      const handle = document.querySelector('[data-playhead-hit]') as HTMLElement
+      // No marker tab under the line, so the strip reaches the lane bottom.
+      expect(handle.style.height).toBe('44px')
+
+      fireEvent.pointerDown(handle, {
+        button: 0,
+        clientX: TRACK_HEADER_WIDTH + PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 7,
+      })
+      expect(seek).toHaveBeenCalledWith(1)
+      fireEvent.pointerMove(handle, {
+        clientX: TRACK_HEADER_WIDTH + 3 * PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 7,
+        buttons: 1,
+      })
+      expect(seek).toHaveBeenLastCalledWith(3)
+      fireEvent.pointerUp(handle, { pointerId: 7 })
+
+      expect(useEditorStore.getState().playhead).toBe(3)
+      expect(useEditorStore.getState().doc).toBe(doc)
+      expect(useEditorStore.getState().selections).toEqual([])
+    } finally {
+      playbackRef.current = null
+    }
+  })
+
+  it('keeps the bottom inset only for a marker tab that sits on the playhead', () => {
+    const { doc, asset } = docWithClips()
+    const clip = createClip({
+      id: 'clip_marked',
+      mediaId: asset.id,
+      start: 0,
+      duration: 5,
+      inPoint: 0,
+    })
+    clip.markers = [{ id: 'm1', time: 1 }]
+    doc.project.tracks[0].clips = [clip]
+    useEditorStore.setState({ doc, playhead: 1, pxPerSec: PPS_DEFAULT, selections: [] })
+    render(<TimelinePanel />)
+
+    const handle = document.querySelector('[data-playhead-hit]') as HTMLElement
+    expect(handle.style.height).toBe('28px')
+
+    // Moving the line off the tab restores the full-lane grab surface.
+    act(() => useEditorStore.getState().setPlayhead(2))
+    expect(handle.style.height).toBe('44px')
+  })
+
+  it('removes the playhead strips while the razor tool is active', () => {
+    const { doc, asset } = docWithClips()
+    doc.project.tracks[0].clips = [
+      createClip({ id: 'clip_razor', mediaId: asset.id, start: 0, duration: 5, inPoint: 0 }),
+    ]
+    useEditorStore.setState({
+      doc,
+      playhead: 1,
+      pxPerSec: PPS_DEFAULT,
+      activeTool: 'razor',
+      selections: [],
+    })
+    render(<TimelinePanel />)
+
+    expect(screen.getByTestId('clip-clip_razor')).toBeInTheDocument()
+    expect(document.querySelector('[data-playhead-hit]')).toBeNull()
+  })
+
+  it('lets a left-edge grab reach zero after adding its offset', () => {
+    const { doc, asset } = docWithClips()
+    doc.project.tracks[0].clips = [
+      createClip({ id: 'clip_edge', mediaId: asset.id, start: 0, duration: 5, inPoint: 0 }),
+    ]
+    useEditorStore.setState({ doc, playhead: 0.2, pxPerSec: 20, selections: [] })
+    const seek = vi.fn((t: number) => useEditorStore.getState().setPlayhead(t))
+    playbackRef.current = { seek, pause: vi.fn() } as unknown as typeof playbackRef.current
+    try {
+      render(<TimelinePanel />)
+      const strip = document.querySelector('[data-playhead-hit]') as HTMLElement
+
+      fireEvent.pointerDown(strip, {
+        button: 0,
+        clientX: TRACK_HEADER_WIDTH,
+        clientY: 50,
+        pointerId: 21,
+      })
+      fireEvent.pointerMove(strip, {
+        clientX: TRACK_HEADER_WIDTH - 30,
+        clientY: 50,
+        pointerId: 21,
+        buttons: 1,
+      })
+      fireEvent.pointerUp(strip, { pointerId: 21 })
+
+      expect(useEditorStore.getState().playhead).toBe(0)
+    } finally {
+      playbackRef.current = null
+    }
+  })
+
+  it('keeps the first pointer in control of the playhead scrub', () => {
+    const { doc, asset } = docWithClips()
+    doc.project.tracks[0].clips = [
+      createClip({ id: 'clip_owner', mediaId: asset.id, start: 0, duration: 5, inPoint: 0 }),
+    ]
+    useEditorStore.setState({ doc, playhead: 1, pxPerSec: PPS_DEFAULT, selections: [] })
+    const seek = vi.fn((t: number) => useEditorStore.getState().setPlayhead(t))
+    playbackRef.current = { seek, pause: vi.fn() } as unknown as typeof playbackRef.current
+    try {
+      render(<TimelinePanel />)
+      const strip = document.querySelector('[data-playhead-hit]') as HTMLElement
+
+      fireEvent.pointerDown(strip, {
+        button: 0,
+        clientX: TRACK_HEADER_WIDTH + PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 31,
+      })
+      // A second pointer must not replace the owner.
+      fireEvent.pointerDown(strip, {
+        button: 0,
+        clientX: TRACK_HEADER_WIDTH + PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 32,
+      })
+      fireEvent.pointerMove(strip, {
+        clientX: TRACK_HEADER_WIDTH + 3 * PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 31,
+        buttons: 1,
+      })
+      fireEvent.pointerUp(strip, { pointerId: 31 })
+      expect(useEditorStore.getState().playhead).toBe(3)
+
+      fireEvent.pointerMove(strip, {
+        clientX: TRACK_HEADER_WIDTH + 5 * PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 32,
+        buttons: 1,
+      })
+      fireEvent.pointerUp(strip, { pointerId: 32 })
+      expect(useEditorStore.getState().playhead).toBe(3)
+    } finally {
+      playbackRef.current = null
+    }
+  })
+
+  it('ends the scrub when a move arrives without the primary button', () => {
+    const { doc, asset } = docWithClips()
+    doc.project.tracks[0].clips = [
+      createClip({ id: 'clip_lost', mediaId: asset.id, start: 0, duration: 5, inPoint: 0 }),
+    ]
+    useEditorStore.setState({ doc, playhead: 1, pxPerSec: PPS_DEFAULT, selections: [] })
+    const seek = vi.fn((t: number) => useEditorStore.getState().setPlayhead(t))
+    playbackRef.current = { seek, pause: vi.fn() } as unknown as typeof playbackRef.current
+    try {
+      render(<TimelinePanel />)
+      const strip = document.querySelector('[data-playhead-hit]') as HTMLElement
+
+      fireEvent.pointerDown(strip, {
+        button: 0,
+        clientX: TRACK_HEADER_WIDTH + PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 41,
+      })
+      fireEvent.pointerMove(strip, {
+        clientX: TRACK_HEADER_WIDTH + 3 * PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 41,
+        buttons: 0,
+      })
+      expect(useEditorStore.getState().playhead).toBe(1)
+
+      // The cleared ref lets a fresh press start cleanly.
+      fireEvent.pointerDown(strip, {
+        button: 0,
+        clientX: TRACK_HEADER_WIDTH + PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 42,
+      })
+      fireEvent.pointerMove(strip, {
+        clientX: TRACK_HEADER_WIDTH + 2 * PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 42,
+        buttons: 1,
+      })
+      fireEvent.pointerUp(strip, { pointerId: 42 })
+      expect(useEditorStore.getState().playhead).toBe(2)
+    } finally {
+      playbackRef.current = null
+    }
+  })
+})
+
+describe('compound sequence playhead', () => {
+  const breadcrumbRect = {
+    x: 0,
+    y: 0,
+    top: 0,
+    bottom: 24,
+    left: 0,
+    right: 0,
+    width: 0,
+    height: 24,
+    toJSON: () => ({}),
+  } as DOMRect
+
+  it('starts the line and grab strip below the breadcrumb', () => {
+    const original = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this.dataset.testid === 'sequence-breadcrumb') return breadcrumbRect
+      return original.call(this)
+    }
+    try {
+      useEditorStore.setState({
+        doc: nestedDoc(),
+        activeSequencePath: ['seq1'],
+        playhead: 1,
+        pxPerSec: PPS_DEFAULT,
+        selections: [],
+      })
+      render(<TimelinePanel />)
+
+      expect(screen.getByTestId('sequence-breadcrumb')).toBeInTheDocument()
+      expect(screen.getByTestId('playhead-line').style.top).toBe('52px')
+      const strip = document.querySelector('[data-playhead-hit]') as HTMLElement
+      expect(strip.style.top).toBe('52px')
+      expect(strip.style.height).toBe('44px')
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = original
+    }
+  })
+
+  it('clamps the playhead drag to the open child sequence, not the root', () => {
+    useEditorStore.setState({
+      doc: nestedDoc(),
+      activeSequencePath: ['seq1'],
+      playhead: 1,
+      pxPerSec: PPS_DEFAULT,
+      selections: [],
+    })
+    const seek = vi.fn((t: number) => useEditorStore.getState().setPlayhead(t))
+    playbackRef.current = { seek, pause: vi.fn() } as unknown as typeof playbackRef.current
+    try {
+      render(<TimelinePanel />)
+      const strip = document.querySelector('[data-playhead-hit]') as HTMLElement
+
+      fireEvent.pointerDown(strip, {
+        button: 0,
+        clientX: TRACK_HEADER_WIDTH + PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 11,
+      })
+      fireEvent.pointerMove(strip, {
+        clientX: TRACK_HEADER_WIDTH + 8 * PPS_DEFAULT,
+        clientY: 50,
+        pointerId: 11,
+        buttons: 1,
+      })
+      fireEvent.pointerUp(strip, { pointerId: 11 })
+
+      expect(seek).toHaveBeenLastCalledWith(2)
+      expect(useEditorStore.getState().playhead).toBe(2)
+    } finally {
+      playbackRef.current = null
+    }
+  })
+})
+
+describe('work-area bar drag', () => {
+  function rangeTimeline() {
+    const { doc, asset } = docWithClips()
+    doc.project.tracks[0].clips = [
+      createClip({ id: 'clip_range', mediaId: asset.id, start: 0, duration: 5, inPoint: 0 }),
+    ]
+    return doc
+  }
+
+  function mockSeek() {
+    const seek = vi.fn((t: number) => useEditorStore.getState().setPlayhead(t))
+    playbackRef.current = { seek, pause: vi.fn() } as unknown as typeof playbackRef.current
+    return seek
+  }
+
+  it('slides the range from the bar without moving the playhead', () => {
+    const doc = rangeTimeline()
+    doc.project.sequenceIn = 1
+    doc.project.sequenceOut = 3
+    useEditorStore.setState({ doc, playhead: 1, pxPerSec: PPS_DEFAULT, selections: [] })
+    const seek = mockSeek()
+    try {
+      render(<TimelinePanel />)
+      const before = useEditorStore.getState().past.length
+      const body = screen.getByTestId('sequence-range-body')
+
+      fireEvent.pointerDown(body, { button: 0, clientX: 200, clientY: 20, pointerId: 7 })
+      fireEvent.pointerMove(window, {
+        clientX: 200 + PPS_DEFAULT,
+        clientY: 20,
+        pointerId: 7,
+      })
+      fireEvent.pointerUp(window, { pointerId: 7 })
+
+      const state = useEditorStore.getState()
+      expect(seek).not.toHaveBeenCalled()
+      expect(state.playhead).toBe(1)
+      expect(state.doc.project.sequenceIn).toBeCloseTo(2)
+      expect(state.doc.project.sequenceOut).toBeCloseTo(4)
+      expect(state.past.length).toBe(before + 1)
+    } finally {
+      playbackRef.current = null
+    }
+  })
+
+  it('consumes a full-sequence bar drag instead of scrubbing the ruler', () => {
+    const doc = rangeTimeline()
+    useEditorStore.setState({ doc, playhead: 1, pxPerSec: PPS_DEFAULT, selections: [] })
+    const seek = mockSeek()
+    try {
+      render(<TimelinePanel />)
+      const before = useEditorStore.getState().past.length
+      const body = screen.getByTestId('sequence-range-body')
+
+      fireEvent.pointerDown(body, { button: 0, clientX: 200, clientY: 20, pointerId: 8 })
+      fireEvent.pointerMove(window, { clientX: 400, clientY: 20, pointerId: 8 })
+      fireEvent.pointerUp(window, { pointerId: 8 })
+
+      const state = useEditorStore.getState()
+      expect(seek).not.toHaveBeenCalled()
+      expect(state.playhead).toBe(1)
+      expect(state.doc.project.sequenceIn).toBeUndefined()
+      expect(state.doc.project.sequenceOut).toBeUndefined()
+      expect(state.past.length).toBe(before)
+    } finally {
+      playbackRef.current = null
+    }
   })
 })
 

@@ -45,6 +45,7 @@ export default defineConfig({
         'src/lib/editor/ripple-trim.ts',
         'src/lib/editor/slip.ts',
         'src/lib/editor/sequence-ops.ts',
+        'src/lib/editor/sequence-range.ts',
         'src/lib/editor/placement.ts',
         'src/lib/editor/action-executor.ts',
         'src/lib/editor/keyframe-graph-gesture.ts',

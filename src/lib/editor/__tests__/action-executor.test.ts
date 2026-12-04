@@ -653,3 +653,22 @@ describe('executor static locks', () => {
     }
   })
 })
+
+describe('sequence range actions (0.33.0)', () => {
+  it('dispatches Mark In, Mark Out, and Clear through the shared builders', () => {
+    const { doc } = clipDoc()
+    const ctx = makeContext({ state: { doc, playhead: 2 } })
+    expect(executeAction('sequence.markIn', ctx).commands).toEqual([
+      { type: 'setSequenceRange', sequenceIn: 2 },
+    ])
+    expect(executeAction('sequence.markOut', ctx).commands).toEqual([
+      { type: 'setSequenceRange', sequenceOut: 2 },
+    ])
+
+    doc.project.sequenceIn = 1
+    const clear = makeContext({ state: { doc } })
+    expect(executeAction('sequence.clearRange', clear).commands).toEqual([
+      { type: 'setSequenceRange', sequenceIn: null, sequenceOut: null },
+    ])
+  })
+})

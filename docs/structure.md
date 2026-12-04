@@ -14,7 +14,7 @@ A map of the repository. For behavior read [flows.md](flows.md); for the module-
 │   ├── ort/                 # generated ONNX runtime assets (gitignored, predev/prebuild)
 │   └── robots.txt           # allow all plus the sitemap URL
 ├── e2e/
-│   ├── battery.sh           # scripted UI battery (75 steps) driven by agent-browser
+│   ├── battery.sh           # scripted UI battery (76 steps) driven by agent-browser
 │   ├── fixtures/            # committed battery media, parity project, and provenance
 │   ├── run-battery.sh       # runner: dev server, shard sessions, strict verdict
 │   └── run-battery-pair.sh  # concurrent dev + artifact runner, four shards per leg
@@ -265,7 +265,7 @@ src/lib/editor/
 │   ├── offline.ts        # pure frame/audio export plan + gain/crossfade schedules (Node-testable)
 │   ├── options.ts        # pure container matrix, output bounds/bitrate, contain fit (Node-testable)
 │   └── mp4.ts            # WebCodecs export pipeline: MP4/MOV/MKV/WAV/MP3/M4A + downloadBlob
-└── __tests__/            # 146 test files (4338 tests) in `src/lib/editor/__tests__/`: see testing.md
+└── __tests__/            # 148 test files (4416 tests) in `src/lib/editor/__tests__/`: see testing.md
     └── mocks/
         └── browser-mocks.ts   # FakeAudioContext / media elements / canvas / presented-frame queue
 ```

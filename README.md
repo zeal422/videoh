@@ -68,8 +68,9 @@ Built with Next.js 16, React 19, TypeScript, zustand 5, Tailwind CSS 4, shadcn/u
 - **Playback and export.** An audio-clock-driven preview with a per-clip media pool and drift
   correction. Paused scrubbing uses WebCodecs and keeps the last good frame, falling back to the
   `<video>` element when a source has no usable sink. Offline MP4 export is frame-accurate H.264 with
-  AAC, or Opus where AAC is unavailable,
-  with progress, cancel, an in-dialog preview, and streamed export to disk.
+  AAC, or Opus where AAC is unavailable, with progress, cancel, an in-dialog preview, and streamed
+  export to disk. A persisted sequence In/Out range limits the render, four delivery presets set
+  output size, bitrate, and MP4, and monitor safe-zone guides never burn into the file.
 - **Workspace and persistence.** Five resizable panels, with the Captions cue list as a third tab in the
   Media panel. A Premiere-style menu bar, appearance palettes, whole-document undo/redo,
   `.veproj.json` save/open, durable media storage, and autosave with restore.
@@ -127,7 +128,8 @@ Where the browser cannot map a shortcut 1:1, the app-specific extension is marke
 | `M`                        | Add a marker at the playhead (clip marker when a clip is selected) |
 | `Shift+M` / `Ctrl+Shift+M` | Go to next / previous marker                                       |
 | `Shift+E`                  | Mute / unmute the selected clip's audio side                       |
-| `I` / `O`                  | Mark source In / Out at the source monitor's playhead              |
+| `I` / `O`                  | Mark source In / Out; sequence In / Out when no source is loaded   |
+| `Shift+I` / `Shift+O`      | Always mark the root sequence In / Out                             |
 | `,` / `.`                  | Insert / overwrite the marked source (whole asset when unmarked)   |
 | `G`                        | Audio Gain dialog                                                  |
 | `T`                        | Add a text clip at the playhead (Premiere Type tool)               |
@@ -178,11 +180,14 @@ encodes H.264 with AAC (Opus where AAC is unavailable). Video goes to MP4, MOV, 
 presets set the video bitrate at about 2.5, 6, or 12 Mbps, with an optional 0.5 to 40 Mbps override
 and a custom output resolution from 16 to 4096 pixels per side; a different aspect ratio is
 letterboxed, never stretched. WAV, MP3, and M4A export audio only, and MP3 or M4A is offered only
-when the browser has the matching encoder. Sequence Settings offers 16:9, 9:16, 1:1, 4:5, 4:3, and
-21:9 canvas presets that do not move existing clips. Export needs WebCodecs; HEVC and ProRes are
-deliberately not offered, and `Download` buffers the file while `Export to file` streams it to disk.
+when the browser has the matching encoder. A root sequence In/Out range exports only the marked
+window; the In and Out handles are draggable in the ruler and `Shift+I`/`Shift+O` mark the sequence
+from the keyboard. Four delivery presets fill 16:9, 9:16, 1:1, and 4:5 output size, bitrate, and MP4.
+Sequence Settings offers 16:9, 9:16, 1:1, 4:5, 4:3, and 21:9 canvas presets that do not move existing
+clips. Export needs WebCodecs; HEVC and ProRes are deliberately not offered, and `Download` buffers
+the file while `Export to file` streams it to disk.
 
-Project files use `.veproj.json` (version 9; versions 1 to 8 still load, and a v9 file needs this
+Project files use `.veproj.json` (version 10; versions 1 to 9 still load, and a v10 file needs this
 build). Object URLs are stripped. Imported bytes live in OPFS under `<project-id>/<content-hash>`, and
 custom font bytes live under `<project-id>/fonts/<content-hash>`; the project file stores metadata and
 content hashes, never the bytes. Each asset persists its own hash, so an open restores file handles
@@ -213,15 +218,15 @@ are in [docs/flows.md](docs/flows.md#export) and
 bun run check          # full gate: format:check → lint → typecheck → test → build
 bun run test           # vitest run (single pass)
 bun run test:coverage  # v8 coverage + thresholds
-bun run battery        # 75-step UI battery (needs agent-browser; reuses :3000 or starts a server)
-SHARDS=4 bun run battery # dev-only four-shard run, same 75 steps
+bun run battery        # 76-step UI battery (needs agent-browser; reuses :3000 or starts a server)
+SHARDS=4 bun run battery # dev-only four-shard run, same 76 steps
 bun run battery:pair   # dev + artifact concurrently (needs a current build and free :3000/:3100)
 PAIR_SHARDS=1 bun run battery:pair # sequential rollback, one session per leg
 ```
 
-Current state: **4338 tests across 146 files, all passing**. The enforced coverage floor is
+Current state: **4416 tests across 148 files, all passing**. The enforced coverage floor is
 98.5/98.5/98.5/98.5 over the Node-testable state modules; the current measured coverage is
-98.92/98.54/98.75/99.39. [docs/testing.md](docs/testing.md) has the inventory, the mocked
+98.93/98.56/98.76/99.40. [docs/testing.md](docs/testing.md) has the inventory, the mocked
 browser harness, and the battery details.
 
 ## Workspace, site, and license
@@ -254,7 +259,7 @@ src/lib/editor/            # state core (commands, store, serialization) + brows
 src/components/editor/     # editor UI, including timeline/
 src/components/site/       # public header, footer, landing sections, legal shell
 src/hooks/editor/          # keyboard map and gesture state
-src/lib/editor/__tests__/  # 146 test files (4338 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
+src/lib/editor/__tests__/  # 148 test files (4416 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
 ```
 
 ## Known limitations

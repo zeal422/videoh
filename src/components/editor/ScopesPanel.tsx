@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import {
   LUMA_BUCKETS,
@@ -36,11 +36,14 @@ export function ScopesPanel({
   canvas,
   open,
   onToggle,
+  actions,
 }: {
   /** The monitor canvas to read (PreviewPanel's preview-canvas). */
   canvas: HTMLCanvasElement | null
   open: boolean
   onToggle: () => void
+  /** Extra monitor controls rendered in the header, e.g. safe zones. */
+  actions?: ReactNode
 }) {
   const histRef = useRef<HTMLCanvasElement>(null)
   const balanceRef = useRef<HTMLCanvasElement>(null)
@@ -148,22 +151,25 @@ export function ScopesPanel({
       data-testid="scopes-panel"
       className="shrink-0 border-t border-zinc-800 bg-zinc-900/60 px-3 py-2"
     >
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           aria-label="Toggle scopes"
           aria-expanded={open}
           data-testid="scopes-toggle"
-          className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400 hover:text-zinc-200"
+          className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-zinc-400 hover:text-zinc-200"
           onClick={onToggle}
         >
           Scopes {open ? '▾' : '▸'}
         </button>
-        {open && (
-          <span className="text-[10px] text-zinc-500">
-            luma histogram · rgb balance · waveform · vectorscope · ~10 Hz
-          </span>
-        )}
+        <div className="flex min-w-0 items-center justify-end gap-2">
+          {open && (
+            <span className="truncate text-[10px] text-zinc-500">
+              luma histogram · rgb balance · waveform · vectorscope · ~10 Hz
+            </span>
+          )}
+          {actions}
+        </div>
       </div>
       {open && (
         <div className="mt-2 flex flex-wrap items-center gap-3" data-testid="scopes-meters">

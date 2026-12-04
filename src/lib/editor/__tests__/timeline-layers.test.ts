@@ -32,12 +32,24 @@ describe('timeline stacking order', () => {
     expect(panel).not.toMatch(/bottom-0 top-0 z-40/)
   })
 
-  it('playhead line starts below the ruler, spans only the track rows, paints under headers', () => {
+  it('playhead line spans only the track rows and has per-lane grab strips', () => {
     expect(panel).toMatch(/z-20 w-px bg-rose-500\/90/)
-    expect(panel).toMatch(/top: RULER_HEIGHT,/)
+    expect(panel).toMatch(/onPointerDown=\{beginPlayheadDrag\}/)
+    expect(panel).toContain('data-playhead-hit=')
+    // Row overlays start below the ruler AND the compound breadcrumb.
+    expect(panel).toMatch(/const rowsTop = RULER_HEIGHT \+ breadcrumbHeight/)
+    expect(panel).toMatch(/top: rowsTop,/)
+    expect(panel).toMatch(/top: rowsTop \+ box\.top,/)
     // Confined to the rows: no bottom-0, explicit rows height. A full-height
     // line leaked a stray dot into the empty strip below the last row.
-    expect(panel).toMatch(/height: tracksHeight,\n              \}\}/)
+    expect(panel).toMatch(/height: tracksHeight,/)
+    expect(panel).toMatch(/width: PLAYHEAD_HIT_WIDTH,/)
+    // The strip covers the whole lane unless a clip marker tab overlaps it;
+    // the earlier fixed bottom inset left a dead zone where a lower press
+    // moved the clip instead of scrubbing.
+    expect(panel).toMatch(/markerTabAtPlayhead\(track, playhead, pxPerSec\)/)
+    expect(panel).toMatch(/PLAYHEAD_HIT_BOTTOM_INSET : 0/)
+    expect(panel).not.toMatch(/box\.height - PLAYHEAD_HIT_BOTTOM_INSET,/)
     expect(panel).not.toMatch(/bottom-0 z-20 w-px/)
     expect(panel).toMatch(/const tracksHeight = useMemo/)
   })

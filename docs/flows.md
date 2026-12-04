@@ -170,6 +170,10 @@ Stable hooks used across flows and tests:
 
 - Plain click selects a clip's link group; **Shift+click adds** another group; **Ctrl+click toggles**;
   **Ctrl+A** selects all; **Ctrl+Shift+A** deselects.
+- **Scrub** by dragging the ruler or the rose playhead line over the tracks. The line's per-lane 9px
+  grab strips sit above clips and cover the full lane, so the press seeks instead of moving the clip
+  underneath. Only a lane whose clip-marker tab overlaps the playhead keeps its bottom inset, so that
+  marker stays clickable.
 - **Marquee (box) selection**: drag on empty lane space to select every clip the box covers, with
   each hit clip's A/V link group expanding as one unit. **Shift** adds the covered groups, **Ctrl/Cmd**
   toggles them, and a drag that crosses no clip clears the selection (replace mode). A click that
@@ -766,6 +770,20 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
   side, even-rounded) before starting. It disables an audio-only container whose encoder or audible
   mix is missing, while a video container is disabled only when WebCodecs is unavailable. On browsers
   without WebCodecs it disables itself and says why.
+- A root sequence In/Out range limits the export to that window. The ruler always shows a rose
+  work-area bar in its lower portion, spanning the full sequence until a mark is set, with
+  `sequence-range-in`/`sequence-range-out` handles at both ends and a textured center. Dragging the
+  center slides the whole range and never moves the playhead; dragging the ruler above the bar still
+  scrubs. The Sequence menu owns Mark In, Mark Out, and Clear In and Out, and `Shift+I`/`Shift+O`
+  always mark the sequence. The dialog
+  shows `Full sequence` or the exact range and disables Start when the range is empty, inverted,
+  shorter than one frame, or past the live sequence. Video frames start at the In mark; the audio
+  mix schedules only sources intersecting the window and keeps window-relative automation times.
+- Four delivery presets (16:9, 9:16, 1:1, 4:5) fill output width, height, bitrate, and MP4 in one
+  click. Any manual field edit returns the selector to Custom. A different aspect is still
+  letterboxed, never reframed.
+- Monitor safe-zone guides (90 percent action, 80 percent title) are a local view toggle. They never
+  burn into the export and are not saved with the project.
 - `Export to file` (Chromium/Edge only, behind a `showSaveFilePicker` probe) streams the same file
   straight to a file the user picks, through a `chunked: true` `StreamTarget`; the destination is
   committed only after the muxer finalizes and aborted on cancel or any failure, and the result view
@@ -842,9 +860,9 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
 
 ## Save, load, autosave, restore
 
-- **Save (`Ctrl+S`)** serializes to `.veproj.json` (version 9; versions 1 to 8 still load, and a v9
+- **Save (`Ctrl+S`)** serializes to `.veproj.json` (version 10; versions 1 to 9 still load, and a v10
   file needs this build), including the media content hashes, the project font library, track groups,
-  the brand kit, shape clips, and the static stretch pair (clamped 0.1..4, absent at 1), writes a claim shard for every hash the snapshot references, and downloads the file. A
+  the brand kit, shape clips, the root sequence In/Out range, and the static stretch pair (clamped 0.1..4, absent at 1), writes a claim shard for every hash the snapshot references, and downloads the file. A
   refused claim downloads nothing: a copy is never written with unclaimed media. Object URLs are
   stripped and never persisted.
 - **Open** parses synchronously, then rehydrates: each asset with a `contentHash` reads its verified
@@ -1333,7 +1351,7 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
   with no intervening move finalizes the frame its Shift state asks for. Each gesture is one undo
   entry.
 - The uniform `scale` curve stays the one animation source; `stretchX`/`stretchY` are static,
-  clamped, and omitted at 1. Project format v9 persists them; v1..v8 load with stretch 1.
+  clamped, and omitted at 1. Project format v9 and later persists them; v1..v8 load with stretch 1.
 - The visible handle is a 5px CSS radius and the hit target 12px (10/24px diameters), measured from
   the canvas CSS scale; an unmeasured rect uses the project-relative fallback.
 

@@ -85,6 +85,76 @@ export function isAudioOnlyContainer(container: ExportContainer): boolean {
   return containerSpec(container).audioOnly
 }
 
+/** A dialog preset that fills the existing output fields, never the canvas. */
+export interface DeliveryPreset {
+  id: string
+  label: string
+  width: number
+  height: number
+  /** Bits per second, matching `ExportOptions.videoBitrate`. */
+  bitrate: number
+  container: ExportContainer
+}
+
+/** Platform-oriented delivery targets. The dialog renders this order. */
+export const DELIVERY_PRESETS: readonly DeliveryPreset[] = [
+  {
+    id: 'landscape',
+    label: '16:9, 1920 x 1080, 12 Mbps',
+    width: 1920,
+    height: 1080,
+    bitrate: 12_000_000,
+    container: 'mp4',
+  },
+  {
+    id: 'vertical',
+    label: '9:16, 1080 x 1920, 12 Mbps',
+    width: 1080,
+    height: 1920,
+    bitrate: 12_000_000,
+    container: 'mp4',
+  },
+  {
+    id: 'square',
+    label: '1:1, 1080 x 1080, 10 Mbps',
+    width: 1080,
+    height: 1080,
+    bitrate: 10_000_000,
+    container: 'mp4',
+  },
+  {
+    id: 'portrait',
+    label: '4:5, 1080 x 1350, 10 Mbps',
+    width: 1080,
+    height: 1350,
+    bitrate: 10_000_000,
+    container: 'mp4',
+  },
+]
+
+/**
+ * The preset whose four fields exactly match, or null for a custom setup. A
+ * missing field never matches, so a cleared input falls back to Custom.
+ */
+export function matchDeliveryPreset(args: {
+  width?: number
+  height?: number
+  bitrate?: number
+  container: ExportContainer
+}): string | null {
+  for (const preset of DELIVERY_PRESETS) {
+    if (
+      preset.width === args.width &&
+      preset.height === args.height &&
+      preset.bitrate === args.bitrate &&
+      preset.container === args.container
+    ) {
+      return preset.id
+    }
+  }
+  return null
+}
+
 /** Output frame bounds. A single per-dimension cap, documented in docs/flows.md. */
 export const EXPORT_MIN_DIMENSION = 16
 export const EXPORT_MAX_DIMENSION = 4096

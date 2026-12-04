@@ -462,6 +462,6 @@ describe('color UI mount points (static locks)', () => {
     const panel = read('src/components/editor/PreviewPanel.tsx')
     // Local state, default OFF, reading the monitor canvas (no workspace panel).
     expect(panel).toMatch(/const \[scopesOpen, setScopesOpen\] = useState\(false\)/)
-    expect(panel).toMatch(/<ScopesPanel canvas=\{monitor\} open=\{scopesOpen\}/)
+    expect(panel).toMatch(/<ScopesPanel\s+canvas=\{monitor\}\s+open=\{scopesOpen\}/)
   })
 })

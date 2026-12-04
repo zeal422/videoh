@@ -6,6 +6,7 @@ import {
   rootReachableSequences,
   sourceTimeAt,
 } from '../factories'
+import { sequenceRangeActive, sequenceRangeError, sequenceRangeFor } from '../sequence-range'
 import { blendPartnerTime } from '../frame-blend'
 import { findLut } from '../lut'
 import {
@@ -347,6 +348,32 @@ export interface GainEvent {
   kind: 'set' | 'ramp'
 }
 
+/**
+ * The scheduled value at `time` for a piecewise-linear Web Audio envelope.
+ * Used when an export window starts inside a clip: setting the boundary to
+ * this value and then scheduling the later events preserves the exact slope
+ * of the full mix, including the sampled ramps of an eased volume curve.
+ */
+export function scheduleValueAt(events: readonly GainEvent[], time: number): number {
+  if (events.length === 0) return 1
+  const first = events[0]
+  if (time <= first.time) return first.value
+  for (let i = 1; i < events.length; i++) {
+    const prev = events[i - 1]
+    const next = events[i]
+    if (time < next.time) {
+      // A set holds its previous value until its own instant; a ramp
+      // interpolates from the previous point to this one.
+      if (next.kind === 'set') return prev.value
+      const span = next.time - prev.time
+      if (!(span > 0)) return next.value
+      return prev.value + ((next.value - prev.value) * (time - prev.time)) / span
+    }
+    if (time === next.time) return next.value
+  }
+  return events[events.length - 1].value
+}
+
 /** Samples per eased segment: enough to follow the curve, cheap to schedule. */
 const GAIN_EASE_SAMPLES = 16
 
@@ -468,13 +495,28 @@ export function exportAudioSampleCount(duration: number, sampleRate: number): nu
   return total
 }
 
-/** All frame times the export renders (frame-quantized). */
+/** All frame times the export renders (frame-quantized, in timeline seconds). */
 export function exportFrameTimes(doc: Doc): number[] {
   const duration = docDuration(doc)
+  if (!(duration > 0)) {
+    if (sequenceRangeActive(doc)) {
+      throw new Error(sequenceRangeError(doc) ?? 'Sequence range is empty')
+    }
+    return []
+  }
+  let start = 0
+  let rangeDuration = duration
+  if (sequenceRangeActive(doc)) {
+    const rangeError = sequenceRangeError(doc)
+    if (rangeError) throw new Error(rangeError)
+    const range = sequenceRangeFor(doc)
+    start = range.start
+    rangeDuration = range.end - range.start
+  }
   const fps = doc.project.fps
-  const total = exportFrameCount(duration, fps)
+  const total = exportFrameCount(rangeDuration, fps)
   const times: number[] = []
-  for (let i = 0; i < total; i++) times.push(i / fps)
+  for (let i = 0; i < total; i++) times.push(start + i / fps)
   return times
 }
 

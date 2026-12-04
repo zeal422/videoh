@@ -46,6 +46,8 @@ const REAL_SHORTCUTS = new Set([
   'Shift+M',
   'Ctrl+Shift+M',
   'Shift+E',
+  'Shift+I',
+  'Shift+O',
   'T',
   '+',
   '−',
@@ -74,6 +76,8 @@ function baseCtx(overrides: Partial<MenuContext> = {}): MenuContext {
     hasSelectedMarker: false,
     // The base context is the project root, where Add Marker is always possible.
     canAddMarker: true,
+    hasSequenceRange: false,
+    canMarkSequenceRange: false,
     snapEnabled: true,
     proxiesEnabled: false,
     panelHidden: {
@@ -194,11 +198,14 @@ describe('menu structure (Premiere Pro–style)', () => {
     expect(itemOf('View', 'view.snap').shortcut).toBe('S')
   })
 
-  it('Sequence menu offers track management, captions, and settings', () => {
+  it('Sequence menu offers track management, captions, range, and settings', () => {
     expect(itemOf('Sequence', 'sequence.addVideoTrack').action).toBe('sequence.addVideoTrack')
     expect(itemOf('Sequence', 'sequence.addAudioTrack').action).toBe('sequence.addAudioTrack')
     expect(itemOf('Sequence', 'sequence.addTextTrack').action).toBe('sequence.addTextTrack')
     expect(itemOf('Sequence', 'sequence.generateCaptions').action).toBe('sequence.generateCaptions')
+    expect(itemOf('Sequence', 'sequence.markIn').shortcut).toBe('Shift+I')
+    expect(itemOf('Sequence', 'sequence.markOut').shortcut).toBe('Shift+O')
+    expect(itemOf('Sequence', 'sequence.clearRange').action).toBe('sequence.clearRange')
     expect(itemOf('Sequence', 'sequence.settings').action).toBe('sequence.settings')
   })
 
@@ -490,5 +497,21 @@ describe('menu state resolution (buildMenus)', () => {
     const navEnabled = (id: string) => navigable.items.find((i) => i.spec.id === id)!.enabled
     expect(navEnabled('marker.next')).toBe(true)
     expect(navEnabled('marker.previous')).toBe(true)
+  })
+
+  it('Sequence range rows follow the live range and root availability', () => {
+    const empty = buildMenus(baseCtx())
+    const sequence = empty.find((m) => m.spec.id === 'sequence')!
+    const enabledOf = (id: string) => sequence.items.find((i) => i.spec.id === id)!.enabled
+    expect(enabledOf('sequence.markIn')).toBe(false)
+    expect(enabledOf('sequence.markOut')).toBe(false)
+    expect(enabledOf('sequence.clearRange')).toBe(false)
+
+    const root = buildMenus(baseCtx({ canMarkSequenceRange: true, hasSequenceRange: true }))
+    const ready = root.find((m) => m.spec.id === 'sequence')!
+    const readyEnabled = (id: string) => ready.items.find((i) => i.spec.id === id)!.enabled
+    expect(readyEnabled('sequence.markIn')).toBe(true)
+    expect(readyEnabled('sequence.markOut')).toBe(true)
+    expect(readyEnabled('sequence.clearRange')).toBe(true)
   })
 })

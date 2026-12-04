@@ -564,6 +564,16 @@ export interface Project {
   trackGroups?: TrackGroup[]
   /** The project brand kit (0.26.0): saved hex colors and font references. */
   brandKit?: BrandKit
+  /**
+   * Root sequence In mark in timeline seconds (0.33.0). Absent means 0.
+   * Persisted as project format v10.
+   */
+  sequenceIn?: number
+  /**
+   * Root sequence Out mark in timeline seconds (0.33.0). Absent means the
+   * sequence end. Persisted as project format v10.
+   */
+  sequenceOut?: number
   /** Index 0 = topmost layer. Conventional order: text tracks, video tracks, audio tracks. */
   tracks: Track[]
 }

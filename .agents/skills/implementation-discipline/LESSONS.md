@@ -1487,3 +1487,51 @@ What happened: the partial-removal recovery read used the cache-check id allocat
 Would-have-caught: after an async ownership boundary, reacquire the guard token after the await, not before, and re-confirm the run token before reading derived state.
 
 Action: kept as a note.
+
+## 2026-12-04 - work-area bar did not match the Premiere gesture
+
+What happened: the range shipped with edge handles only, so pressing the band body fell through to the ruler and scrubbed the playhead. The user expected the Premiere gesture: grab the bar center to slide the whole range. The earlier revision also hid the whole control until a mark existed.
+
+Would-have-caught: when a request names a reference product, verify the reference's interaction model, not only its look. Give the control a distinct hit surface that consumes the press, and lock that isolation with a test.
+
+Action: kept as a note.
+
+## 2026-12-04 - playhead grab strip left a bottom dead zone
+
+What happened: the lane strip stopped 16px above the lane bottom to keep clip-marker tabs clear, so pressing the playhead line lower down hit the clip and moved it. The fixed inset protected markers that were not there.
+
+Would-have-caught: a guard added for one overlap must be conditional on that overlap actually existing. Lock the full surface first, then carve only the exception.
+
+Action: kept as a note.
+
+## 2026-12-04 - conditional breadcrumb shifted every row overlay
+
+What happened: the compound breadcrumb is a row between the ruler and the lanes, but the playhead line, grab strips, snap guide, marquee and drop math all used the ruler bottom as the row origin. Inside a child sequence every overlay and lane coordinate was off by the breadcrumb height.
+
+Would-have-caught: when a conditional row can sit between a fixed header and the content, measure its height once and route every content-relative origin through the same `rowsTop`, not the header height.
+
+Action: kept as a note.
+
+## 2026-12-04 - battery sentinel passed a numeric comparison
+
+What happened: the cleared-Out assertion used `awk` `v > 1`, and the `"none"` fallback compared as a string that sorted above `"1"`, so a missing handle could pass.
+
+Would-have-caught: any numeric assertion that has a string sentinel must reject the sentinel with a numeric regex before comparing, then compare against a captured expected value with a tolerance.
+
+Action: kept as a note.
+
+## 2026-12-04 - clamp hid a past-buffer audio source
+
+What happened: an audio source whose window started past the decoded buffer was clamped to the buffer tail and started, so the mix counted as audible and scheduled a silent sliver. A relinked shorter file could mux a silent audio track.
+
+Would-have-caught: a clamp is not a skip. When the raw offset is outside the decoded range, return before starting the source and before the scheduled counter; keep the clamp only for offsets inside the buffer, including negative ones.
+
+Action: kept as a note.
+
+## 2026-12-04 - second pointer replaced or cancelled the first gesture
+
+What happened: a second pointerdown replaced the playhead drag owner, and on the range handles it detached the first listener and cancelled its transient. The first finger then looked broken.
+
+Would-have-caught: every multi-pointer gesture needs an explicit owner pointer and must ignore other pointerIds. A second press must never detach, cancel, or replace the initiator.
+
+Action: kept as a note.

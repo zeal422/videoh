@@ -24,8 +24,12 @@ import { Label } from '@/components/ui/label'
 import { toast } from '@/hooks/use-toast'
 import { trackExportSuccess } from '@/lib/analytics'
 
-import { docDuration } from '@/lib/editor/factories'
 import { hasOfflineMedia, offlineAudibleMedia } from '@/lib/editor/offline'
+import {
+  sequenceRangeActive,
+  sequenceRangeError,
+  sequenceRangeFor,
+} from '@/lib/editor/sequence-range'
 import {
   audioCodecSupported,
   downloadBlob,
@@ -38,8 +42,10 @@ import {
 } from '@/lib/editor/export/mp4'
 import {
   containerSpec,
+  DELIVERY_PRESETS,
   estimateExportBytesForOptions,
   EXPORT_CONTAINER_ORDER,
+  matchDeliveryPreset,
   resolveOutputSize,
   resolveVideoBitrate,
   type ExportContainer,
@@ -74,6 +80,8 @@ function unavailableReason(
   container: ExportContainer,
   codecs: { aac: boolean; mp3: boolean } | null,
   audible: boolean,
+  rangeActive: boolean,
+  rangeLabel: string,
 ): string | null {
   const spec = containerSpec(container)
   if (!spec.audioOnly) {
@@ -82,7 +90,11 @@ function unavailableReason(
       : 'This browser has no WebCodecs support. Use a current Chromium, Edge, Firefox 130+, or Safari 26+.'
   }
   if (container !== 'wav' && !audioCodecSupported()) return 'This browser cannot encode audio.'
-  if (!audible) return 'The timeline has no audible audio. Add audio or export a video.'
+  if (!audible) {
+    return rangeActive
+      ? `The selected range (${rangeLabel}) has no audible audio. Move the marks or clear them to export the full timeline.`
+      : 'The timeline has no audible audio. Add audio or export a video.'
+  }
   if (container === 'mp3') {
     if (codecs === null) return 'Checking MP3 support…'
     return codecs.mp3 ? null : 'MP3 encoding is unavailable in this browser.'
@@ -118,14 +130,17 @@ export function ExportDialog({
   const handleRef = useRef<ExportHandle | null>(null)
   const resultBlobRef = useRef<Blob | null>(null)
 
-  const duration = docDuration(doc)
+  const range = sequenceRangeFor(doc)
+  const rangeActive = sequenceRangeActive(doc)
+  const rangeError = sequenceRangeError(doc)
   const spec = containerSpec(container)
   const audioOnly = spec.audioOnly
+  const duration = range.end - range.start
   // The done view reads the format captured when the export started, not the
   // live selector: the select stays editable while createWritable() is pending.
   const resultSpec = resultContainer ? containerSpec(resultContainer) : spec
   const resultAudioOnly = resultSpec.audioOnly
-  const audible = hasAudibleMix(doc)
+  const audible = hasAudibleMix(doc, range)
 
   const widthRaw = outWidth.trim()
   const heightRaw = outHeight.trim()
@@ -144,6 +159,14 @@ export function ExportDialog({
   const bitrateError =
     !audioOnly && bitrateRaw !== '' && (!Number.isFinite(bitrateValue) || (bitrateValue ?? 0) <= 0)
   const resolvedBitrate = audioOnly ? undefined : resolveVideoBitrate(bitrateValue)
+  const presetId = audioOnly
+    ? null
+    : matchDeliveryPreset({
+        width: widthValue,
+        height: heightValue,
+        bitrate: bitrateValue,
+        container,
+      })
   const estimated = estimateExportBytesForOptions({
     duration,
     container,
@@ -151,10 +174,17 @@ export function ExportDialog({
     videoBitrate: resolvedBitrate,
   })
   const canStream = hasSaveFilePicker()
-  const reason = unavailableReason(container, codecs, audible)
-  const offlineAudio = audioOnly ? offlineAudibleMedia(doc) : []
-  const offlineBlocked = audioOnly ? offlineAudio.length > 0 : hasOfflineMedia(doc)
-  const canStart = duration > 0 && !offlineBlocked && reason === null && !sizeError && !bitrateError
+  const rangeLabel = `${formatTime(range.start)} to ${formatTime(range.end)}`
+  const reason = unavailableReason(container, codecs, audible, rangeActive, rangeLabel)
+  const offlineAudio = audioOnly ? offlineAudibleMedia(doc, range) : []
+  const offlineBlocked = audioOnly ? offlineAudio.length > 0 : hasOfflineMedia(doc, range)
+  const canStart =
+    duration > 0 &&
+    rangeError === null &&
+    !offlineBlocked &&
+    reason === null &&
+    !sizeError &&
+    !bitrateError
 
   useEffect(() => {
     if (!open) return
@@ -346,20 +376,30 @@ export function ExportDialog({
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MonitorPlay className="size-4" /> Export
           </DialogTitle>
           <DialogDescription>
             Renders the timeline offline to {spec.label} ({audioOnly ? 'audio only' : 'H.264 video'}
-            ). {doc.project.width}×{doc.project.height} @ {doc.project.fps}fps ·{' '}
-            {formatTime(duration)}.
+            ). {doc.project.width}×{doc.project.height} @ {doc.project.fps}fps.
+            <span className="mt-1 block text-xs" data-testid="export-range-summary">
+              {rangeActive
+                ? `Range ${formatTime(range.start)} to ${formatTime(range.end)} (${formatTime(duration)})`
+                : `Full sequence (${formatTime(duration)})`}
+            </span>
           </DialogDescription>
         </DialogHeader>
 
         {phase === 'setup' && (
           <div className="space-y-4">
+            {rangeError && (
+              <p className="text-xs font-medium text-destructive" data-testid="export-range-error">
+                {rangeError}
+              </p>
+            )}
+
             <div>
               <Label className="text-xs">Format</Label>
               <Select value={container} onValueChange={(v) => setContainer(v as ExportContainer)}>
@@ -373,7 +413,10 @@ export function ExportDialog({
                       <SelectItem
                         key={candidate}
                         value={candidate}
-                        disabled={unavailableReason(candidate, codecs, audible) !== null}
+                        disabled={
+                          unavailableReason(candidate, codecs, audible, rangeActive, rangeLabel) !==
+                          null
+                        }
                       >
                         {candidateSpec.label} {candidateSpec.audioOnly ? 'audio' : 'video'}
                       </SelectItem>
@@ -399,6 +442,39 @@ export function ExportDialog({
 
             {!audioOnly && (
               <>
+                <div>
+                  <Label className="text-xs">Delivery preset</Label>
+                  <Select
+                    value={presetId ?? 'custom'}
+                    onValueChange={(value) => {
+                      const preset = DELIVERY_PRESETS.find((p) => p.id === value)
+                      if (!preset) return
+                      setContainer(preset.container)
+                      setOutWidth(String(preset.width))
+                      setOutHeight(String(preset.height))
+                      setBitrate(String(preset.bitrate / 1_000_000))
+                    }}
+                  >
+                    <SelectTrigger
+                      className="mt-1 h-8 text-xs"
+                      data-testid="export-delivery-preset"
+                      aria-label="Delivery preset"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="custom" disabled>
+                        Custom
+                      </SelectItem>
+                      {DELIVERY_PRESETS.map((preset) => (
+                        <SelectItem key={preset.id} value={preset.id}>
+                          {preset.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <Label className="text-xs" htmlFor="export-width">

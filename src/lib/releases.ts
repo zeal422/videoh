@@ -22,6 +22,17 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.33.0',
+    date: '2026-12-04',
+    highlights: [
+      'Export only the sequence In/Out range, with draggable work-area marks in the ruler',
+      'Delivery presets set 16:9, 9:16, 1:1, or 4:5 output size, bitrate, and MP4 in one click',
+      'Safe-zone guides toggle in the monitor and never burn into the export',
+      'The project format is v10, so saved In/Out marks survive a reload',
+      'The editor, effects, and project structure are otherwise unchanged',
+    ],
+  },
+  {
     version: '0.32.2',
     date: '2026-12-04',
     highlights: [

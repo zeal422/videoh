@@ -53,6 +53,9 @@ export type MenuActionId =
   | 'sequence.createCompound'
   | 'sequence.groupTracks'
   | 'sequence.generateCaptions'
+  | 'sequence.markIn'
+  | 'sequence.markOut'
+  | 'sequence.clearRange'
   | 'sequence.settings'
   | 'marker.add'
   | 'marker.edit'
@@ -147,6 +150,10 @@ export interface MenuContext {
    * sequence-level markers of its own.
    */
   canAddMarker: boolean
+  /** The root sequence has at least one In or Out mark. */
+  hasSequenceRange: boolean
+  /** Mark In/Out is meaningful: the root sequence is at least one frame long. */
+  canMarkSequenceRange: boolean
   /** True = the panel is currently closed (Window menu checkboxes). */
   panelHidden: Record<PanelId, boolean>
   /** Active left-library tab (Window > Captions checks only the Captions tab). */
@@ -452,6 +459,30 @@ export const MENU_SPECS: MenuSpec[] = [
         action: 'sequence.generateCaptions',
       },
       { id: 'sequence.sep3', kind: 'separator' },
+      {
+        id: 'sequence.markIn',
+        kind: 'item',
+        label: 'Mark In',
+        action: 'sequence.markIn',
+        shortcut: 'Shift+I',
+        enabled: (ctx) => ctx.canMarkSequenceRange,
+      },
+      {
+        id: 'sequence.markOut',
+        kind: 'item',
+        label: 'Mark Out',
+        action: 'sequence.markOut',
+        shortcut: 'Shift+O',
+        enabled: (ctx) => ctx.canMarkSequenceRange,
+      },
+      {
+        id: 'sequence.clearRange',
+        kind: 'item',
+        label: 'Clear In and Out',
+        action: 'sequence.clearRange',
+        enabled: (ctx) => ctx.hasSequenceRange,
+      },
+      { id: 'sequence.sep4', kind: 'separator' },
       {
         id: 'sequence.settings',
         kind: 'item',

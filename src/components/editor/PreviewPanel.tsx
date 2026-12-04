@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Pause,
   Play,
+  Scan,
   SkipBack,
   SkipForward,
   Volume2,
@@ -226,6 +227,7 @@ export function PreviewPanel() {
   // Local to this panel by design: scopes are a view option, not workspace
   // state, so they add no PanelId, no sanitize case and no menu entry.
   const [scopesOpen, setScopesOpen] = useState(false)
+  const [safeZonesOpen, setSafeZonesOpen] = useState(false)
   const [draggingText, setDraggingText] = useState(false)
   /** CSS pixels per project pixel, measured from the canvas box. */
   const [canvasScale, setCanvasScale] = useState<number | null>(null)
@@ -1211,6 +1213,24 @@ export function PreviewPanel() {
             onPointerUp={onCanvasPointerUp}
             onPointerCancel={(e) => endTextDrag(false, e)}
           />
+          {safeZonesOpen && !eyedropperArmed && (
+            <div
+              aria-hidden="true"
+              data-testid="safe-zones-overlay"
+              className="pointer-events-none absolute inset-0 z-10"
+            >
+              <div
+                data-testid="safe-zone-action"
+                className="absolute border border-dashed border-white/40"
+                style={{ inset: '5%' }}
+              />
+              <div
+                data-testid="safe-zone-title"
+                className="absolute border border-dashed border-white/25"
+                style={{ inset: '10%' }}
+              />
+            </div>
+          )}
           {textBox && (
             <div
               aria-hidden="true"
@@ -1304,7 +1324,27 @@ export function PreviewPanel() {
 
       {/* Scopes sit between the monitor and the transport: the meters read the
           monitor canvas, and the transport stays pinned at the bottom. */}
-      <ScopesPanel canvas={monitor} open={scopesOpen} onToggle={() => setScopesOpen((v) => !v)} />
+      <ScopesPanel
+        canvas={monitor}
+        open={scopesOpen}
+        onToggle={() => setScopesOpen((v) => !v)}
+        actions={
+          !eyedropperArmed && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-6 shrink-0"
+              aria-label="Toggle safe zones"
+              aria-pressed={safeZonesOpen}
+              title="Safe zones"
+              data-testid="safe-zones-toggle"
+              onClick={() => setSafeZonesOpen((value) => !value)}
+            >
+              <Scan className="size-3.5" />
+            </Button>
+          )
+        }
+      />
 
       {/* transport — shrink-0 so it stays visible at any panel height; the
           canvas area above is the only part that gives up space. */}
@@ -1352,7 +1392,6 @@ export function PreviewPanel() {
         >
           <SkipForward className="size-4" />
         </Button>
-
         <div
           className="ml-3 whitespace-nowrap font-mono text-xs text-zinc-300"
           data-testid="time-display"

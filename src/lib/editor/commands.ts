@@ -91,6 +91,7 @@ import {
 import { applyMarkerPatch, reIdMarkers } from './markers'
 import { parseKeyColor } from './chroma-key'
 import { isValidContentHash, isValidWaveformPeaks, sanitizeThumbnail } from './project-validation'
+import { sanitizeSequenceRangeField, sequenceRangeError } from './sequence-range'
 import { MAX_SRT_TIME_SECONDS } from './srt'
 import { maxTransitionDuration, TRANSITION_FEATHER_DEFAULT } from './transition'
 import {
@@ -401,6 +402,11 @@ export type EditorCommand =
   | { type: 'deleteClipMarker'; clipId: string; markerId: string }
   // project
   | {
+      type: 'setSequenceRange'
+      sequenceIn?: number | null
+      sequenceOut?: number | null
+    }
+  | {
       type: 'setProjectSettings'
       patch: Partial<Pick<Project, 'name' | 'width' | 'height' | 'fps'>>
     }
@@ -676,6 +682,8 @@ const LOCK_RULES: LockRuleMap = {
 
   // Project settings are not an edit to a track.
   setProjectSettings: { exempt: true },
+  // The root export range is project metadata, not a clip edit.
+  setSequenceRange: { exempt: true },
 }
 
 /**
@@ -2838,6 +2846,46 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       if (!list || index === -1) throw new EditorCommandError('Unknown marker')
       list.splice(index, 1)
       if (list.length === 0) clip.markers = undefined
+      return
+    }
+
+    case 'setSequenceRange': {
+      const hasIn = Object.prototype.hasOwnProperty.call(command, 'sequenceIn')
+      const hasOut = Object.prototype.hasOwnProperty.call(command, 'sequenceOut')
+      let nextIn = doc.project.sequenceIn
+      let nextOut = doc.project.sequenceOut
+      if (hasIn) {
+        if (command.sequenceIn === null) nextIn = undefined
+        else {
+          const value = sanitizeSequenceRangeField(command.sequenceIn)
+          if (value === undefined || value === null) {
+            throw new EditorCommandError('Sequence In must be a finite time inside the timeline')
+          }
+          nextIn = value
+        }
+      }
+      if (hasOut) {
+        if (command.sequenceOut === null) nextOut = undefined
+        else {
+          const value = sanitizeSequenceRangeField(command.sequenceOut)
+          if (value === undefined || value === null) {
+            throw new EditorCommandError('Sequence Out must be a finite time inside the timeline')
+          }
+          nextOut = value
+        }
+      }
+      if (nextIn === undefined) delete doc.project.sequenceIn
+      else doc.project.sequenceIn = nextIn
+      if (nextOut === undefined) delete doc.project.sequenceOut
+      else doc.project.sequenceOut = nextOut
+      // A single mark defaults against the sequence end, so validate it too
+      // when the command sets a value. Clearing one side always succeeds.
+      const settingValue =
+        (hasIn && command.sequenceIn !== null) || (hasOut && command.sequenceOut !== null)
+      if (settingValue && (nextIn !== undefined || nextOut !== undefined)) {
+        const error = sequenceRangeError(doc)
+        if (error) throw new EditorCommandError(error)
+      }
       return
     }
 

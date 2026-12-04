@@ -431,6 +431,74 @@ describe('offlineAudibleMedia (the audio-only export gate)', () => {
     // at 6s, after the container ends, so the mix never schedules it.
     expect(offlineAudibleMedia(doc)).toEqual(['inside.mp3'])
   })
+
+  it('filters the audio and visual preflights to the export range', () => {
+    const online = audioAsset('online.mp3', { url: 'blob:online' })
+    const gone = audioAsset('gone.mp3', { missing: true, url: '' })
+    const doc = docWithTracks(
+      [
+        createTrack('audio', 1, {
+          id: 'a1',
+          clips: [
+            createClip({
+              id: 'online',
+              mediaId: online.id,
+              audioOnly: true,
+              start: 0,
+              duration: 4,
+            }),
+            createClip({
+              id: 'gone',
+              mediaId: gone.id,
+              audioOnly: true,
+              start: 8,
+              duration: 2,
+            }),
+          ],
+        }),
+      ],
+      [online, gone],
+    )
+    expect(offlineAudibleMedia(doc, { start: 1, end: 4 })).toEqual([])
+    expect(hasOfflineMedia(doc, { start: 1, end: 4 })).toBe(false)
+    expect(offlineAudibleMedia(doc, { start: 7, end: 9 })).toEqual(['gone.mp3'])
+    expect(hasOfflineMedia(doc, { start: 7, end: 9 })).toBe(true)
+  })
+
+  it('allows a range after an offline clip while the full timeline still blocks', () => {
+    const gone = audioAsset('early-gone.mp3', { missing: true, url: '' })
+    const online = audioAsset('late-online.mp3', { url: 'blob:late' })
+    const doc = docWithTracks(
+      [
+        createTrack('audio', 1, {
+          id: 'a1',
+          clips: [
+            createClip({
+              id: 'gone',
+              mediaId: gone.id,
+              audioOnly: true,
+              start: 0,
+              duration: 1,
+            }),
+            createClip({
+              id: 'online',
+              mediaId: online.id,
+              audioOnly: true,
+              start: 2,
+              duration: 1,
+            }),
+          ],
+        }),
+      ],
+      [gone, online],
+    )
+    // The marks select only the online [2, 3) clip, so the offline [0, 1)
+    // clip cannot block the ranged export. Without marks it still does.
+    expect(offlineAudibleMedia(doc, { start: 2, end: 3 })).toEqual([])
+    expect(hasOfflineMedia(doc, { start: 2, end: 3 })).toBe(false)
+    expect(offlineAudibleMedia(doc)).toEqual(['early-gone.mp3'])
+    expect(hasOfflineMedia(doc)).toBe(true)
+  })
 })
 
 describe('offline media across compound clips (0.8.1)', () => {
@@ -548,6 +616,38 @@ describe('offline scan graph bounds', () => {
       visits += 1
     })
     expect(visits).toBe(1)
+  })
+
+  it('does not reuse a range-filtered child scan across root offsets', () => {
+    const offline = video('range-gone.mp4', { url: '', missing: true })
+    const doc = createDoc()
+    doc.media = [offline]
+    doc.project.sequences = [
+      {
+        id: 'seq_shared',
+        name: 'Shared',
+        tracks: [
+          createTrack('video', 1, {
+            id: 'seq_shared_track',
+            clips: [
+              createClip({ id: 'range_clip', mediaId: offline.id, start: 0.5, duration: 0.5 }),
+            ],
+          }),
+        ],
+      },
+    ]
+    doc.project.tracks = [
+      createTrack('video', 1, {
+        id: 'root_shared',
+        clips: [
+          // 10..14 exposes child 1..4, so the 0.5..1 clip ends before the
+          // [11, 12) range. 11..15 exposes child 0..3 and includes it.
+          createClip({ id: 'before', sequenceId: 'seq_shared', start: 10, duration: 4 }),
+          createClip({ id: 'inside', sequenceId: 'seq_shared', start: 11, duration: 4 }),
+        ],
+      }),
+    ]
+    expect(hasOfflineMedia(doc, { start: 11, end: 12 })).toBe(true)
   })
 
   it('keeps distinct visible windows of one shared sequence', () => {

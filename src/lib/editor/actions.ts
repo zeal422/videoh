@@ -37,6 +37,12 @@ import {
   type MarkerSelection,
 } from './markers'
 import { clamp } from './time'
+import {
+  SEQUENCE_RANGE_EPSILON,
+  sequenceRangeActive,
+  sequenceRangeFor,
+  sequenceRangeMin,
+} from './sequence-range'
 import { planJoinSelection } from './timeline-edit-plan'
 import type { Clip, Doc, MediaAsset, ShapeKind, TextStyle } from './types'
 
@@ -599,4 +605,72 @@ export function commandsToCreateCompoundClip(
       ...(name ? { name } : {}),
     },
   ]
+}
+
+// ————— root sequence In/Out range (0.33.0) —————
+
+/**
+ * Mark the root sequence In at the playhead. The mark is clamped to leave room
+ * for one frame before the current Out (or the sequence end). A sequence
+ * shorter than one frame has no representable range and returns null.
+ */
+export function commandsToMarkSequenceIn(doc: Doc, playhead: number): EditorCommand[] | null {
+  if (!Number.isFinite(playhead)) return null
+  const duration = docDuration(doc)
+  const min = sequenceRangeMin(doc)
+  if (!(duration >= min)) return null
+  // A trim can leave the stored Out past the new sequence end, and a rate
+  // change can leave it below one frame. Clamp the effective Out into the
+  // representable window before deriving maxIn, or Mark In refuses until the
+  // range is cleared. A still-valid Out is left untouched.
+  const out = Math.min(Math.max(sequenceRangeFor(doc).end, min), duration)
+  const maxIn = out - min
+  const sequenceIn = clamp(playhead, 0, maxIn)
+  // Emit any repair in the same command so the batch passes validation.
+  const storedOut = doc.project.sequenceOut
+  const sequenceOut =
+    storedOut !== undefined &&
+    (storedOut > duration + SEQUENCE_RANGE_EPSILON ||
+      storedOut < sequenceIn + min - SEQUENCE_RANGE_EPSILON)
+      ? clamp(storedOut, sequenceIn + min, duration)
+      : undefined
+  return [
+    {
+      type: 'setSequenceRange',
+      sequenceIn,
+      ...(sequenceOut !== undefined ? { sequenceOut } : {}),
+    },
+  ]
+}
+
+/** Mark the root sequence Out at the playhead, leaving one frame after In. */
+export function commandsToMarkSequenceOut(doc: Doc, playhead: number): EditorCommand[] | null {
+  if (!Number.isFinite(playhead)) return null
+  const duration = docDuration(doc)
+  const min = sequenceRangeMin(doc)
+  if (!(duration >= min)) return null
+  const start = Math.min(sequenceRangeFor(doc).start, duration - min)
+  if (start < 0) return null
+  const sequenceOut = clamp(playhead, start + min, duration)
+  // The same trim can leave the stored In past the new sequence end. Clamp it
+  // against the new Out so the batch is accepted; keep a valid In unchanged.
+  const storedIn = doc.project.sequenceIn
+  const sequenceIn =
+    storedIn !== undefined &&
+    (storedIn < -SEQUENCE_RANGE_EPSILON || storedIn > sequenceOut - min + SEQUENCE_RANGE_EPSILON)
+      ? clamp(storedIn, 0, sequenceOut - min)
+      : undefined
+  return [
+    {
+      type: 'setSequenceRange',
+      sequenceOut,
+      ...(sequenceIn !== undefined ? { sequenceIn } : {}),
+    },
+  ]
+}
+
+/** Clear both root sequence marks; null when no range is set. */
+export function commandsToClearSequenceRange(doc: Doc): EditorCommand[] | null {
+  if (!sequenceRangeActive(doc)) return null
+  return [{ type: 'setSequenceRange', sequenceIn: null, sequenceOut: null }]
 }

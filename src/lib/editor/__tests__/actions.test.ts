@@ -8,7 +8,10 @@ import {
   commandsToAddMedia,
   commandsToAddMediaInNewTrack,
   commandsToAddText,
+  commandsToClearSequenceRange,
   commandsToDeleteMarker,
+  commandsToMarkSequenceIn,
+  commandsToMarkSequenceOut,
   commandsToPlaceMedia,
   commandsToPlaceSource,
   trackKindForMedia,
@@ -512,5 +515,103 @@ describe('placement routes delegate to the shared planner (0.20.0)', () => {
     expect(body).toMatch(/planMediaPlacement\(doc, asset, start, .*'insert'/)
     expect(body).toMatch(/range,/)
     expect(body).not.toMatch(/avPairCommands|planInsert|planOverwrite|resolveAudioTwinTrack/)
+  })
+})
+
+describe('sequence In/Out builders (0.33.0)', () => {
+  function rangeDoc(duration = 10, fps = 30) {
+    const doc = createDoc()
+    doc.project.fps = fps
+    const asset = createMediaAsset({ kind: 'video', name: 'a.mp4', duration })
+    doc.media = [asset]
+    const track = doc.project.tracks.find((t) => t.kind === 'video')!
+    track.clips = [createClip({ id: 'c1', mediaId: asset.id, start: 0, duration, inPoint: 0 })]
+    return doc
+  }
+
+  it('marks In at the playhead and clamps to the sequence and Out', () => {
+    const doc = rangeDoc()
+    expect(commandsToMarkSequenceIn(doc, 3)).toEqual([{ type: 'setSequenceRange', sequenceIn: 3 }])
+    expect(commandsToMarkSequenceIn(doc, -5)).toEqual([{ type: 'setSequenceRange', sequenceIn: 0 }])
+    expect(commandsToMarkSequenceIn(doc, 99)).toEqual([
+      { type: 'setSequenceRange', sequenceIn: 10 - 1 / 30 },
+    ])
+
+    doc.project.sequenceOut = 5
+    expect(commandsToMarkSequenceIn(doc, 9)).toEqual([
+      { type: 'setSequenceRange', sequenceIn: 5 - 1 / 30 },
+    ])
+  })
+
+  it('marks Out at the playhead and clamps after In', () => {
+    const doc = rangeDoc()
+    expect(commandsToMarkSequenceOut(doc, 99)).toEqual([
+      { type: 'setSequenceRange', sequenceOut: 10 },
+    ])
+    expect(commandsToMarkSequenceOut(doc, -1)).toEqual([
+      { type: 'setSequenceRange', sequenceOut: 1 / 30 },
+    ])
+
+    doc.project.sequenceIn = 2
+    expect(commandsToMarkSequenceOut(doc, 0)).toEqual([
+      { type: 'setSequenceRange', sequenceOut: 2 + 1 / 30 },
+    ])
+  })
+
+  it('repairs a stale opposite mark after the sequence shrinks', () => {
+    const doc = rangeDoc()
+    doc.project.tracks.find((track) => track.kind === 'video')!.clips[0]!.duration = 5
+    doc.project.sequenceIn = 8
+    doc.project.sequenceOut = 9
+
+    // Mark Out at the new end: the stored In must be clamped so the command
+    // layer accepts it, instead of refusing until the range is cleared.
+    const outCommands = commandsToMarkSequenceOut(doc, 5)
+    expect(outCommands).toEqual([
+      { type: 'setSequenceRange', sequenceOut: 5, sequenceIn: 5 - 1 / 30 },
+    ])
+    const markedOut = applyCommands(doc, outCommands!)
+    expect(markedOut.project.sequenceOut).toBe(5)
+    expect(markedOut.project.sequenceIn).toBeCloseTo(5 - 1 / 30)
+
+    // Mark In at the start: the stored Out is repaired to the new end.
+    const inCommands = commandsToMarkSequenceIn(doc, 0)
+    expect(inCommands).toEqual([{ type: 'setSequenceRange', sequenceIn: 0, sequenceOut: 5 }])
+    const markedIn = applyCommands(doc, inCommands!)
+    expect(markedIn.project.sequenceIn).toBe(0)
+    expect(markedIn.project.sequenceOut).toBe(5)
+  })
+
+  it('repairs a sub-frame Out when marking In', () => {
+    const doc = rangeDoc()
+    doc.project.sequenceOut = 1 / 120
+    const commands = commandsToMarkSequenceIn(doc, 5)
+    expect(commands).toEqual([{ type: 'setSequenceRange', sequenceIn: 0, sequenceOut: 1 / 30 }])
+    const marked = applyCommands(doc, commands!)
+    expect(marked.project.sequenceIn).toBe(0)
+    expect(marked.project.sequenceOut).toBeCloseTo(1 / 30)
+  })
+
+  it('returns null for a non-finite playhead', () => {
+    const doc = rangeDoc()
+    for (const playhead of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(commandsToMarkSequenceIn(doc, playhead)).toBeNull()
+      expect(commandsToMarkSequenceOut(doc, playhead)).toBeNull()
+    }
+  })
+
+  it('returns null for a sequence shorter than one frame', () => {
+    const doc = rangeDoc(0.01)
+    expect(commandsToMarkSequenceIn(doc, 0)).toBeNull()
+    expect(commandsToMarkSequenceOut(doc, 0)).toBeNull()
+  })
+
+  it('clears only an active range', () => {
+    const doc = rangeDoc()
+    expect(commandsToClearSequenceRange(doc)).toBeNull()
+    doc.project.sequenceIn = 2
+    expect(commandsToClearSequenceRange(doc)).toEqual([
+      { type: 'setSequenceRange', sequenceIn: null, sequenceOut: null },
+    ])
   })
 })

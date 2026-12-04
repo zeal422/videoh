@@ -31,6 +31,17 @@ const mediabunnyState = vi.hoisted(() => ({
   /** Called with the 1-based submission count of every CanvasSource.add. */
   onAdd: null as ((count: number) => void) | null,
   samples: [] as Array<{ closed: boolean; timestamp: number }>,
+  /** Every video frame and audio chunk in submission order, output-relative. */
+  submissions: [] as Array<
+    | { kind: 'video'; time: number; duration: number }
+    | {
+        kind: 'audio'
+        start: number
+        end: number
+        firstSample: number | null
+        lastSample: number | null
+      }
+  >,
   /** When set, the audio codec probe waits for it. */
   audioGate: null as Promise<boolean> | null,
   audioProbeCalls: 0,
@@ -72,9 +83,31 @@ vi.mock('mediabunny', async (importOriginal) => {
   }
   class FakeCanvasSource {
     private adds = 0
-    async add(): Promise<void> {
+    async add(time = 0, duration = 0): Promise<void> {
       this.adds += 1
+      mediabunnyState.submissions.push({ kind: 'video', time, duration })
       mediabunnyState.onAdd?.(this.adds)
+    }
+    close(): void {}
+  }
+  class FakeAudioBufferSource {
+    private frames = 0
+    constructor(_options?: unknown) {}
+    async add(buffer: {
+      length: number
+      sampleRate: number
+      getChannelData?: (channel: number) => Float32Array
+    }): Promise<void> {
+      const start = this.frames / buffer.sampleRate
+      this.frames += buffer.length
+      const data = buffer.getChannelData?.(0)
+      mediabunnyState.submissions.push({
+        kind: 'audio',
+        start,
+        end: this.frames / buffer.sampleRate,
+        firstSample: data?.[0] ?? null,
+        lastSample: data && data.length > 0 ? data[data.length - 1] : null,
+      })
     }
     close(): void {}
   }
@@ -104,6 +137,7 @@ vi.mock('mediabunny', async (importOriginal) => {
     Input: FakeInput,
     Output: FakeOutput,
     CanvasSource: FakeCanvasSource,
+    AudioBufferSource: FakeAudioBufferSource,
     VideoSampleSink: FakeVideoSampleSink,
     canEncodeAudio: (
       codec: Parameters<typeof actual.canEncodeAudio>[0],
@@ -466,14 +500,19 @@ describe('exportTimeline Input ownership (H6)', () => {
     mediabunnyState.startGate = null
     mediabunnyState.onAdd = null
     mediabunnyState.samples.length = 0
+    mediabunnyState.submissions.length = 0
     mediabunnyState.audioGate = null
     mediabunnyState.audioProbeCalls = 0
+    FakeOfflineContext.renderSample = null
+    FakeOfflineContext.decodeSeconds = 1
     vi.stubGlobal('VideoEncoder', class {})
     vi.stubGlobal('VideoFrame', class {})
     vi.stubGlobal('createImageBitmap', async () => ({ close: () => {} }))
   })
 
   afterEach(() => {
+    FakeOfflineContext.renderSample = null
+    FakeOfflineContext.decodeSeconds = 1
     vi.unstubAllGlobals()
   })
 
@@ -626,5 +665,106 @@ describe('exportTimeline Input ownership (H6)', () => {
     } finally {
       mediabunnyState.audioGate = null
     }
+  })
+
+  it('submits ranged audio inside the video loop with output-relative times', async () => {
+    vi.stubGlobal('AudioBuffer', FakeAudioBuffer)
+    vi.stubGlobal('OfflineAudioContext', FakeOfflineContext)
+    const ranged = createDoc()
+    const video = createMediaAsset({
+      id: 'mv',
+      kind: 'video',
+      name: 'v.mp4',
+      duration: 10,
+      width: 640,
+      height: 360,
+      url: 'blob:v',
+      file: new File(['x'], 'v.mp4', { type: 'video/mp4' }),
+    })
+    const audio = createMediaAsset({
+      id: 'ma',
+      kind: 'audio',
+      name: 'a.wav',
+      duration: 10,
+      url: 'blob:a',
+      file: new File(['x'], 'a.wav', { type: 'audio/wav' }),
+    })
+    ranged.media = [video, audio]
+    ranged.project.tracks = [
+      createTrack('video', 1, {
+        id: 'v1',
+        clips: [createClip({ id: 'cv', mediaId: 'mv', start: 0, duration: 4, inPoint: 0 })],
+      }),
+      createTrack('audio', 2, {
+        id: 'a1',
+        clips: [createClip({ id: 'ca', mediaId: 'ma', start: 0, duration: 4 })],
+      }),
+    ]
+    ranged.project.sequenceIn = 2
+    ranged.project.sequenceOut = 4
+    const progress: Array<{ elapsed: number; total: number }> = []
+
+    // A distinguishable ramp proves each submitted chunk carries the mix
+    // samples at its own offset, not a reused or absolute-time slice.
+    FakeOfflineContext.renderSample = (index) => index
+    // The decoded source must cover the 2..4s window the ranged mix reads.
+    FakeOfflineContext.decodeSeconds = 5
+    await exportTimeline(ranged, {
+      fileStream: sink() as never,
+      onProgress: (elapsed, total) => progress.push({ elapsed, total }),
+    })
+
+    const submissions = mediabunnyState.submissions
+    const videos = submissions.filter((entry) => entry.kind === 'video')
+    const audios = submissions.filter((entry) => entry.kind === 'audio')
+    // Video timestamps and progress are output-relative: the first frame is 0
+    // even though the In mark is 2, and the last lands one frame before the
+    // 2s end. The dialog divides this elapsed seconds value by 2.
+    expect(videos).toHaveLength(exportFrameCount(2, 30))
+    expect(videos[0]).toMatchObject({ kind: 'video', time: 0 })
+    expect(videos[videos.length - 1]?.time).toBeCloseTo(2 - 1 / 30)
+    expect(videos.every((entry, index) => Math.abs(entry.time - index / 30) < 1e-9)).toBe(true)
+    // The first source read is timeline second 2, while the output timestamp
+    // above is 0: the exporter uses the marks for source sampling and rebases
+    // the delivered timestamps.
+    expect(mediabunnyState.samples[0]?.timestamp).toBe(2)
+    expect(progress[0]?.total).toBe(2)
+    expect(progress[0]?.elapsed).toBeCloseTo(1 / 30)
+    expect(progress[progress.length - 1]?.elapsed).toBeCloseTo(2)
+    // The mix is sliced from its own zero, not from the absolute timeline.
+    // The ramp starts at 0 in the first chunk and at mix frame 48000 in the
+    // second, proving each chunk is the correct slice of the rendered mix.
+    expect(audios).toHaveLength(2)
+    expect(audios[0]).toMatchObject({
+      kind: 'audio',
+      start: 0,
+      end: 1,
+      firstSample: 0,
+      lastSample: 47_999,
+    })
+    expect(audios[1]).toMatchObject({
+      kind: 'audio',
+      start: 1,
+      end: 2,
+      firstSample: 48_000,
+      lastSample: 95_999,
+    })
+
+    // The second chunk is queued before the final video frame, proving audio
+    // is interleaved inside the render loop rather than submitted after it.
+    const firstVideoAt = submissions.findIndex((entry) => entry.kind === 'video')
+    const secondAudioAt = submissions.findIndex(
+      (entry) => entry.kind === 'audio' && entry.start === 1,
+    )
+    const lastVideoAt = submissions.reduce(
+      (last, entry, index) => (entry.kind === 'video' ? index : last),
+      -1,
+    )
+    expect(firstVideoAt).toBeGreaterThan(-1)
+    expect(secondAudioAt).toBeGreaterThan(-1)
+    // A frame must precede the second chunk and follow it: that rejects both
+    // audio submitted entirely before the loop and audio submitted after it.
+    expect(firstVideoAt).toBeLessThan(secondAudioAt)
+    expect(secondAudioAt).toBeLessThan(lastVideoAt)
   })
 })

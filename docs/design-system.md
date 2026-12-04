@@ -173,6 +173,14 @@ them:
 
 - The program monitor and transport bar use fixed zinc (`bg-zinc-950`, `border-zinc-800`,
   `text-zinc-300`) so the preview canvas reads as a monitor, not a page.
+- **Sequence range and safe zones.** The ruler work-area bar always spans the full sequence until a
+  mark is set. It sits in the lower ruler as a rose bar with a three-line grip in the center and
+  In/Out handles at both ends, so the range is visible and draggable before any mark exists.
+  Dragging the center slides the whole range without moving the playhead; dragging an end sets that
+  mark. The time ruler above the bar still scrubs. Both use the same rose family as the playhead and
+  selection. The monitor's safe-zone overlay is two dashed white rectangles (90 percent action at
+  `border-white/40`, 80 percent title at `border-white/25`) and is toggled from the scopes header as
+  a view option, never saved and never burned into an export.
 - **The clip palette is intentionally colour-coded by kind**, mirroring Premiere-style track colours:
   - video → emerald, audio → amber, text → violet, shape → sky
   - selection ring and playhead → rose; snap guide → amber-300
@@ -311,6 +319,10 @@ timeline`, with the inspector in the top row. Panel defaults are `PANEL_BOUNDS` 
   target button are deliberately absent (targeting lives in the context menu). The header uses
   `gap-1.5` so the name keeps readable width beside the controls, and hit targets never shrink below
   24px.
+- **Playhead scrub.** The 1px rose playhead paints under the sticky headers and carries per-lane 9px
+  transparent grab strips. Dragging one scrubs like the ruler, so pressing the line never starts a
+  clip drag underneath. The strip covers the full lane; only a lane whose clip-marker tab overlaps
+  the playhead keeps its bottom inset, so that marker stays clickable.
 - **Solo and lock controls.** Audio `M`/`S` are pressed-state text buttons: mute tints rose, solo tints
   amber. The lock button shows `LockOpen` in the muted-foreground token and `Lock` in amber with a
   translucent amber fill when set, so a locked lane is visible without hovering. The header and lane

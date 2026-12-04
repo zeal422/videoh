@@ -67,11 +67,13 @@ let previousAudioBuffer: unknown
 beforeEach(() => {
   previousAudioBuffer = globalScope.AudioBuffer
   globalScope.AudioBuffer = FakeAudioBuffer
+  FakeOfflineContext.decodeSeconds = 10
   vi.stubGlobal('window', {})
   vi.stubGlobal('OfflineAudioContext', FakeOfflineContext)
 })
 
 afterEach(() => {
+  FakeOfflineContext.decodeSeconds = 1
   vi.unstubAllGlobals()
   if (previousAudioBuffer === undefined) delete globalScope.AudioBuffer
   else globalScope.AudioBuffer = previousAudioBuffer
@@ -323,5 +325,92 @@ describe('audio chunking for interleaved video export', () => {
     expect(positional.numberOfChannels).toBe(2)
     expect(positional.length).toBe(96)
     expect(positional.sampleRate).toBe(48_000)
+  })
+})
+
+describe('ranged audio export (0.33.0)', () => {
+  beforeEach(() => {
+    FakeOfflineContext.instances = []
+  })
+
+  function rangedDoc(clip: Partial<Clip> = {}) {
+    const doc = audioDoc(clip)
+    doc.media[0]!.duration = 4
+    return doc
+  }
+
+  it('renders WAV for the range duration only', async () => {
+    const doc = rangedDoc({ duration: 3 })
+    doc.project.sequenceIn = 0.5
+    doc.project.sequenceOut = 2
+    const result = await exportTimeline(doc, { container: 'wav' })
+    expect(result.kind).toBe('blob')
+    if (result.kind !== 'blob') throw new Error('expected a blob result')
+    expect(result.duration).toBeCloseTo(1.5, 6)
+    // The payload must be 1.5s of PCM, not just a 1.5s label: the mock
+    // OfflineAudioContext renders the requested frame count like the browser.
+    const bytes = new Uint8Array(await result.blob.arrayBuffer())
+    const view = new DataView(bytes.buffer)
+    const channels = view.getUint16(22, true)
+    const sampleRate = view.getUint32(24, true)
+    const bitsPerSample = view.getUint16(34, true)
+    const dataBytes = view.getUint32(40, true)
+    expect(sampleRate).toBe(48_000)
+    expect(dataBytes / (sampleRate * channels * (bitsPerSample / 8))).toBeCloseTo(1.5, 6)
+  })
+
+  it('starts a clip that began before the window at the skipped source offset', async () => {
+    const doc = rangedDoc({ start: 0, duration: 3, inPoint: 0.2 })
+    doc.project.sequenceIn = 0.5
+    doc.project.sequenceOut = 1.5
+    await exportTimeline(doc, { container: 'wav' })
+    const context = FakeOfflineContext.instances.at(-1)!
+    expect(context.starts).toHaveLength(1)
+    expect(context.starts[0]).toMatchObject({ when: 0, offset: 0.7, duration: 1 })
+  })
+
+  it('does not schedule a source that ends before the window', async () => {
+    const doc = rangedDoc({ start: 0, duration: 0.4 })
+    doc.project.tracks.push(
+      createTrack('video', 1, {
+        id: 'v1',
+        clips: [createClip({ id: 'v1c', start: 1.6, duration: 0.4 })],
+      }),
+    )
+    doc.project.sequenceIn = 0.5
+    doc.project.sequenceOut = 1.5
+    await expect(exportTimeline(doc, { container: 'wav' })).rejects.toThrow(/no audible audio/i)
+    expect(FakeOfflineContext.instances).toHaveLength(0)
+  })
+
+  it('refuses an out-of-bounds saved range before rendering', async () => {
+    const doc = rangedDoc({ duration: 1 })
+    doc.project.sequenceOut = 2
+    await expect(exportTimeline(doc, { container: 'wav' })).rejects.toThrow(/inside|past|end/i)
+  })
+
+  it('preserves the automation envelope across the window boundary', async () => {
+    const doc = rangedDoc({ duration: 3 })
+    doc.project.sequenceIn = 1
+    doc.project.sequenceOut = 3
+    doc.project.tracks[0]!.clips[0]!.keyframes = {
+      volume: [
+        { time: 0, value: 0, interpolation: 'linear' },
+        { time: 2, value: 1, interpolation: 'linear' },
+      ],
+    }
+    await exportTimeline(doc, { container: 'wav' })
+    const calls = FakeOfflineContext.instances.at(-1)!.params.flatMap((p) => p.calls)
+    expect(calls).toContainEqual({ method: 'set', value: 0.5, time: 0 })
+    expect(calls).toContainEqual({ method: 'ramp', value: 1, time: 1 })
+  })
+
+  it('applies a clip gain when the clip starts exactly at the window', async () => {
+    const doc = rangedDoc({ start: 1, duration: 2, gain: 0.25 })
+    doc.project.sequenceIn = 1
+    doc.project.sequenceOut = 3
+    await exportTimeline(doc, { container: 'wav' })
+    const calls = FakeOfflineContext.instances.at(-1)!.params.flatMap((p) => p.calls)
+    expect(calls).toContainEqual({ method: 'set', value: 0.25, time: 0 })
   })
 })

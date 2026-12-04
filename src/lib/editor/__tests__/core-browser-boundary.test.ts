@@ -65,6 +65,7 @@ const EXPECTED_CORE_FILES: ReadonlyArray<string> = [
   'proxy.ts',
   'ripple-trim.ts',
   'sequence-ops.ts',
+  'sequence-range.ts',
   'serialization.ts',
   'shapes.ts',
   'slip.ts',

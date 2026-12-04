@@ -32,8 +32,11 @@ import {
 } from '../factories'
 import { offlineAudibleMedia } from '../offline'
 import { CAPTION_MAX_AUDIO_SECONDS } from '../caption-generation'
+import { MAX_TIMELINE_SECONDS } from '../constants'
 import { constantTimeScaleRate } from '../keyframes'
 import { clipRendersAudio, linkGroupChangesRate } from '../links'
+import { crossfadeFactor } from '../transition'
+import { sequenceRangeError, sequenceRangeFor } from '../sequence-range'
 import { audibleTrackIds } from '../tracks'
 import { findLut } from '../lut'
 import {
@@ -70,7 +73,9 @@ import {
   exportFrameCount,
   flattenDraws,
   planVideoFrame,
+  scheduleValueAt,
   type ClipDraw,
+  type GainEvent,
 } from './offline'
 import type { Clip, Doc, EffectEntry, ProjectLut, Track } from '../types'
 import type { ClipTransform } from '../transform'
@@ -888,6 +893,8 @@ interface BlendSample {
 export interface AudioMixOptions {
   sampleRate?: number
   numberOfChannels?: number
+  /** Absolute timeline second the mix starts at (default 0). */
+  start?: number
 }
 
 /** The browser-supported OfflineAudioContext sample-rate range. */
@@ -909,7 +916,12 @@ export async function renderAudioMix(
   // A finite duration at or below zero means there is nothing to render. A
   // non-finite duration is invalid and must not be mistaken for an empty mix.
   if (duration <= 0) return null
-  if (!hasAudibleMix(doc)) return null
+  const start = options.start ?? 0
+  if (!Number.isFinite(start) || start < 0 || start + duration > MAX_TIMELINE_SECONDS) {
+    throw new Error('Audio mix range is outside the timeline')
+  }
+  const window = { start, end: start + duration }
+  if (!hasAudibleMix(doc, window)) return null
   // The export cap is sample-based, so a 16 kHz request would otherwise allow
   // 90 minutes and allocate roughly 345 MB. The caption ceiling is explicit
   // and matches the existing 48 kHz export duration limit.
@@ -950,10 +962,45 @@ export async function renderAudioMix(
   // fail, or every source can fall outside the export interval. In those cases
   // a rendered AudioBuffer would be pure silence, so the caller must get null.
   let scheduled = 0
-  await scheduleTracks(offline, master, doc, doc.project.tracks, 0, audioBuffers, duration, () => {
-    scheduled++
-  })
+  await scheduleTracks(
+    offline,
+    master,
+    doc,
+    doc.project.tracks,
+    0,
+    audioBuffers,
+    window.end,
+    window,
+    () => {
+      scheduled++
+    },
+  )
   return scheduled > 0 ? offline.startRendering() : null
+}
+
+/**
+ * Writes a gain envelope into the ranged mix. A clip that began before the
+ * window starts at the interpolated schedule value at 0; later events keep
+ * their window-relative times, and pre-window events are skipped so Web Audio
+ * never receives a negative instant.
+ */
+function scheduleWindowedParam(
+  param: AudioParam,
+  events: readonly GainEvent[],
+  offset: number,
+  window: { start: number; end: number },
+  boundarySet: boolean,
+  boundaryValue: number,
+): void {
+  if (boundarySet) param.setValueAtTime(boundaryValue, 0)
+  for (const ev of events) {
+    const t = ev.time + offset - window.start
+    // A clip that starts exactly at the window owns its t=0 event; only a
+    // pre-window clip hands t=0 to the boundary value.
+    if (t < 0 || (boundarySet && t === 0)) continue
+    if (ev.kind === 'ramp') param.linearRampToValueAtTime(ev.value, t)
+    else param.setValueAtTime(ev.value, t)
+  }
 }
 
 /**
@@ -972,6 +1019,8 @@ async function scheduleTracks(
   audioBuffers: Map<string, AudioBuffer | null>,
   /** Absolute timeline end of the innermost container and the export. */
   limitEnd: number = Number.POSITIVE_INFINITY,
+  /** Absolute timeline window this mix renders. */
+  window: { start: number; end: number } = { start: 0, end: Number.POSITIVE_INFINITY },
   /** Counts each source actually started into the graph. */
   onScheduled?: () => void,
 ): Promise<void> {
@@ -984,29 +1033,41 @@ async function scheduleTracks(
       if (clip.sequenceId) {
         const sequence = findSequence(doc, clip.sequenceId)
         if (!sequence) continue
+        const containerStart = offset + clip.start
+        const containerEnd = Math.min(limitEnd, containerStart + clip.duration)
+        const visibleStart = Math.max(containerStart, window.start)
+        const visibleEnd = Math.min(containerEnd, window.end)
+        if (visibleEnd <= visibleStart) continue
         const containerGain = ctx.createGain()
         const containerXfade = ctx.createGain()
         // The container's own mute, its owning track's mute, or a solo set
-        // that excludes that track silences the mix.
+        // that excludes that track silences the whole nested mix.
         if (clip.muted || !audibleTracks.has(track.id)) {
           containerGain.gain.value = 0
         } else {
-          for (const ev of clipGainSchedule(clip)) {
-            const t = ev.time + offset
-            if (ev.kind === 'ramp') containerGain.gain.linearRampToValueAtTime(ev.value, t)
-            else containerGain.gain.setValueAtTime(ev.value, t)
-          }
+          const events = clipGainSchedule(clip)
+          scheduleWindowedParam(
+            containerGain.gain,
+            events,
+            offset,
+            window,
+            containerStart < window.start,
+            scheduleValueAt(events, Math.max(0, window.start - offset)),
+          )
         }
-        // The container's own crossfade ramps its nested audio too, matching the
-        // preview mixer (which multiplies the ancestor crossfade factor).
-        for (const ev of clipCrossfadeSchedule(clip, track)) {
-          const t = ev.time + offset
-          if (ev.kind === 'ramp') containerXfade.gain.linearRampToValueAtTime(ev.value, t)
-          else containerXfade.gain.setValueAtTime(ev.value, t)
-        }
+        // The container's own crossfade ramps its nested audio too, matching
+        // the preview mixer (which multiplies the ancestor crossfade factor).
+        const xfadeEvents = clipCrossfadeSchedule(clip, track)
+        scheduleWindowedParam(
+          containerXfade.gain,
+          xfadeEvents,
+          offset,
+          window,
+          containerStart < window.start,
+          crossfadeFactor(track, clip, window.start - offset),
+        )
         containerGain.connect(containerXfade)
         containerXfade.connect(master)
-        const containerStart = offset + clip.start
         await scheduleTracks(
           ctx,
           containerGain,
@@ -1014,7 +1075,8 @@ async function scheduleTracks(
           sequence.tracks,
           containerStart,
           audioBuffers,
-          Math.min(limitEnd, containerStart + clip.duration),
+          containerEnd,
+          window,
           onScheduled,
         )
         continue
@@ -1022,11 +1084,12 @@ async function scheduleTracks(
 
       const scheduled = scheduledAudioSource(doc, track, clip, audibleTracks)
       if (!scheduled) continue
-      // Clip the child to its enclosing container's visible interval (0.8.1):
-      // nested audio must not outlast the container that owns it.
+      // Clip the child to both its enclosing container and the export window.
       const startAt = offset + clip.start
-      const timelineSpan = Math.min(clip.duration, limitEnd - startAt)
-      if (timelineSpan <= 0) continue
+      const endAt = Math.min(startAt + clip.duration, limitEnd)
+      const visStart = Math.max(startAt, window.start)
+      const visEnd = Math.min(endAt, window.end)
+      if (visEnd <= visStart) continue
 
       let buffer = audioBuffers.get(scheduled.assetId)
       if (buffer === undefined) {
@@ -1045,16 +1108,24 @@ async function scheduleTracks(
 
       // Volume automation: one pure schedule (plan side) applied here, shifted
       // into the sequence's absolute timeline by `offset`.
-      for (const ev of clipGainSchedule(clip)) {
-        const t = ev.time + offset
-        if (ev.kind === 'ramp') gain.gain.linearRampToValueAtTime(ev.value, t)
-        else gain.gain.setValueAtTime(ev.value, t)
-      }
-      for (const ev of clipCrossfadeSchedule(clip, track)) {
-        const t = ev.time + offset
-        if (ev.kind === 'ramp') xfade.gain.linearRampToValueAtTime(ev.value, t)
-        else xfade.gain.setValueAtTime(ev.value, t)
-      }
+      const gainEvents = clipGainSchedule(clip)
+      scheduleWindowedParam(
+        gain.gain,
+        gainEvents,
+        offset,
+        window,
+        startAt < window.start,
+        scheduleValueAt(gainEvents, Math.max(0, window.start - offset)),
+      )
+      const xfadeEvents = clipCrossfadeSchedule(clip, track)
+      scheduleWindowedParam(
+        xfade.gain,
+        xfadeEvents,
+        offset,
+        window,
+        startAt < window.start,
+        crossfadeFactor(track, clip, window.start - offset),
+      )
 
       // EQ, denoise, panner, compressor: the same builder the preview uses.
       // Panning therefore precedes both the compressor and the gain stage, and
@@ -1067,20 +1138,18 @@ async function scheduleTracks(
       // The curve (any shape) overrides the static rate; a flat curve's rate
       // is a constant the buffer source resamples exactly like a speed.
       const constantRate = constantTimeScaleRate(clip) ?? clip.speed ?? 1
-      // The start duration is in SOURCE seconds and is consumed at the rate
-      // below, so both must read the SAME constant: a static-speed duration
-      // makes a flat curve's audio span duration * static / curve timeline
-      // seconds and bleed over the next clip (the mirror case ends early). The
-      // span is the timeline span clamped to the container's end, converted to
-      // source seconds at that same rate. The offset is clamped to the DECODED
-      // buffer here: hydration clamps a known asset duration, but a missing
-      // asset (or a hostile hand-built doc) can still carry an offset past the
-      // real end, and `source.start` is not a trust boundary.
-      const sourceOffset = Math.min(
-        Math.max(0, clip.inPoint),
-        Math.max(0, buffer.duration - SOURCE_END_MARGIN),
-      )
-      source.start(startAt, sourceOffset, timelineSpan * constantRate)
+      const timelineSkip = visStart - startAt
+      // The offset is clamped to the DECODED buffer here: hydration clamps a
+      // known asset duration, but a missing asset (or a hostile hand-built
+      // doc) can still carry an offset past the real end, and `source.start`
+      // is not a trust boundary. A window that starts past the decoded buffer
+      // has no audio to contribute: skip it before source.start so the mix
+      // early-out can still report "no audible audio" instead of scheduling a
+      // clamped sliver at the buffer tail.
+      const sourceOffset = clip.inPoint + timelineSkip * constantRate
+      if (sourceOffset >= buffer.duration - SOURCE_END_MARGIN) return
+      const sourceSpan = (visEnd - visStart) * constantRate
+      source.start(visStart - window.start, Math.max(0, sourceOffset), sourceSpan)
       if (constantRate !== 1) source.playbackRate.value = constantRate
       onScheduled?.()
     }
@@ -1118,23 +1187,29 @@ function scheduledAudioSource(
  * at all instead of a silent one. A solo video's embedded audio still makes
  * the doc audible, unlike the old asset-kind scan.
  */
-export function hasAudibleMix(doc: Doc): boolean {
-  const scan = (tracks: readonly Track[]): boolean => {
+export function hasAudibleMix(
+  doc: Doc,
+  range: { start: number; end: number } = { start: 0, end: Number.POSITIVE_INFINITY },
+): boolean {
+  const scan = (tracks: readonly Track[], offset: number, limitEnd: number): boolean => {
     const audibleTracks = audibleTrackIds(tracks)
     return tracks.some((track) =>
       track.clips.some((clip) => {
+        const startAt = offset + clip.start
+        const endAt = Math.min(startAt + clip.duration, limitEnd)
+        if (Math.min(endAt, range.end) <= Math.max(startAt, range.start)) return false
         if (clip.sequenceId) {
           // A soloed-out or muted container silences everything inside it,
           // exactly as scheduleTracks' container gate does.
           if (clip.muted || !audibleTracks.has(track.id)) return false
           const sequence = findSequence(doc, clip.sequenceId)
-          return sequence ? scan(sequence.tracks) : false
+          return sequence ? scan(sequence.tracks, startAt, endAt) : false
         }
         return scheduledAudioSource(doc, track, clip, audibleTracks) !== null
       }),
     )
   }
-  return scan(doc.project.tracks)
+  return scan(doc.project.tracks, 0, Number.POSITIVE_INFINITY)
 }
 
 /** Decodes an audio file into an AudioBuffer via the offline context. */
@@ -1310,15 +1385,18 @@ export async function exportTimeline(
   let finalized = false
 
   try {
-    const duration = docDuration(doc)
-    if (duration <= 0) throw new Error('Timeline is empty, nothing to export')
+    const range = sequenceRangeFor(doc)
+    const duration = range.end - range.start
+    if (!(docDuration(doc) > 0)) throw new Error('Timeline is empty, nothing to export')
+    const rangeError = sequenceRangeError(doc)
+    if (rangeError) throw new Error(rangeError)
 
     if (spec.audioOnly) {
       // Audio-only export never opens a video encoder. It still needs an
       // audible mix and a real audio encoder, so a silent timeline refuses
       // instead of writing an empty container. WAV uses PCM, so it needs no
       // AudioEncoder at all.
-      const missingAudio = offlineAudibleMedia(doc)
+      const missingAudio = offlineAudibleMedia(doc, range)
       if (missingAudio.length > 0) {
         throw new Error(
           `Audio media is offline: ${missingAudio.join(', ')}. Relink the missing files before exporting.`,
@@ -1328,7 +1406,7 @@ export async function exportTimeline(
         throw new Error('This browser cannot encode audio for export')
       }
       if (handle.cancelled) throw new Error('Export cancelled')
-      const audioBuffer = await renderAudioMix(doc, duration)
+      const audioBuffer = await renderAudioMix(doc, duration, { start: range.start })
       if (handle.cancelled) throw new Error('Export cancelled')
       if (!audioBuffer) throw new Error('Timeline has no audible audio to export')
       const audioSource = await createAudioSource(container)
@@ -1411,7 +1489,7 @@ export async function exportTimeline(
     // loop. Matroska's muxer only interleaves while both tracks have queued
     // chunks; submitting the whole mix after every video packet would queue
     // the video until the end and defeat the streamed target's memory bound.
-    const audioBuffer = await renderAudioMix(doc, duration)
+    const audioBuffer = await renderAudioMix(doc, duration, { start: range.start })
     if (handle.cancelled) throw new Error('Export cancelled')
     const audioSource = audioBuffer ? await createAudioSource(container) : null
     if (handle.cancelled) {
@@ -1447,7 +1525,8 @@ export async function exportTimeline(
 
     for (let i = 0; i < totalFrames; i++) {
       if (handle.cancelled) throw new Error('Export cancelled')
-      const t = i / fps
+      const elapsed = i / fps
+      const t = range.start + elapsed
       const plan = planVideoFrame(doc, t)
 
       // Resolve every needed source frame for this timeline frame. Release the
@@ -1524,7 +1603,7 @@ export async function exportTimeline(
         // queued in the MKV muxer until the final audio submission.
         while (
           nextAudioChunk < audioChunks.length &&
-          audioChunks[nextAudioChunk].start / audioBuffer.sampleRate <= t + 1 / fps
+          audioChunks[nextAudioChunk].start / audioBuffer.sampleRate <= elapsed + 1 / fps
         ) {
           const range = audioChunks[nextAudioChunk]
           await audioSource.add(sliceAudioChunk(audioBuffer, range.start, range.end))
@@ -1543,8 +1622,8 @@ export async function exportTimeline(
         outputCtx.drawImage(canvas, rect.x, rect.y, rect.width, rect.height)
         outputCtx.restore()
       }
-      await videoSource.add(t, 1 / fps)
-      opts.onProgress?.(t + 1 / fps, duration)
+      await videoSource.add(elapsed, 1 / fps)
+      opts.onProgress?.(elapsed + 1 / fps, duration)
     }
     if (audioSource && audioBuffer) {
       while (nextAudioChunk < audioChunks.length) {

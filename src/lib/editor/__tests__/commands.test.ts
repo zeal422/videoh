@@ -6571,3 +6571,74 @@ describe('command coverage: remaining branch arms', () => {
     expect(doc.project.tracks[0]!.clips.some((clip) => clip.id === 'mover')).toBe(true)
   })
 })
+
+describe('setSequenceRange (0.33.0)', () => {
+  function withClip(): Doc {
+    const { doc, videoAsset } = makeDoc()
+    videoTrack(doc).clips = [
+      createClip({ id: 'c1', mediaId: videoAsset.id, start: 0, duration: 10, inPoint: 0 }),
+    ]
+    return doc
+  }
+
+  it('sets both marks and a single mark, then clears them', () => {
+    const doc = withClip()
+    const paired = applyCommand(doc, {
+      type: 'setSequenceRange',
+      sequenceIn: 2,
+      sequenceOut: 8,
+    })
+    expect(paired.project.sequenceIn).toBe(2)
+    expect(paired.project.sequenceOut).toBe(8)
+
+    const inOnly = applyCommand(paired, { type: 'setSequenceRange', sequenceIn: 3 })
+    expect(inOnly.project.sequenceIn).toBe(3)
+    expect(inOnly.project.sequenceOut).toBe(8)
+
+    const outOnly = applyCommand(withClip(), { type: 'setSequenceRange', sequenceOut: 8 })
+    expect(outOnly.project.sequenceIn).toBeUndefined()
+    expect(outOnly.project.sequenceOut).toBe(8)
+
+    const cleared = applyCommand(inOnly, {
+      type: 'setSequenceRange',
+      sequenceIn: null,
+      sequenceOut: null,
+    })
+    expect(cleared.project.sequenceIn).toBeUndefined()
+    expect(cleared.project.sequenceOut).toBeUndefined()
+  })
+
+  it('rejects inverted, sub-frame, past-the-end, and non-finite marks', () => {
+    const doc = withClip()
+    expect(() =>
+      applyCommand(doc, { type: 'setSequenceRange', sequenceIn: 5, sequenceOut: 5 }),
+    ).toThrow(EditorCommandError)
+    expect(() =>
+      applyCommand(doc, { type: 'setSequenceRange', sequenceIn: 5, sequenceOut: 5 + 1 / 120 }),
+    ).toThrow(EditorCommandError)
+    expect(() =>
+      applyCommand(doc, { type: 'setSequenceRange', sequenceIn: 0, sequenceOut: 11 }),
+    ).toThrow(EditorCommandError)
+    expect(() => applyCommand(doc, { type: 'setSequenceRange', sequenceIn: Number.NaN })).toThrow(
+      EditorCommandError,
+    )
+    expect(() =>
+      applyCommand(doc, { type: 'setSequenceRange', sequenceOut: Number.POSITIVE_INFINITY }),
+    ).toThrow(EditorCommandError)
+  })
+
+  it('does not mutate the input doc', () => {
+    const doc = withClip()
+    const next = applyCommand(doc, { type: 'setSequenceRange', sequenceIn: 2, sequenceOut: 8 })
+    expect(doc.project.sequenceIn).toBeUndefined()
+    expect(next).not.toBe(doc)
+
+    // A rejected pair is written on the disposable clone and discarded with
+    // it, so the installed doc never sees either endpoint.
+    expect(() =>
+      applyCommand(doc, { type: 'setSequenceRange', sequenceIn: 9, sequenceOut: 2 }),
+    ).toThrow(EditorCommandError)
+    expect(doc.project.sequenceIn).toBeUndefined()
+    expect(doc.project.sequenceOut).toBeUndefined()
+  })
+})
