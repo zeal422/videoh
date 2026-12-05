@@ -2236,6 +2236,29 @@ describe('track solo (0.14.0)', () => {
     expect(await mixSourceStarts(hostile)).toEqual([])
   })
 
+  it('keeps scheduling later clips after skipping a past-buffer source', async () => {
+    const skipped = createClip({
+      id: 'ca1',
+      mediaId: 'ms',
+      start: 0,
+      duration: 2,
+      inPoint: 7,
+      audioOnly: true,
+    })
+    const later = createClip({
+      id: 'ca2',
+      mediaId: 'ms',
+      start: 4,
+      duration: 2,
+      inPoint: 0,
+      audioOnly: true,
+    })
+    const timeline = soloProject([createTrack('audio', 1, { id: 'a1', clips: [skipped, later] })])
+    // The first source is past the 1s fake buffer. The later clip must still
+    // start; one skipped source cannot end the whole schedule.
+    expect(await mixStarts(timeline)).toEqual([4])
+  })
+
   it('the shipped MP4 mix schedules the same audible set as the plan', async () => {
     const cases: { name: string; doc: Doc; expected: number[] }[] = [
       { name: 'no solo', doc: matrixDoc(), expected: [0, 1] },

@@ -20,7 +20,7 @@ Check an item only when it ships. The priority table and sections below explain 
 ## Where the codebase is now
 
 - Branch `updates`; the v0.32.0 caption MVP, the v0.32.1 captions left-dock patch, and the v0.32.2 landing copy patch are committed, and the v0.33.0 sequence range release is the current release.
-- 148 test files and 4,416 tests. Documented coverage is 98.93 statements, 98.56 branches, 98.76 functions, and 99.40 lines against a 98.5 floor.
+- 148 test files and 4,417 tests. Documented coverage is 98.93 statements, 98.56 branches, 98.76 functions, and 99.40 lines against a 98.5 floor.
 - The browser battery is 76 steps. The project format is version 10.
 - The v0.33.0 release adds the root sequence In/Out range, delivery presets, and project-frame safe zones. The rest of the list below is workflow and organization work.
 - The Premiere gap tiers in `ROADMAP.md` are marked complete. What remains there is a short list of deliberate non-goals.

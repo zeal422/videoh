@@ -1098,6 +1098,20 @@ async function scheduleTracks(
       }
       if (!buffer) continue
 
+      // The curve (any shape) overrides the static rate; a flat curve's rate
+      // is a constant the buffer source resamples exactly like a speed.
+      const constantRate = constantTimeScaleRate(clip) ?? clip.speed ?? 1
+      const timelineSkip = visStart - startAt
+      // The offset is clamped to the DECODED buffer here: hydration clamps a
+      // known asset duration, but a missing asset (or a hostile hand-built
+      // doc) can still carry an offset past the real end, and `source.start`
+      // is not a trust boundary. A window that starts past the decoded buffer
+      // has no audio to contribute: skip it before allocating the source so
+      // the mix early-out can still report "no audible audio" instead of
+      // scheduling a clamped sliver at the buffer tail.
+      const sourceOffset = clip.inPoint + timelineSkip * constantRate
+      if (sourceOffset >= buffer.duration - SOURCE_END_MARGIN) continue
+
       const source = ctx.createBufferSource()
       source.buffer = buffer
 
@@ -1135,19 +1149,6 @@ async function scheduleTracks(
       gain.connect(xfade)
       xfade.connect(master)
 
-      // The curve (any shape) overrides the static rate; a flat curve's rate
-      // is a constant the buffer source resamples exactly like a speed.
-      const constantRate = constantTimeScaleRate(clip) ?? clip.speed ?? 1
-      const timelineSkip = visStart - startAt
-      // The offset is clamped to the DECODED buffer here: hydration clamps a
-      // known asset duration, but a missing asset (or a hostile hand-built
-      // doc) can still carry an offset past the real end, and `source.start`
-      // is not a trust boundary. A window that starts past the decoded buffer
-      // has no audio to contribute: skip it before source.start so the mix
-      // early-out can still report "no audible audio" instead of scheduling a
-      // clamped sliver at the buffer tail.
-      const sourceOffset = clip.inPoint + timelineSkip * constantRate
-      if (sourceOffset >= buffer.duration - SOURCE_END_MARGIN) return
       const sourceSpan = (visEnd - visStart) * constantRate
       source.start(visStart - window.start, Math.max(0, sourceOffset), sourceSpan)
       if (constantRate !== 1) source.playbackRate.value = constantRate

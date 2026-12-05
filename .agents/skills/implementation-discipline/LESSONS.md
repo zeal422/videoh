@@ -1535,3 +1535,11 @@ What happened: a second pointerdown replaced the playhead drag owner, and on the
 Would-have-caught: every multi-pointer gesture needs an explicit owner pointer and must ignore other pointerIds. A second press must never detach, cancel, or replace the initiator.
 
 Action: kept as a note.
+
+## 2026-12-05 - a skip guard returned from the whole scheduler
+
+What happened: the past-buffer audio guard in `mp4.ts` used `return`, so one skipped source ended `scheduleTracks` and dropped every later clip. The one-clip test expected `[]` and stayed green.
+
+Would-have-caught: a skip inside a loop or recursive scheduler must use `continue`, and the regression case must place a valid item after the skipped one so the failure is observable.
+
+Action: kept as a note.
