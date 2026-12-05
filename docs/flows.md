@@ -64,6 +64,28 @@ Stable hooks used across flows and tests:
   overlay names only assets the bin still has), the export refuses until it resolves, and undo is
   the recovery.
 
+## Media organization (0.34.0)
+
+- The media toolbar (`[data-testid="media-toolbar"]`) searches names with a trimmed case-insensitive
+  substring and filters by kind, usage, duration bucket, favorites, and one flat project folder.
+  Usage counts clips in the root and every stored sequence, including an orphan awaiting its next
+  prune. The three fixed sorts are Date added (ascending in `doc.media` order), Name (ascending,
+  case-insensitive), and Duration (descending, longest first); all ties keep the original media
+  index. Search, filters, folder selection, and sort are session-only.
+- Folder chips (`All`, `Unfiled`, then each folder) are toggle buttons with `aria-pressed`; the
+  favorites chip is the same. The folder chip row scrolls horizontally; the rest of the toolbar wraps
+  at narrow widths. The list keeps `min-h-0 flex-1 overflow-y-auto`.
+- `Folder for <asset>` opens a menu with Unfiled and every folder. The favorite star is a toggle with
+  `aria-pressed` and a label. Both controls stop click, pointerdown, and dragstart, and set
+  `draggable={false}`, so using them never selects the row or starts a drag.
+- `[data-testid="media-new-folder"]` opens `[data-testid="media-folders-dialog"]`. The dialog creates,
+  renames, and deletes folders with labelled fields and buttons. Deleting shows the unfiling copy and
+  keeps assets, bytes, and favorites; duplicate names and the 100-folder cap surface as
+  `role="alert"` errors. Folder names are trimmed, 1..80 characters, and unique case-insensitively.
+- Query state resets on `projectEpoch` (including a same-id reinstall) and when the selected folder id
+  disappears. Only `Project.mediaFolders` and the per-asset `folderId`/`favorite` persist, in project
+  format v11. Filtering never clears the Source monitor's selection.
+
 ## Filmstrips
 
 - A mounted video or image clip asks the runtime cache for a strip after a 140ms debounce. The pure
@@ -858,11 +880,37 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
    path. Track solo is per sequence too: the container's own lane is gated by the parent's solo set,
    while the nested tracks are gated by the child sequence's own set.
 
+## Sequence browser (0.34.0)
+
+- The Project tab renders `[data-testid="sequence-browser"]` above the generated-items list. Every
+  stored compound sequence is a row (`[data-testid="sequence-row-<id>"]`) with its name, display path,
+  track count, local duration, and container count. Reachable rows show `Current` when active and
+  offer Open; an unreachable row shows `Unused` and disables Open, Rename, and Duplicate.
+- Path labels use the first root path. Each name doubles `#` and `/`; duplicate-name siblings get
+  stable `#1`, `#2` ordinals, and a full id suffix resolves any remaining cross-family collision.
+  `pathIds` is the Open key, so two rows that look alike still select the intended sequence. A rename
+  recomputes every label below it.
+- `New from selection` runs `commandsToCreateCompoundClip` and is disabled with a reason when nothing
+  is selected, the selection spans sequences, the owner has no video lane, or the span is under
+  `MIN_CLIP_DURATION`. A locked selected group or destination lane refuses through the command layer
+  and writes nothing. `Duplicate` uses `planSequenceDuplicate` plus one `[addSequence, addClip]`
+  batch, places the container at the playhead on the open sequence's first video lane, and then opens
+  the clone. A cycle or locked destination refuses the whole batch.
+- Rename is a labelled dialog (`[data-testid="sequence-rename-dialog"]`) with an 80-character cap and
+  an `aria-describedby` error. Delete is confirmed in `[data-testid="sequence-delete-dialog"]`,
+  explains that root-unreachable descendants will also be pruned, and is disabled while a container
+  references the row. `removeSequence` itself refuses a referenced sequence, normalizes the removed
+  sequence's track groups, and leaves `project.sequences` undefined after the last removal.
+- The clipboard is session memory outside the Doc. A copied compound can outlive its sequence after
+  the last container is pruned; pasting it then fails with `Unknown sequence`. The clipboard is not
+  cleared from the command layer.
+
 ## Save, load, autosave, restore
 
-- **Save (`Ctrl+S`)** serializes to `.veproj.json` (version 10; versions 1 to 9 still load, and a v10
-  file needs this build), including the media content hashes, the project font library, track groups,
-  the brand kit, shape clips, the root sequence In/Out range, and the static stretch pair (clamped 0.1..4, absent at 1), writes a claim shard for every hash the snapshot references, and downloads the file. A
+- **Save (`Ctrl+S`)** serializes to `.veproj.json` (version 11; versions 1 to 10 still load, and a v11
+  file needs this build), including the media content hashes, the flat media folders and per-asset
+  folder/favorite fields, the project font library, track groups, the brand kit, shape clips, the root
+  sequence In/Out range, and the static stretch pair (clamped 0.1..4, absent at 1), writes a claim shard for every hash the snapshot references, and downloads the file. A
   refused claim downloads nothing: a copy is never written with unclaimed media. Object URLs are
   stripped and never persisted.
 - **Open** parses synchronously, then rehydrates: each asset with a `contentHash` reads its verified
@@ -1377,8 +1425,9 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
 ## Media and Project tabs (0.29.5)
 
 - The left panel has Media and Project tabs. Media is the default runtime-only tab and keeps import,
-  record, storage, relink, and the asset list. Project lists generated text, shapes, and compound
-  clips in the ACTIVE sequence (nested sequences too); imported media never appears.
+  record, storage, relink, the organization toolbar, and the asset list. Project lists the sequence
+  browser first, then generated text, shapes, and compound clips in the ACTIVE sequence (nested
+  sequences too); imported media never appears.
 - Each row is one button: type icon, label (text, shape kind, or sequence name), start and duration,
   and a `Go to` hint. Activation reveals a hidden track, selects the clip, and seeks to its
   sequence-local start. The list is empty on a sequence with no generated clips. The tablist uses

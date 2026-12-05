@@ -167,5 +167,9 @@ export function pruneOrphanSequences(next: Doc): Doc {
   }
   const kept = sequences.filter((s) => reachable.has(s.id))
   if (kept.length === sequences.length) return next
-  return { ...next, project: { ...next.project, sequences: kept.length > 0 ? kept : undefined } }
+  const project = { ...next.project }
+  if (kept.length > 0) project.sequences = kept
+  else delete project.sequences
+  normalizeProjectTrackGroups(project)
+  return { ...next, project }
 }

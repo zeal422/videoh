@@ -5,6 +5,34 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.34.0] - 2026-12-05
+
+### Added
+
+- Media organization: flat project folders, pinned favorites, trimmed case-insensitive search, kind, usage, duration, favorites and folder filters, and fixed Date added, Name and Duration sorts.
+- The Project tab now renders a compound-sequence browser with path labels, Current and Unused states, Open, Rename, Duplicate, New from selection, and delete-unused. Path labels escape `#` and `/`, disambiguate duplicate sibling names with ordinals, and fall back to a unique id suffix if two families still collide.
+- Project format v11 persists `Project.mediaFolders` and `MediaAsset.folderId`/`favorite`. Versions 1 to 10 still load without folders or favorites; hydration trims ids and names, drops malformed or duplicate entries with one warning, caps folders at 100, and clears dangling folder ids.
+- Media folder commands validate trimmed names case-insensitively, preserve favorites when a folder is deleted, and keep `addMediaAsset` and `relinkMedia` at the same trust boundary. Sequence rename and removal commands cap names, refuse referenced removals, normalize track groups, and leave `project.sequences` undefined after the last removal.
+
+### Changed
+
+- The EditorCommand union is now 90 variants. `addSequence` and `createCompoundClip` cap names at 80 characters, and `removeSequence` normalizes groups before the store prunes descendants.
+- The media toolbar is a one-off cluster: it composes the existing Input, Button, Dialog, and DropdownMenu primitives with compact native selects and `aria-pressed` folder and favorite toggles. The list keeps the panel's `min-h-0 flex-1` scroll chain.
+- The battery adds media folder, favorite and filter persistence plus sequence delete, New, rename, duplicate, and Open steps, for 78 steps.
+
+### Fixed
+
+- A sequence removed directly or pruned as a descendant no longer leaves a ghost track group that counts toward the group cap or holds a name.
+- Pasting a copied compound clip after its sequence was removed now fails with the documented `Unknown sequence` error instead of writing a dangling container.
+- Sequence creation rejects control characters like rename. Hydration strips control characters and trims sequence names while preserving an existing name's length, so a name above 80 characters survives a resave and reload; creation and rename still enforce the 80-character cap. Media folder ids are capped at 128 and reject control characters in both the command and hydration boundaries.
+- Sequence rename and delete dialogs derive their row from the live document instead of a snapshot, so a concurrent edit cannot leave a stale path, and the media folder dialog clears a half-typed name when it closes.
+
+### Tests and docs
+
+- The suite now runs 153 files and 4,504 tests. `bun run test:coverage` is green at 98.96 statements, 98.56 branches, 98.88 functions, and 99.4 lines. The residual register remains at 105 branch arms after the line shifts. The battery is 78 steps. The final four-shard pair passed 78/78 on the dev server and 78/78 on the standalone artifact in 215s with `PAIR_EXIT=0` on 2026-12-05. `bun run check` and `bun run test:coverage` are the release gates.
+- Hostile tests cover folder id length and control characters, sequence creation controls, hydration trimming/control stripping, existing-name preservation across a resave, live sequence dialogs, and the folder draft reset. The battery aggregate wording now names all 78 steps.
+- Updated the README, architecture, flows, testing, structure, deployment, design-system, roadmap and feature checklist.
+
 ## [0.33.0] - 2026-12-04
 
 ### Added

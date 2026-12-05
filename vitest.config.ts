@@ -84,6 +84,8 @@ export default defineConfig({
         'src/lib/editor/templates.ts',
         'src/lib/editor/text-animations.ts',
         'src/lib/editor/media-cleanup-plan.ts',
+        'src/lib/editor/media-library.ts',
+        'src/lib/editor/sequence-browser.ts',
         'src/lib/editor/media/stickers.ts',
         'src/lib/releases.ts',
         'src/lib/seo.ts',

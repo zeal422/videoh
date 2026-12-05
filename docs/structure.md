@@ -14,7 +14,7 @@ A map of the repository. For behavior read [flows.md](flows.md); for the module-
 │   ├── ort/                 # generated ONNX runtime assets (gitignored, predev/prebuild)
 │   └── robots.txt           # allow all plus the sitemap URL
 ├── e2e/
-│   ├── battery.sh           # scripted UI battery (76 steps) driven by agent-browser
+│   ├── battery.sh           # scripted UI battery (78 steps) driven by agent-browser
 │   ├── fixtures/            # committed battery media, parity project, and provenance
 │   ├── run-battery.sh       # runner: dev server, shard sessions, strict verdict
 │   └── run-battery-pair.sh  # concurrent dev + artifact runner, four shards per leg
@@ -171,7 +171,7 @@ src/lib/editor/
 ├── constants.ts          # all tuning constants and limits
 ├── factories.ts          # uid + create* constructors, finders, compatibility checks, sourceTimeAt
 ├── time.ts               # clamp, formatTime/Timecode, frame stepping, rulerStep
-├── commands.ts           # the 60 EditorCommand variants + applyCommand(s, options), the relink patch boundary, direction-aware split spans, LOCK_RULES, assertStructuralIdFree
+├── commands.ts           # the 90 EditorCommand variants + applyCommand(s, options), the relink patch boundary, direction-aware split spans, LOCK_RULES, assertStructuralIdFree
 ├── clip-invariants.ts    # shared shape/compound field invariants used by the command layer and hydration
 ├── trim.ts               # pure trim/split math: source-fitting bisection, timeScale curve rebases
 ├── snap.ts               # snap-point computation and application
@@ -184,6 +184,7 @@ src/lib/editor/
 ├── slip.ts               # pure Slip planner: source-window bounds, shared linked-pair delta
 ├── pen.ts                # pure keyframe Pen helpers: property selection, sampling, add/remove/nudge (0.16.0)
 ├── sequence-ops.ts       # insert/overwrite placement planner + source in/out range helpers (pure)
+├── sequence-browser.ts   # pure sequence rows/path labels, first path, duplicate command plan
 ├── placement.ts          # shared lane-drop / Source-monitor batch planner: lanes, A/V pair, source window (pure)
 ├── marquee.ts            # marquee (box) selection: lane-space rect math + group resolution (pure)
 ├── markers.ts            # markers: source-anchored clip mapping, navigation, colors, selection (pure)
@@ -206,7 +207,7 @@ src/lib/editor/
 ├── actions.ts            # multi-command UI actions (add media/text/shape, group ops, ripple delete)
 ├── action-executor.ts    # policy-free dispatch for the menu, toolbar, and keyboard (pure)
 ├── store.ts              # zustand store: doc, history, transients, selection, playhead, zoom
-├── serialization.ts      # .veproj.json v9 (v1 to v8 still load): serialize / parse / hydrate, fonts, shapes, stretch, media content hash
+├── serialization.ts      # .veproj.json v11 (v1 to v10 still load): serialize / parse / hydrate, folders, favorites, fonts, shapes, stretch, media content hash
 ├── persistence.ts        # debounced localStorage autosave; readValidAutosave returns a typed PendingRestore
 ├── workspace.ts          # panel + keyframe-graph layout state and the persisted library tab (pure)
 ├── workspace-store.ts    # zustand wrapper over workspace.ts (layout, library tab, graph heights)
@@ -229,6 +230,7 @@ src/lib/editor/
 ├── template-store.ts     # browser-bound IndexedDB library for user-saved templates
 ├── text-animations.ts    # four built-in text animation curves, keyframe generation, property labels (pure)
 ├── media-cleanup-plan.ts # pure cleanup reference set: doc, both history stacks, autosave slot, claim gate
+├── media-library.ts      # pure media query: used ids, filters, fixed sorts, duration buckets, folder lookups
 ├── media/
 │   ├── probe.ts          # importFile: probe duration/size, thumbnail, waveform peaks, hasAudio
 │   ├── recorder.ts       # capture capabilities, MIME selection, duration repair, caps, stream cleanup
@@ -265,7 +267,7 @@ src/lib/editor/
 │   ├── offline.ts        # pure frame/audio export plan + gain/crossfade schedules (Node-testable)
 │   ├── options.ts        # pure container matrix, output bounds/bitrate, contain fit (Node-testable)
 │   └── mp4.ts            # WebCodecs export pipeline: MP4/MOV/MKV/WAV/MP3/M4A + downloadBlob
-└── __tests__/            # 148 test files (4417 tests) in `src/lib/editor/__tests__/`: see testing.md
+└── __tests__/            # 153 test files (4504 tests) in `src/lib/editor/__tests__/`: see testing.md
     └── mocks/
         └── browser-mocks.ts   # FakeAudioContext / media elements / canvas / presented-frame queue
 ```

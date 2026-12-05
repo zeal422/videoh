@@ -139,6 +139,39 @@ describe('pruneOrphanSequences and unchanged roots (0.29.0)', () => {
     const pruned = pruneOrphanSequences(doc)
     expect(pruned.project.sequences).toBeUndefined()
   })
+
+  it('drops a group that lived only in the last pruned sequence', () => {
+    const doc = docWith([['video', 0]])
+    doc.project.sequences = [
+      {
+        id: 's',
+        name: 'S',
+        tracks: [createTrack('video', 1, { id: 'st', groupId: 'g' })],
+      },
+    ]
+    doc.project.trackGroups = [{ id: 'g', name: 'Group' }]
+    const pruned = pruneOrphanSequences(doc)
+    expect(pruned.project.sequences).toBeUndefined()
+    expect(pruned.project.trackGroups).toBeUndefined()
+  })
+
+  it('drops a group in a descendant while keeping a reachable sequence', () => {
+    const doc = docWith([['video', 0]])
+    const root = doc.project.tracks[0]!
+    root.clips = [createClip({ id: 'root', sequenceId: 'keep', duration: 1 })]
+    doc.project.sequences = [
+      { id: 'keep', name: 'Keep', tracks: [] },
+      {
+        id: 'drop',
+        name: 'Drop',
+        tracks: [createTrack('video', 1, { id: 'dt', groupId: 'g' })],
+      },
+    ]
+    doc.project.trackGroups = [{ id: 'g', name: 'Group' }]
+    const pruned = pruneOrphanSequences(doc)
+    expect(pruned.project.sequences!.map((sequence) => sequence.id)).toEqual(['keep'])
+    expect(pruned.project.trackGroups).toBeUndefined()
+  })
 })
 
 describe('reachable sequence cycles (0.29.0)', () => {

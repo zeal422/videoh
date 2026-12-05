@@ -20,6 +20,11 @@ Built with Next.js 16, React 19, TypeScript, zustand 5, Tailwind CSS 4, shadcn/u
   per-asset source-time frames across a split, and show per-clip plus timeline-header progress on
   long strips; a source over 1920px can build a session-only proxy, and export always reads the
   original.
+- **Media organization and sequences.** Flat project folders, Favorites, trimmed search, kind, usage,
+  duration and folder filters, and fixed Date added, Name and Duration sorts. Folder and favorite
+  state persists in project format v11. The Project tab lists compound sequences with path labels,
+  Current and Unused states, and Open, Rename, Duplicate, New from selection, and delete-unused
+  actions.
 - **Timeline and tracks.** Move a selection across compatible lanes, trim, split, duplicate, delete,
   snap, and drag to scroll. Drop into a same-kind gap or past the dragged kind's outer edge to create
   a layer at that z-position; other gaps move to the nearest compatible lane, or to the outer edge
@@ -165,7 +170,7 @@ The full `Doc` shape, field ranges, and hydration rules are in
 
 ## Commands
 
-All mutations flow through 81 named commands in `src/lib/editor/commands.ts`, applied with
+All mutations flow through 90 named commands in `src/lib/editor/commands.ts`, applied with
 `applyCommand(doc, command)` or `applyCommands(doc, commands[])`. Each command validates its input
 and returns a new doc; the input is never mutated. Undo pushes a whole-`Doc` snapshot before each
 committed command, capped at `HISTORY_LIMIT = 100`; a drag commits one entry through the transient
@@ -187,7 +192,7 @@ Sequence Settings offers 16:9, 9:16, 1:1, 4:5, 4:3, and 21:9 canvas presets that
 clips. Export needs WebCodecs; HEVC and ProRes are deliberately not offered, and `Download` buffers
 the file while `Export to file` streams it to disk.
 
-Project files use `.veproj.json` (version 10; versions 1 to 9 still load, and a v10 file needs this
+Project files use `.veproj.json` (version 11; versions 1 to 10 still load, and a v11 file needs this
 build). Object URLs are stripped. Imported bytes live in OPFS under `<project-id>/<content-hash>`, and
 custom font bytes live under `<project-id>/fonts/<content-hash>`; the project file stores metadata and
 content hashes, never the bytes. Each asset persists its own hash, so an open restores file handles
@@ -218,15 +223,15 @@ are in [docs/flows.md](docs/flows.md#export) and
 bun run check          # full gate: format:check → lint → typecheck → test → build
 bun run test           # vitest run (single pass)
 bun run test:coverage  # v8 coverage + thresholds
-bun run battery        # 76-step UI battery (needs agent-browser; reuses :3000 or starts a server)
-SHARDS=4 bun run battery # dev-only four-shard run, same 76 steps
+bun run battery        # 78-step UI battery (needs agent-browser; reuses :3000 or starts a server)
+SHARDS=4 bun run battery # dev-only four-shard run, same 78 steps
 bun run battery:pair   # dev + artifact concurrently (needs a current build and free :3000/:3100)
 PAIR_SHARDS=1 bun run battery:pair # sequential rollback, one session per leg
 ```
 
-Current state: **4417 tests across 148 files, all passing**. The enforced coverage floor is
+Current state: **4504 tests across 153 files, all passing**. The enforced coverage floor is
 98.5/98.5/98.5/98.5 over the Node-testable state modules; the current measured coverage is
-98.93/98.56/98.76/99.40. [docs/testing.md](docs/testing.md) has the inventory, the mocked
+98.96/98.56/98.88/99.39. [docs/testing.md](docs/testing.md) has the inventory, the mocked
 browser harness, and the battery details.
 
 ## Workspace, site, and license
@@ -259,7 +264,7 @@ src/lib/editor/            # state core (commands, store, serialization) + brows
 src/components/editor/     # editor UI, including timeline/
 src/components/site/       # public header, footer, landing sections, legal shell
 src/hooks/editor/          # keyboard map and gesture state
-src/lib/editor/__tests__/  # 148 test files (4417 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
+src/lib/editor/__tests__/  # 153 test files (4504 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
 ```
 
 ## Known limitations

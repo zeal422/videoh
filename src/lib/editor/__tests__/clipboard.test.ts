@@ -274,3 +274,24 @@ describe('paste targeting', () => {
     expect(next.project.tracks.find((t) => t.kind === 'video')!.clips[0].start).toBe(5)
   })
 })
+
+describe('paste after a sequence is deleted (0.34.0)', () => {
+  beforeEach(() => clearClipboard())
+
+  it('the copied compound outlives its sequence and paste fails with Unknown sequence', () => {
+    const doc = createDoc()
+    doc.project.sequences = [{ id: 's1', name: 'S', tracks: [] }]
+    const root = doc.project.tracks.find((track) => track.kind === 'video')!
+    root.clips = [createClip({ id: 'compound', sequenceId: 's1', start: 0, duration: 2 })]
+    copyClips(doc, ['compound'])
+
+    const removed = applyCommands(doc, [
+      { type: 'deleteClip', clipId: 'compound' },
+      { type: 'removeSequence', sequenceId: 's1' },
+    ])
+    expect(removed.project.sequences).toBeUndefined()
+    const paste = commandsToPasteClips(removed, 0)
+    expect(paste).not.toBeNull()
+    expect(() => applyCommands(removed, paste!)).toThrow(/Unknown sequence/)
+  })
+})

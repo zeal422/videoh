@@ -772,6 +772,24 @@ describe('bundle import (0.28.0)', () => {
     expect(parseSerializedDoc(slot!).doc.media[0]?.name).toBe('clip.mp4')
   })
 
+  it('round-trips media folders and favorites through a bundle', async () => {
+    const asset = await videoAsset()
+    asset.folderId = 'folder_interviews'
+    asset.favorite = true
+    const doc = bundleDoc([asset])
+    doc.project.mediaFolders = [{ id: 'folder_interviews', name: 'Interviews' }]
+    const outcome = await openBundleFile(await bundleFile(doc))
+    expect(outcome.status).toBe('opened')
+    const state = useEditorStore.getState()
+    expect(state.doc.project.mediaFolders).toEqual([
+      { id: 'folder_interviews', name: 'Interviews' },
+    ])
+    expect(state.doc.media[0]).toMatchObject({
+      folderId: 'folder_interviews',
+      favorite: true,
+    })
+  })
+
   it('imports a font whose display name has no file extension', async () => {
     const font = { ...(await fontFont()), name: 'Brand Font' }
     await writeMediaFile(PROJECT, font.contentHash, new File([FONT_BYTES], 'Brand.woff2'), 'fonts')

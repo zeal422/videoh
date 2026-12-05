@@ -310,6 +310,16 @@ open_clip_menu() {
   })()'
 }
 sleeps() { sleep "${1:-0.4}"; }
+# Bounded UI poll: fixed sleeps race background renders after an action.
+wait_until() { # wait_until <seconds> <js-expression> <expected>
+  local deadline=$((SECONDS + $1)) value
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    value=$(evaln "$2")
+    [ "$value" = "$3" ] && return 0
+    sleep 0.2
+  done
+  return 1
+}
 # In-page ArrowRight stepping with a delivery lock (battery speedup item 4).
 # Dispatches N real KeyboardEvents on the focused element (the input guard in
 # useEditorKeyboard.ts still applies) and fails closed unless every event
@@ -972,9 +982,13 @@ f01b_import_real_file() {
     rm -f "$png"
     return 1
   }
-  sleep 2.5
+  local n=0 deadline=$((SECONDS + 15))
+  while [ "$n" != "4" ] && [ "$SECONDS" -lt "$deadline" ]; do
+    n=$(ab get count '[aria-label="Add to timeline"]' 2>/dev/null || echo 0)
+    [ "$n" = "4" ] || sleep 0.25
+  done
   rm -f "$png"
-  [ "$(evaln 'document.querySelectorAll("[aria-label=\"Add to timeline\"]").length')" = "4" ] || return 1
+  [ "$n" = "4" ] || { echo "f01b: imported pixel did not reach the bin (count=$n)" >&2; return 1; }
   # Remove the throwaway again: only the bundled samples can re-hydrate after a
   # project roundtrip, so this asset would come back OFFLINE, and one offline
   # asset in the bin disables the export dialog's Start button
@@ -989,9 +1003,16 @@ f01b_import_real_file() {
   })()')
   [ "$item" != "none" ] || { echo "f01b: the imported pixel is not in the bin" >&2; return 1; }
   ab scrollintoview "[data-testid=$item]" >/dev/null 2>&1
-  ab click "[data-testid=$item] button[aria-label=\"Remove from bin\"]" >/dev/null 2>&1
-  sleeps 0.5
-  [ "$(ab get count '[aria-label="Add to timeline"]')" = "3" ]
+  # The row actions are opacity-0 until hover/focus, so a coordinate click can
+  # miss. Focus + Enter is the real keyboard path and removes the throwaway.
+  ab focus "[data-testid=$item] button[aria-label=\"Remove from bin\"]" >/dev/null 2>&1 && ab press Enter >/dev/null 2>&1
+  n=0
+  deadline=$((SECONDS + 10))
+  while [ "$n" != "3" ] && [ "$SECONDS" -lt "$deadline" ]; do
+    n=$(ab get count '[aria-label="Add to timeline"]' 2>/dev/null || echo 0)
+    [ "$n" = "3" ] || sleep 0.25
+  done
+  [ "$n" = "3" ] || { echo "f01b: throwaway pixel was not removed (count=$n)" >&2; return 1; }
 }
 
 # The red/blue balance of a canvas, as the ratio sum(red)/sum(blue). A ratio
@@ -4343,23 +4364,41 @@ f02_ratestretch_relinked() {
     clean_relink
     return 1
   }
+  # The save finishes writing stored media after the download is handed over.
+  # Wait for its toast so the storage dialog's Clear button is not still
+  # disabled by the in-flight save on a loaded shard.
+  ab wait --text 'Project saved' --timeout 15000 >/dev/null 2>&1 || true
   [ -s "$proj" ] || {
     echo "f02_ratestretch_relinked: the saved project is empty" >&2
     clean_relink
     return 1
   }
-  ab click '[data-testid="media-storage"]' >/dev/null 2>&1 || {
+  # The storage control lives in the Media tab. A prior step can leave the
+  # Project tab active, where a coordinate click lands on the panel beneath.
+  ab find role tab click --name 'Media' >/dev/null 2>&1 || true
+  sleeps 0.3
+  # The toolbar button can be missed by a coordinate click under load. Retry
+  # on the dialog itself, then let the storage bytes finish loading.
+  local storage_open=0 storage_tries=0
+  while [ "$storage_open" = "0" ] && [ "$storage_tries" -lt 5 ]; do
+    ab scrollintoview '[data-testid="media-storage"]' >/dev/null 2>&1
+    ab focus '[data-testid="media-storage"]' >/dev/null 2>&1 && ab press Enter >/dev/null 2>&1
+    sleep 0.5
+    storage_open=$(evaln 'document.querySelector("[data-testid=storage-dialog]") ? "1" : "0"')
+    storage_tries=$((storage_tries + 1))
+  done
+  [ "$storage_open" = "1" ] || {
     echo "f02_ratestretch_relinked: the storage dialog did not open" >&2
     clean_relink
     return 1
   }
-  local clear_ready=0 deadline=$((SECONDS + 8))
+  local clear_ready=0 deadline=$((SECONDS + 60))
   while [ "$clear_ready" = "0" ] && [ "$SECONDS" -lt "$deadline" ]; do
     clear_ready=$(evaln '(() => { const b = document.querySelector("[data-testid=storage-clear]"); return b && !b.disabled ? "1" : "0"; })()')
     [ "$clear_ready" = "0" ] && sleep 0.25
   done
   [ "$clear_ready" = "1" ] || {
-    echo "f02_ratestretch_relinked: Clear All Stored Media is unavailable" >&2
+    echo "f02_ratestretch_relinked: Clear All Stored Media is unavailable (dialog=$(evaln 'document.querySelector("[data-testid=storage-dialog]")?.innerText.replace(/\n/g, " ")'))" >&2
     clean_relink
     return 1
   }
@@ -4740,7 +4779,7 @@ shard_of() {
     c01_captions_import | c02_captions_export | c03_captions_entry | e00_effects_tab | e01_crop_add_remove | e02_blend_mode | e03_chroma_hex | e04_matte_masks_and_survives_hide | e05_blur_accumulates | e06_effects_export | f05_reverse | f05_reverse_frame | f05b_curve_handles | g01_shape | g02_sticker)
       echo 2
       ;;
-    panels_close_media | panels_close_preview | panels_hide_upper | panels_close_bottom | panels_close_all | panels_reset_all | panels_reset_reduced | f08_autosave | f08_capture_project | f08_save | f07_open_project | f07_prep | f07_export | f07_close_dialog | f07b_range)
+    panels_close_media | panels_close_preview | panels_hide_upper | panels_close_bottom | panels_close_all | panels_reset_all | panels_reset_reduced | f08_autosave | f08_capture_project | f08_save | f07_open_project | f07_prep | f07_export | f07_close_dialog | f07b_range | f13_media_org | f13_sequence)
       echo 3
       ;;
     f05_blend_parity | f05_mute | f05_gain | panels_double_click | menus_open | menu_snapping | settings_width | f06_scopes_fill | f02_ratestretch_relinked | f06_lut | f12_ripple | f12_slip | f12_pen | console_clean)
@@ -4799,6 +4838,243 @@ seed_document() {
   f02_trim || return 1
   f03_crossfade || return 1
   f04_text_add
+}
+
+# F13 media organization and the sequence browser (0.34.0)
+f13_media_org() {
+  ab find role tab click --name 'Media' >/dev/null 2>&1 || true
+  sleeps 0.3
+  # Click the real toolbar control; a role click can miss under a loaded shard.
+  # Retry on the observable dialog, not on the command's exit status.
+  local opened=0 tries=0
+  while [ "$opened" = "0" ] && [ "$tries" -lt 3 ]; do
+    ab scrollintoview '[data-testid=media-new-folder]' >/dev/null 2>&1
+    ab focus '[data-testid=media-new-folder]' >/dev/null 2>&1 && ab press Enter >/dev/null 2>&1
+    sleep 0.4
+    opened=$(evaln 'document.querySelector("[data-testid=media-folders-dialog] #new-media-folder") ? "1" : "0"')
+    tries=$((tries + 1))
+  done
+  [ "$opened" = "1" ] || {
+    echo "f13 media: folder dialog did not open" >&2
+    return 1
+  }
+  local input; input=$(firstref 'textbox "New folder"')
+  [ -n "$input" ] || { echo "f13 media: folder name field missing" >&2; return 1; }
+  ab fill "@$input" 'Battery folder' >/dev/null 2>&1 || {
+    echo "f13 media: could not type the folder name" >&2
+    return 1
+  }
+  ab find role button click --name 'Create folder' >/dev/null 2>&1 || {
+    echo "f13 media: Create folder failed" >&2
+    return 1
+  }
+  wait_until 5 '[...document.querySelectorAll("[data-testid^=media-folder-chip-]")].some((x) => x.innerText.trim() === "Battery folder") ? "ok" : "bad"' ok || {
+    echo "f13 media: the new folder chip did not render" >&2
+    return 1
+  }
+  ab find role button click --name 'Done' >/dev/null 2>&1 || {
+    echo "f13 media: folder dialog did not close" >&2
+    return 1
+  }
+  sleeps 0.3
+
+  local menu; menu=$(firstref 'button "Folder for sample-video.mp4"')
+  [ -n "$menu" ] || { echo "f13 media: sample-video folder menu missing" >&2; return 1; }
+  ab scrollintoview "@$menu" >/dev/null 2>&1 && sleeps 0.2
+  # The row controls are opacity-0 until hover/focus, and a coordinate click at
+  # a hidden trigger can miss. Focus + Enter opens the Radix menu reliably.
+  ab focus "@$menu" >/dev/null 2>&1 && ab press Enter >/dev/null 2>&1 && sleeps 0.6
+  ab find role menuitem click --name 'Battery folder' >/dev/null 2>&1 || {
+    echo "f13 media: could not move sample-video.mp4 into the folder" >&2
+    return 1
+  }
+  sleeps 0.4
+  local star; star=$(firstref 'button "Favorite sample-video.mp4"')
+  [ -n "$star" ] || { echo "f13 media: favorite star missing" >&2; return 1; }
+  ab scrollintoview "@$star" >/dev/null 2>&1 && sleeps 0.2
+  ab focus "@$star" >/dev/null 2>&1 && ab press Enter >/dev/null 2>&1 && sleeps 0.4
+
+  local chip; chip=$(firstref 'button "Battery folder"')
+  [ -n "$chip" ] || { echo "f13 media: folder chip missing" >&2; return 1; }
+  ab click "@$chip" >/dev/null 2>&1 && sleeps 0.4
+  [ "$(evaln '(() => { const b=[...document.querySelectorAll("[data-testid^=media-folder-chip-]")].find((x) => x.innerText.trim() === "Battery folder"); return b && b.getAttribute("aria-pressed") === "true" ? "ok" : "bad"; })()')" = "ok" ] || {
+    echo "f13 media: folder filter did not engage" >&2
+    return 1
+  }
+
+  f08_capture_project || { echo "f13 media: project save failed" >&2; return 1; }
+  bun -e '
+const fs = require("fs");
+const path = process.argv[1];
+const json = JSON.parse(fs.readFileSync(path, "utf8"));
+json.project.name = "Battery Project";
+fs.writeFileSync(path, JSON.stringify(json));
+' "$PROJECT_CAPTURE" || { echo "f13 media: could not name the saved project" >&2; return 1; }
+
+  # Open the capture over the live project. New Project + an immediate open
+  # races the project-store lock on a loaded shard; f07 already covers that
+  # path. Here the live folder filter is the point: the open must reset it.
+  ab upload 'header input[type=file][accept=".json,application/json"]' "$PROJECT_CAPTURE" >/dev/null 2>&1 || {
+    echo "f13 media: project upload failed" >&2
+    return 1
+  }
+  # Keep the capture until the app has finished reading it and rendered the
+  # project. The unique project name proves the capture installed rather than
+  # a stale New Project doc.
+  wait_until 20 'document.querySelector("input[aria-label=\"Project name\"]")?.value === "Battery Project" ? "ok" : "bad"' ok || {
+    echo "f13 media: the captured project did not install" >&2
+    return 1
+  }
+  local waited=0
+  while [ "$(clipcount)" -lt 1 ] && [ "$waited" -lt 60 ]; do
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+  [ "$(clipcount)" -ge 1 ] || { echo "f13 media: reopened project lost its clips" >&2; return 1; }
+
+  ab find role tab click --name 'Media' >/dev/null 2>&1 || true
+  wait_until 5 '(() => { const t=[...document.querySelectorAll("[role=tab][aria-selected=true]")][0]; return t && t.innerText.trim() === "Media" ? "ok" : "bad"; })()' ok || {
+    echo "f13 media: Media tab did not activate after the project open" >&2
+    return 1
+  }
+  sleeps 0.5
+  waited=0
+  while [ "$(evaln 'document.querySelectorAll("[data-testid^=media-item-]").length')" -lt 1 ] && [ "$waited" -lt 60 ]; do
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+  local media_count media_state
+  media_count=$(evaln 'document.querySelectorAll("[data-testid^=media-item-]").length')
+  media_state=$(evaln '(() => {
+    const search = document.querySelector("[data-testid=media-search]")?.value;
+    const all = document.querySelector("[data-testid=media-folder-all]")?.getAttribute("aria-pressed");
+    const chips = [...document.querySelectorAll("[data-testid^=media-folder-chip-]")].map((x) => x.innerText.trim() + "=" + x.getAttribute("aria-pressed")).join(",");
+    const tab = [...document.querySelectorAll("[role=tab][aria-selected=true]")].map((x) => x.innerText.trim()).join(",");
+    const panel = document.querySelector("[data-testid=media-toolbar]");
+    const newFolder = document.querySelectorAll("[data-testid=media-new-folder]").length;
+    const seqBrowser = document.querySelectorAll("[data-testid=sequence-browser]").length;
+    const name = document.querySelector("input[aria-label=\"Project name\"]")?.value;
+    const clips = [...document.querySelectorAll("[data-testid^=clip-]")].filter((e) => {
+      const id = e.dataset.testid || "";
+      return id !== "clip-context-menu" && id !== "clip-marker" && !id.endsWith("badge");
+    }).length;
+    return "tab=" + tab + " search=" + search + " all=" + all + " chips=" + chips + " panel=" + (panel ? "yes" : "no") + " newFolder=" + newFolder + " seqBrowser=" + seqBrowser + " name=" + name + " clips=" + clips;
+  })()')
+  [ "${media_count:-0}" -ge 1 ] || {
+    echo "f13 media: reopened project has no media rows (count=${media_count:-none}, ${media_state})" >&2
+    return 1
+  }
+  [ "$(evaln '(() => {
+    const folder = [...document.querySelectorAll("[data-testid^=media-folder-chip-]")].find((x) => x.innerText.trim() === "Battery folder");
+    const all = document.querySelector("[data-testid=media-folder-all]");
+    const star = document.querySelector("button[aria-label=\"Unfavorite sample-video.mp4\"]");
+    return folder && all && all.getAttribute("aria-pressed") === "true" && star && star.getAttribute("aria-pressed") === "true" ? "ok" : "bad";
+  })()')" = "ok" ] || {
+    echo "f13 media: folder, favorite or filter reset did not survive the project roundtrip" >&2
+    return 1
+  }
+  local reopen_chip; reopen_chip=$(firstref 'button "Battery folder"')
+  [ -n "$reopen_chip" ] || { echo "f13 media: reopened folder chip missing" >&2; return 1; }
+  ab focus "@$reopen_chip" >/dev/null 2>&1 && ab press Enter >/dev/null 2>&1 && sleeps 0.3
+  wait_until 5 '(() => {
+    const chip = [...document.querySelectorAll("[data-testid^=media-folder-chip-]")].find((x) => x.innerText.trim() === "Battery folder");
+    const rows = [...document.querySelectorAll("[data-testid^=media-item-]")];
+    return chip && chip.getAttribute("aria-pressed") === "true" && rows.length === 1 && rows[0].innerText.includes("sample-video.mp4") ? "ok" : "bad";
+  })()' ok || {
+    echo "f13 media: folder membership did not survive the project roundtrip" >&2
+    return 1
+  }
+  rm -f "$PROJECT_CAPTURE"
+  PROJECT_CAPTURE=''
+}
+
+f13_sequence() {
+  local project_active=0 tab_tries=0
+  while [ "$project_active" = "0" ] && [ "$tab_tries" -lt 5 ]; do
+    # The tab can sit outside the clickable viewport after the pair's panel
+    # churn. Dispatch the tab's own click instead of relying on coordinates.
+    ab eval '(() => { const t=[...document.querySelectorAll("[role=tab]")].find((x) => x.innerText.trim() === "Project"); if (!t) return "0"; t.click(); return "1"; })()' >/dev/null 2>&1
+    sleep 0.4
+    project_active=$(evaln '(() => { const t=[...document.querySelectorAll("[role=tab][aria-selected=true]")][0]; return t && t.innerText.trim() === "Project" ? "1" : "0"; })()')
+    tab_tries=$((tab_tries + 1))
+  done
+  [ "$project_active" = "1" ] || {
+    echo "f13 sequence: Project tab did not activate" >&2
+    return 1
+  }
+  # click_clip returns as soon as the click is dispatched, not when React has
+  # committed the selection. Under the pair load the New from selection button
+  # can still be disabled, so poll the real selection and retry the click.
+  local selected=0 select_tries=0
+  while [ "$selected" = "0" ] && [ "$select_tries" -lt 20 ]; do
+    click_clip 'Your text here' >/dev/null 2>&1 || click_clip 'sample-video' >/dev/null 2>&1
+    selected=$(evaln '(() => { const b=document.querySelector("button[aria-label=\"Delete selection (Del)\"]"); return b && !b.disabled ? "1" : "0"; })()')
+    [ "$selected" = "1" ] || sleep 0.3
+    select_tries=$((select_tries + 1))
+  done
+  [ "$selected" = "1" ] || {
+    echo "f13 sequence: could not select a source clip" >&2
+    return 1
+  }
+  local newseq enabled=0 tries=0
+  while [ "$enabled" = "0" ] && [ "$tries" -lt 10 ]; do
+    newseq=$(firstref 'button "New from selection"')
+    enabled=$(evaln '(() => { const b=[...document.querySelectorAll("button")].find((x) => x.innerText.includes("New from selection")); return b && !b.disabled ? "1" : "0"; })()')
+    [ "$enabled" = "1" ] || sleep 0.3
+    tries=$((tries + 1))
+  done
+  [ "$enabled" = "1" ] && [ -n "$newseq" ] || {
+    echo "f13 sequence: New from selection was not clickable" >&2
+    return 1
+  }
+  ab focus "@$newseq" >/dev/null 2>&1 && ab press Enter >/dev/null 2>&1
+  wait_until 15 'document.body.innerText.includes("Compound Clip") ? "ok" : "bad"' ok || {
+    # Under a loaded pair the first click can land before the selection settles.
+    ab click "@$newseq" >/dev/null 2>&1
+    wait_until 15 'document.body.innerText.includes("Compound Clip") ? "ok" : "bad"' ok || {
+      echo "f13 sequence: New from selection produced no Compound Clip" >&2
+      return 1
+    }
+  }
+
+  ref=$(firstref 'button "Rename Compound Clip"')
+  [ -n "$ref" ] || { echo "f13 sequence: Rename button missing" >&2; return 1; }
+  ab click "@$ref" >/dev/null 2>&1 && sleeps 0.2
+  wait_until 8 'document.querySelector("[data-testid=sequence-rename-dialog] #sequence-rename-name") ? "ok" : "bad"' ok || {
+    echo "f13 sequence: rename dialog did not open" >&2
+    return 1
+  }
+  local input; input=$(firstref 'textbox "Sequence name"')
+  [ -n "$input" ] || { echo "f13 sequence: rename dialog field missing" >&2; return 1; }
+  ab fill "@$input" 'Battery Sequence' >/dev/null 2>&1 || {
+    echo "f13 sequence: could not type the sequence name" >&2
+    return 1
+  }
+  sleeps 0.3
+  local save; save=$(firstref 'button "Save"')
+  [ -n "$save" ] || { echo "f13 sequence: rename Save button missing" >&2; return 1; }
+  ab click "@$save" >/dev/null 2>&1 || {
+    echo "f13 sequence: rename Save failed" >&2
+    return 1
+  }
+  wait_until 5 'document.body.innerText.includes("Battery Sequence") ? "ok" : "bad"' ok || {
+    echo "f13 sequence: rename did not update the row" >&2
+    return 1
+  }
+
+  ref=$(firstref 'button "Duplicate Battery Sequence"')
+  [ -n "$ref" ] || { echo "f13 sequence: Duplicate button missing" >&2; return 1; }
+  ab click "@$ref" >/dev/null 2>&1 && wait_until 5 '(() => { const rows=[...document.querySelectorAll("[data-testid^=sequence-row-]")]; const clone=rows.find((x) => x.innerText.includes("Battery Sequence #2")); return clone && clone.innerText.includes("Current") ? "ok" : "bad"; })()' ok || {
+    echo "f13 sequence: duplicate did not open the clone" >&2
+    return 1
+  }
+
+  ref=$(firstref 'button "Open Battery Sequence #1"')
+  [ -n "$ref" ] || { echo "f13 sequence: Open #1 button missing" >&2; return 1; }
+  ab click "@$ref" >/dev/null 2>&1 && wait_until 5 '(() => { const rows=[...document.querySelectorAll("[data-testid^=sequence-row-]")]; const first=rows.find((x) => x.innerText.includes("Battery Sequence #1")); return first && first.innerText.includes("Current") ? "ok" : "bad"; })()' ok || {
+    echo "f13 sequence: Open did not make the source row Current" >&2
+    return 1
+  }
 }
 
 if [ "$BATTERY_SHARDS" = "4" ]; then
@@ -4886,6 +5162,8 @@ step "f06 LUT: an imported .cube grades the monitor" f06_lut
 step "f12 ripple: tail trim shifts the later clip, not the linked audio" f12_ripple
 step "f12 slip: body drag moves the source window, not the clip" f12_slip
 step "f12 pen: click adds an opacity point, one undo removes it" f12_pen
+step "f13 media: folder, favorite and filter persist through save/open" f13_media_org
+step "f13 sequences: new, rename, duplicate, open" f13_sequence
 step "console: zero page errors across battery"    console_clean
 
 passed=$(grep -c '^PASS' "$OUT"); failed=$(grep -c '^FAIL' "$OUT")

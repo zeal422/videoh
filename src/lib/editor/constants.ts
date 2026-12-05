@@ -132,6 +132,16 @@ export const HISTORY_LIMIT = 100
  */
 export const MAX_SEQUENCE_DEPTH = 8
 
+/** Media organization (0.34.0): flat project folders and pinned assets. */
+export const MEDIA_FOLDER_NAME_MAX = 80
+export const MEDIA_FOLDER_ID_MAX = 128
+export const MEDIA_FOLDERS_MAX = 100
+/** Longest user-facing compound sequence name; creation caps, rename refuses longer. */
+export const SEQUENCE_NAME_MAX = 80
+/** Duration buckets for media filtering (seconds). */
+export const MEDIA_DURATION_SHORT_MAX = 10
+export const MEDIA_DURATION_MEDIUM_MAX = 60
+
 /** Project setting limits. */
 export const PROJECT_MIN_W = 64
 export const PROJECT_MAX_W = 3840

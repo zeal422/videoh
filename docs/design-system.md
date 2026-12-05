@@ -339,6 +339,12 @@ timeline`, with the inspector in the top row. Panel defaults are `PANEL_BOUNDS` 
   followed by the truncated file name and one muted line with kind and duration or dimensions plus
   proxy state. The selected ring, offline styling, and hover actions (add, remove, proxy, relink)
   stay unchanged.
+- **The media organization toolbar (0.34.0) is a one-off pattern, not a reusable primitive.** It
+  composes the existing `Input`, `Button`, `Dialog`, and `DropdownMenu` primitives with compact native
+  `<select>` controls for dense filters, plus folder chips as `aria-pressed` toggle buttons. The
+  toolbar wraps at narrow widths and the folder-chip row scrolls horizontally; the media list keeps
+  the panel's `min-h-0 flex-1` scroll chain. Promote it to a shared primitive only if another panel
+  needs the same control cluster.
 - **Status bar.** The left side shows the project name, resolution and fps, and the compact timeline
   duration. The right side shows the multi-selection count or the single-clip range
   (`00:00–00:04.2` with an en dash) plus its duration (`4.2s`), video and audio track counts for the

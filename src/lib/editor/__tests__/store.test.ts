@@ -14,8 +14,10 @@ import {
   useEditorStore,
 } from '../store'
 import { copyClips, hasClipboardContent } from '../clipboard'
+import { commandsToCreateCompoundClip } from '../actions'
 import { EditorCommandError } from '../commands'
 import { createClip, createDoc, createMediaAsset, createTrack } from '../factories'
+import { planSequenceDuplicate } from '../sequence-browser'
 import type { Doc } from '../types'
 
 function videoTrackId(doc: Doc): string {
@@ -1536,5 +1538,220 @@ describe('stableDocForRender with no gesture', () => {
     useEditorStore.getState().cancelTransient()
     const doc = createDoc()
     expect(stableDocForRender(doc)).toBe(doc)
+  })
+})
+
+describe('media organization history (0.34.0)', () => {
+  function orgDoc() {
+    const doc = createDoc()
+    doc.project.mediaFolders = [{ id: 'f1', name: 'Interviews' }]
+    doc.media = [
+      createMediaAsset({ id: 'm1', kind: 'video', name: 'm1', duration: 5, folderId: 'f1' }),
+    ]
+    return doc
+  }
+
+  it('each folder and favorite command undoes in one step', () => {
+    useEditorStore.setState({ doc: orgDoc() })
+    const store = useEditorStore.getState()
+
+    expect(store.apply({ type: 'addMediaFolder', folder: { id: 'f2', name: 'B-roll' } })).toBe(true)
+    expect(useEditorStore.getState().doc.project.mediaFolders).toHaveLength(2)
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().doc.project.mediaFolders).toHaveLength(1)
+
+    expect(
+      useEditorStore.getState().apply({
+        type: 'renameMediaFolder',
+        folderId: 'f1',
+        name: 'Renamed',
+      }),
+    ).toBe(true)
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().doc.project.mediaFolders![0]!.name).toBe('Interviews')
+
+    expect(
+      useEditorStore.getState().apply({
+        type: 'setMediaFolder',
+        mediaId: 'm1',
+        folderId: null,
+      }),
+    ).toBe(true)
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().doc.media[0]!.folderId).toBe('f1')
+
+    expect(
+      useEditorStore.getState().apply({
+        type: 'setMediaFavorite',
+        mediaId: 'm1',
+        favorite: true,
+      }),
+    ).toBe(true)
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().doc.media[0]!.favorite).toBeUndefined()
+
+    expect(useEditorStore.getState().apply({ type: 'removeMediaFolder', folderId: 'f1' })).toBe(
+      true,
+    )
+    expect(useEditorStore.getState().doc.media[0]!.folderId).toBeUndefined()
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().doc.project.mediaFolders).toHaveLength(1)
+    expect(useEditorStore.getState().doc.media[0]!.folderId).toBe('f1')
+  })
+})
+
+describe('sequence action history (0.34.0)', () => {
+  function newFromSelectionDoc() {
+    const doc = createDoc()
+    const asset = createMediaAsset({
+      id: 'm1',
+      kind: 'video',
+      name: 'm1',
+      duration: 10,
+    })
+    doc.media = [asset]
+    const root = doc.project.tracks.find((track) => track.kind === 'video')!
+    root.clips = [createClip({ id: 'c1', mediaId: asset.id, start: 0, duration: 2 })]
+    return { doc, root }
+  }
+
+  it('New from selection undoes in one step', () => {
+    const { doc, root } = newFromSelectionDoc()
+    useEditorStore.setState({ doc, past: [], future: [] })
+    const commands = commandsToCreateCompoundClip(doc, ['c1'])!
+    expect(useEditorStore.getState().apply(commands)).toBe(true)
+    expect(useEditorStore.getState().doc.project.sequences).toHaveLength(1)
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().doc.project.sequences).toBeUndefined()
+    expect(
+      useEditorStore.getState().doc.project.tracks.find((t) => t.id === root.id)!.clips,
+    ).toHaveLength(1)
+  })
+
+  it('rename and delete undo in one step', () => {
+    const doc = createDoc()
+    doc.project.sequences = [{ id: 's1', name: 'Old', tracks: [] }]
+    useEditorStore.setState({ doc, past: [], future: [] })
+    expect(
+      useEditorStore.getState().apply({ type: 'renameSequence', sequenceId: 's1', name: 'New' }),
+    ).toBe(true)
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().doc.project.sequences![0]!.name).toBe('Old')
+
+    expect(useEditorStore.getState().apply({ type: 'removeSequence', sequenceId: 's1' })).toBe(true)
+    expect(useEditorStore.getState().doc.project.sequences).toBeUndefined()
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().doc.project.sequences).toHaveLength(1)
+  })
+
+  it('a delete that normalized a group undoes the group too', () => {
+    const doc = createDoc()
+    doc.project.sequences = [
+      {
+        id: 's1',
+        name: 'S',
+        tracks: [createTrack('video', 1, { id: 'st', groupId: 'g' })],
+      },
+    ]
+    doc.project.trackGroups = [{ id: 'g', name: 'Group' }]
+    useEditorStore.setState({ doc, past: [], future: [] })
+    expect(useEditorStore.getState().apply({ type: 'removeSequence', sequenceId: 's1' })).toBe(true)
+    expect(useEditorStore.getState().doc.project.trackGroups).toBeUndefined()
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().doc.project.sequences).toHaveLength(1)
+    expect(useEditorStore.getState().doc.project.trackGroups).toEqual([{ id: 'g', name: 'Group' }])
+  })
+
+  it('the duplicate batch undoes in one step', () => {
+    const doc = createDoc()
+    doc.project.sequences = [
+      {
+        id: 's1',
+        name: 'S',
+        tracks: [
+          createTrack('video', 1, {
+            id: 'st',
+            clips: [createClip({ id: 'sc', start: 0, duration: 2 })],
+          }),
+        ],
+      },
+    ]
+    const root = doc.project.tracks.find((track) => track.kind === 'video')!
+    root.clips = [createClip({ id: 'root', sequenceId: 's1', start: 0, duration: 2 })]
+    useEditorStore.setState({ doc, past: [], future: [] })
+    const plan = planSequenceDuplicate(doc, 's1', undefined, 0)
+    if ('error' in plan) throw new Error(plan.error)
+    expect(useEditorStore.getState().apply(plan.commands)).toBe(true)
+    expect(useEditorStore.getState().doc.project.sequences).toHaveLength(2)
+    expect(
+      useEditorStore.getState().doc.project.tracks.find((t) => t.id === root.id)!.clips,
+    ).toHaveLength(2)
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().doc.project.sequences).toHaveLength(1)
+    expect(
+      useEditorStore.getState().doc.project.tracks.find((t) => t.id === root.id)!.clips,
+    ).toHaveLength(1)
+  })
+
+  it('refuses a duplicate that would close a cycle', () => {
+    const doc = createDoc()
+    const root = doc.project.tracks.find((track) => track.kind === 'video')!
+    root.clips = [createClip({ id: 'root-owner', sequenceId: 'owner', duration: 2 })]
+    doc.project.sequences = [
+      {
+        id: 'owner',
+        name: 'Owner',
+        tracks: [createTrack('video', 1, { id: 'owner-track' })],
+      },
+      {
+        id: 'source',
+        name: 'Source',
+        tracks: [
+          createTrack('video', 1, {
+            id: 'source-track',
+            clips: [createClip({ id: 'source-child', sequenceId: 'owner', duration: 1 })],
+          }),
+        ],
+      },
+    ]
+    useEditorStore.setState({ doc, past: [], future: [] })
+    const plan = planSequenceDuplicate(doc, 'source', 'owner', 0)
+    if ('error' in plan) throw new Error(plan.error)
+    expect(() => useEditorStore.getState().apply(plan.commands)).toThrow(/cycle/i)
+    expect(useEditorStore.getState().doc.project.sequences).toHaveLength(2)
+    expect(useEditorStore.getState().past).toHaveLength(0)
+  })
+
+  it('refuses a locked New from selection and locked duplicate without a write', () => {
+    const { doc, root } = newFromSelectionDoc()
+    root.locked = true
+    useEditorStore.setState({ doc, past: [], future: [] })
+    const commands = commandsToCreateCompoundClip(doc, ['c1'])!
+    expect(useEditorStore.getState().apply(commands)).toBe(false)
+    expect(useEditorStore.getState().doc.project.sequences).toBeUndefined()
+    expect(useEditorStore.getState().past).toHaveLength(0)
+
+    const source = createDoc()
+    source.project.sequences = [
+      {
+        id: 's1',
+        name: 'S',
+        tracks: [
+          createTrack('video', 1, {
+            id: 'st',
+            clips: [createClip({ id: 'sc', start: 0, duration: 2 })],
+          }),
+        ],
+      },
+    ]
+    const lockedRoot = source.project.tracks.find((track) => track.kind === 'video')!
+    lockedRoot.locked = true
+    lockedRoot.clips = [createClip({ id: 'root', sequenceId: 's1', start: 0, duration: 2 })]
+    useEditorStore.setState({ doc: source, past: [], future: [] })
+    const plan = planSequenceDuplicate(source, 's1', undefined, 0)
+    if ('error' in plan) throw new Error(plan.error)
+    expect(useEditorStore.getState().apply(plan.commands)).toBe(false)
+    expect(useEditorStore.getState().doc.project.sequences).toHaveLength(1)
+    expect(useEditorStore.getState().past).toHaveLength(0)
   })
 })

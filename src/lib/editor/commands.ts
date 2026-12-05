@@ -14,8 +14,11 @@ import {
   KEYFRAME_PROPERTY_BOUNDS,
   MAX_SEQUENCE_DEPTH,
   MAX_TIMELINE_SECONDS,
+  MEDIA_FOLDER_NAME_MAX,
+  MEDIA_FOLDERS_MAX,
   MIN_CLIP_DURATION,
   MIN_SPLIT_HEADROOM,
+  SEQUENCE_NAME_MAX,
   FPS_MAX,
   FPS_MIN,
   OPACITY_MAX,
@@ -90,7 +93,12 @@ import {
 } from './keyframes'
 import { applyMarkerPatch, reIdMarkers } from './markers'
 import { parseKeyColor } from './chroma-key'
-import { isValidContentHash, isValidWaveformPeaks, sanitizeThumbnail } from './project-validation'
+import {
+  isValidContentHash,
+  isValidMediaFolderId,
+  isValidWaveformPeaks,
+  sanitizeThumbnail,
+} from './project-validation'
 import { sanitizeSequenceRangeField, sequenceRangeError } from './sequence-range'
 import { MAX_SRT_TIME_SECONDS } from './srt'
 import { maxTransitionDuration, TRANSITION_FEATHER_DEFAULT } from './transition'
@@ -142,6 +150,7 @@ import type {
   Marker,
   MarkerPatch,
   MediaAsset,
+  MediaFolder,
   MediaKind,
   Project,
   ProjectFont,
@@ -229,8 +238,16 @@ export type EditorCommand =
   | { type: 'addMediaAsset'; asset: MediaAsset }
   | { type: 'removeMediaAsset'; mediaId: string }
   | { type: 'relinkMedia'; mediaId: string; patch: Partial<MediaAsset> }
+  // media organization (0.34.0)
+  | { type: 'addMediaFolder'; folder: MediaFolder }
+  | { type: 'renameMediaFolder'; folderId: string; name: string }
+  | { type: 'removeMediaFolder'; folderId: string }
+  | { type: 'setMediaFolder'; mediaId: string; folderId: string | null }
+  | { type: 'setMediaFavorite'; mediaId: string; favorite: boolean }
   // sequences (compound clips, 0.8.1)
   | { type: 'addSequence'; sequence: Sequence }
+  | { type: 'renameSequence'; sequenceId: string; name: string }
+  | { type: 'removeSequence'; sequenceId: string }
   | {
       type: 'createCompoundClip'
       /** The clips to fold into the compound (all in one sequence). */
@@ -530,10 +547,21 @@ const LOCK_RULES: LockRuleMap = {
   addMediaAsset: { exempt: true },
   removeMediaAsset: { tracks: (doc, command) => mediaClipTracks(doc, command.mediaId) },
   relinkMedia: { tracks: (doc, command) => mediaClipTracks(doc, command.mediaId) },
+  // Folder and favorite metadata never edits a clip or lane.
+  addMediaFolder: { exempt: true },
+  renameMediaFolder: { exempt: true },
+  removeMediaFolder: { exempt: true },
+  setMediaFolder: { exempt: true },
+  setMediaFavorite: { exempt: true },
 
   // Sequences. A sequence definition holds no clips until a compound container
   // is created, which checks its sources and destination below.
   addSequence: { exempt: true },
+  // Rename is metadata. Removal is exempt because a referenced sequence is
+  // refused before any clip changes; an unreferenced sequence has no active
+  // clip or lane to lock.
+  renameSequence: { exempt: true },
+  removeSequence: { exempt: true },
   // A template installs a NEW sequence, but its container lands on a
   // destination lane: a locked lane refuses before the clone is written.
   applyTemplate: {
@@ -856,6 +884,36 @@ export function sanitizeRelinkPatch(
   return sanitized
 }
 
+function sanitizeMediaFolderName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const name = raw.trim()
+  if (!name || name.length > MEDIA_FOLDER_NAME_MAX) return undefined
+  if (/[\u0000-\u001f\u007f]/.test(name)) return undefined
+  return name
+}
+
+function sanitizeSequenceName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const name = raw.trim()
+  if (!name || name.length > SEQUENCE_NAME_MAX) return undefined
+  if (/[\u0000-\u001f\u007f]/.test(name)) return undefined
+  return name
+}
+
+/**
+ * Creation trims, falls back on blank, and caps. Control characters in the
+ * stored portion are refused like rename does; a control character past the
+ * cap is truncated away and cannot reach the document.
+ */
+function sequenceNameForCreate(raw: unknown): string {
+  const name = typeof raw === 'string' ? raw.trim() : ''
+  const capped = (name || 'Compound Clip').slice(0, SEQUENCE_NAME_MAX)
+  if (/[\u0000-\u001f\u007f]/.test(capped)) {
+    throw new EditorCommandError('Sequence name is invalid')
+  }
+  return capped
+}
+
 function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptions): void {
   switch (command.type) {
     case 'addMediaAsset': {
@@ -880,7 +938,17 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       if (doc.media.some((m) => m.id === asset.id)) {
         throw new EditorCommandError(`Media asset ${asset.id} already exists`)
       }
-      doc.media.push(structuredClone(command.asset))
+      const copy = structuredClone(command.asset)
+      if (copy.folderId !== undefined) {
+        const folderId = typeof copy.folderId === 'string' ? copy.folderId.trim() : ''
+        if (!folderId || !(doc.project.mediaFolders ?? []).some((f) => f.id === folderId)) {
+          delete copy.folderId
+        } else {
+          copy.folderId = folderId
+        }
+      }
+      if (copy.favorite !== true) delete copy.favorite
+      doc.media.push(copy)
       return
     }
 
@@ -900,9 +968,90 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       return
     }
 
+    case 'addMediaFolder': {
+      const folder = requireRecord(command.folder, 'Media folder') as unknown as MediaFolder
+      const id = typeof folder.id === 'string' ? folder.id.trim() : ''
+      if (!isValidMediaFolderId(id)) {
+        throw new EditorCommandError('Media folder id is invalid')
+      }
+      const name = sanitizeMediaFolderName(folder.name)
+      if (!name) throw new EditorCommandError('Media folder name is invalid')
+      const folders = doc.project.mediaFolders ?? (doc.project.mediaFolders = [])
+      if (folders.length >= MEDIA_FOLDERS_MAX) {
+        throw new EditorCommandError(
+          `A project can have at most ${MEDIA_FOLDERS_MAX} media folders`,
+        )
+      }
+      if (folders.some((entry) => entry.id === id)) {
+        throw new EditorCommandError(`Media folder ${id} already exists`)
+      }
+      if (folders.some((entry) => entry.name.toLowerCase() === name.toLowerCase())) {
+        throw new EditorCommandError(`A media folder named "${name}" already exists`)
+      }
+      folders.push({ id, name })
+      return
+    }
+
+    case 'renameMediaFolder': {
+      const folders = doc.project.mediaFolders ?? []
+      const folder = folders.find((entry) => entry.id === command.folderId)
+      if (!folder) throw new EditorCommandError('Unknown media folder')
+      const name = sanitizeMediaFolderName(command.name)
+      if (!name) throw new EditorCommandError('Media folder name is invalid')
+      if (
+        folders.some((entry) => entry !== folder && entry.name.toLowerCase() === name.toLowerCase())
+      ) {
+        throw new EditorCommandError(`A media folder named "${name}" already exists`)
+      }
+      folder.name = name
+      return
+    }
+
+    case 'removeMediaFolder': {
+      const folders = doc.project.mediaFolders ?? []
+      const index = folders.findIndex((entry) => entry.id === command.folderId)
+      if (index === -1) throw new EditorCommandError('Unknown media folder')
+      folders.splice(index, 1)
+      if (folders.length === 0) delete doc.project.mediaFolders
+      for (const asset of doc.media) {
+        if (asset.folderId === command.folderId) delete asset.folderId
+      }
+      return
+    }
+
+    case 'setMediaFolder': {
+      const asset = doc.media.find((entry) => entry.id === command.mediaId)
+      if (!asset) throw new EditorCommandError('Unknown media asset')
+      if (command.folderId === null) {
+        delete asset.folderId
+        return
+      }
+      if (typeof command.folderId !== 'string') {
+        throw new EditorCommandError('Media folder id must be a string or null')
+      }
+      const folderId = command.folderId.trim()
+      if (!folderId || !(doc.project.mediaFolders ?? []).some((f) => f.id === folderId)) {
+        throw new EditorCommandError('Unknown media folder')
+      }
+      asset.folderId = folderId
+      return
+    }
+
+    case 'setMediaFavorite': {
+      const asset = doc.media.find((entry) => entry.id === command.mediaId)
+      if (!asset) throw new EditorCommandError('Unknown media asset')
+      if (typeof command.favorite !== 'boolean') {
+        throw new EditorCommandError('Media favorite must be a boolean')
+      }
+      if (command.favorite) asset.favorite = true
+      else delete asset.favorite
+      return
+    }
+
     case 'addSequence': {
       const sequences = doc.project.sequences ?? (doc.project.sequences = [])
       const sequence = structuredClone(command.sequence)
+      sequence.name = sequenceNameForCreate(sequence.name)
       if (sequence.id === doc.project.id) {
         throw new EditorCommandError('Sequence id collides with the project id')
       }
@@ -958,6 +1107,32 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
         sequences.pop()
         throw new EditorCommandError('Compound sequence nesting is too deep')
       }
+      return
+    }
+
+    case 'renameSequence': {
+      const sequence = findSequence(doc, command.sequenceId)
+      if (!sequence) throw new EditorCommandError('Unknown sequence')
+      const name = sanitizeSequenceName(command.name)
+      if (!name) throw new EditorCommandError('Sequence name is invalid')
+      sequence.name = name
+      return
+    }
+
+    case 'removeSequence': {
+      const sequences = doc.project.sequences ?? []
+      const index = sequences.findIndex((sequence) => sequence.id === command.sequenceId)
+      if (index === -1) throw new EditorCommandError('Unknown sequence')
+      const referenced = [doc.project.tracks, ...sequences.map((sequence) => sequence.tracks)].some(
+        (tracks) =>
+          tracks.some((track) =>
+            track.clips.some((clip) => clip.sequenceId === command.sequenceId),
+          ),
+      )
+      if (referenced) throw new EditorCommandError('Sequence is still in use')
+      sequences.splice(index, 1)
+      if (sequences.length === 0) delete doc.project.sequences
+      normalizeProjectTrackGroups(doc.project)
       return
     }
 
@@ -1049,7 +1224,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       const sequences = doc.project.sequences ?? (doc.project.sequences = [])
       sequences.push({
         id: sequenceId,
-        name: command.name?.trim() || 'Compound Clip',
+        name: sequenceNameForCreate(command.name),
         tracks: seqTracks,
       })
       // Add the container first so the depth walk SEES the new edge, then check.

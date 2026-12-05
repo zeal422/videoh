@@ -1,4 +1,11 @@
-import { GAIN_MAX, GAIN_MIN, TRANSITION_MAX, TRANSITION_MIN, WAVEFORM_BUCKETS } from './constants'
+import {
+  GAIN_MAX,
+  GAIN_MIN,
+  MEDIA_FOLDER_ID_MAX,
+  TRANSITION_MAX,
+  TRANSITION_MIN,
+  WAVEFORM_BUCKETS,
+} from './constants'
 import { clamp } from './time'
 
 /**
@@ -74,6 +81,20 @@ export const PROJECT_ID_MAX = 128
 export function isValidProjectId(value: unknown): value is string {
   return (
     typeof value === 'string' && value.length <= PROJECT_ID_MAX && /^[A-Za-z0-9_-]+$/.test(value)
+  )
+}
+
+/**
+ * Folder ids are internal generated keys, but a project file is untrusted.
+ * Keep the id bounded and free of control characters; callers trim first so
+ * the same value is tested by the command layer and hydration.
+ */
+export function isValidMediaFolderId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MEDIA_FOLDER_ID_MAX &&
+    !/[\u0000-\u001f\u007f]/.test(value)
   )
 }
 

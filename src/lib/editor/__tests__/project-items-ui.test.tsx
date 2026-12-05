@@ -212,6 +212,17 @@ describe('Project items list (0.29.5)', () => {
     expect(screen.getByTestId('project-item-clip_text')).toHaveTextContent('Hidden track')
   })
 
+  it('renders the sequence browser above the generated items list', () => {
+    useEditorStore.setState({ doc: projectDoc() })
+    render(<MediaBin />)
+    openProjectTab()
+
+    const browser = screen.getByTestId('sequence-browser')
+    const list = screen.getByRole('list', { name: 'Project items' })
+    expect(screen.getByTestId('sequence-row-seq_inner')).toBeInTheDocument()
+    expect(browser.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('selects, seeks to the clip start, and reveals a hidden track', () => {
     const doc = projectDoc()
     useEditorStore.setState({ doc })

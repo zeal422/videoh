@@ -519,6 +519,15 @@ export interface Sequence {
   tracks: Track[]
 }
 
+/**
+ * A flat media folder (0.34.0). Folders group assets in the media bin; they
+ * never touch media bytes or clips. Deleting a folder unfiles its assets.
+ */
+export interface MediaFolder {
+  id: string
+  name: string
+}
+
 export interface Project {
   id: string
   name: string
@@ -564,6 +573,11 @@ export interface Project {
   trackGroups?: TrackGroup[]
   /** The project brand kit (0.26.0): saved hex colors and font references. */
   brandKit?: BrandKit
+  /**
+   * Flat project media folders (0.34.0), referenced by `MediaAsset.folderId`.
+   * Names are unique case-insensitively. Absent for a project with no folders.
+   */
+  mediaFolders?: MediaFolder[]
   /**
    * Root sequence In mark in timeline seconds (0.33.0). Absent means 0.
    * Persisted as project format v10.
@@ -614,6 +628,13 @@ export interface MediaAsset {
    * full source duration. Optional — missing when audio could not be decoded.
    */
   waveformPeaks?: number[]
+  /**
+   * Project media folder membership (0.34.0). A valid `Project.mediaFolders`
+   * id or absent for unfiled. Deleting the folder clears this field.
+   */
+  folderId?: string
+  /** Pinned in the media bin (0.34.0). Absent means false. */
+  favorite?: boolean
   /** True when the project was loaded from disk and this asset has no `url` yet. */
   missing?: boolean
 }

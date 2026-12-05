@@ -22,6 +22,17 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.34.0',
+    date: '2026-12-05',
+    highlights: [
+      'Flat media folders and pinned favorites persist in project format v11',
+      'Search, kind, usage, duration, favorites and folder filters with fixed Date added, Name and Duration sorts',
+      'A Project-tab sequence browser with path labels, Open, Rename, Duplicate, New from selection, and delete-unused',
+      'Deleting a sequence normalizes its track groups and prunes root-unreachable descendants',
+      'Older v10 files load without folders or favorites, and dangling folder ids clear',
+    ],
+  },
+  {
     version: '0.33.0',
     date: '2026-12-04',
     highlights: [

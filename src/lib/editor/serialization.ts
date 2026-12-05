@@ -20,6 +20,8 @@ import {
   KEYFRAME_PROPERTY_BOUNDS,
   MAX_SEQUENCE_DEPTH,
   MAX_TIMELINE_SECONDS,
+  MEDIA_FOLDER_NAME_MAX,
+  MEDIA_FOLDERS_MAX,
   MIN_CLIP_DURATION,
   PROJECT_MAX_H,
   PROJECT_MAX_W,
@@ -62,6 +64,7 @@ import { sanitizeSequenceRangeField } from './sequence-range'
 import { applyMarkerPatch, isMarkerColor } from './markers'
 import {
   isValidContentHash,
+  isValidMediaFolderId,
   isValidProjectId,
   isValidWaveformPeaks,
   recoveredProjectId,
@@ -97,6 +100,7 @@ import type {
   LutKind,
   Marker,
   MediaAsset,
+  MediaFolder,
   Project,
   ProjectFont,
   ProjectLut,
@@ -121,11 +125,12 @@ import type {
  * (0.23.0); v6 added clip rotation and the flip pair (0.24.0); v7 added the
  * project font library and shape clips (0.25.0); v8 added track groups and the
  * brand kit (0.26.0); v9 added the static stretch pair (0.29.5); v10 added the
- * root sequence In/Out range (0.33.0). The loader accepts every version from 1
- * up to the current one, so older files load with the newer features absent;
- * only files from a NEWER app version are refused.
+ * root sequence In/Out range (0.33.0); v11 added flat media folders and pinned
+ * assets (0.34.0). The loader accepts every version from 1 up to the current
+ * one, so older files load with the newer features absent; only files from a
+ * NEWER app version are refused.
  */
-export const SERIALIZATION_VERSION = 10
+export const SERIALIZATION_VERSION = 11
 export const PROJECT_FILE_EXTENSION = '.veproj.json'
 
 export interface SerializedMedia {
@@ -141,6 +146,10 @@ export interface SerializedMedia {
   missing?: boolean
   /** SHA-256 of the stored source bytes (0.23.0); absent for a session-only asset. */
   contentHash?: string
+  /** Stored media folder id (0.34.0); absent for unfiled. */
+  folderId?: string
+  /** Pinned in the media bin (0.34.0); written only when true. */
+  favorite?: boolean
 }
 
 export interface SerializedDoc {
@@ -159,6 +168,7 @@ export class SerializationError extends Error {
 
 /** Strips non-serializable fields (object URLs) from the doc. */
 export function serializeDoc(doc: Doc, savedAt = new Date().toISOString()): SerializedDoc {
+  const folderIds = new Set((doc.project.mediaFolders ?? []).map((folder) => folder.id))
   return {
     version: SERIALIZATION_VERSION,
     savedAt,
@@ -176,6 +186,8 @@ export function serializeDoc(doc: Doc, savedAt = new Date().toISOString()): Seri
       // Only a valid path-safe key is persisted; a malformed hash would name
       // nothing the store can read, so it is dropped instead of round-tripped.
       ...(isValidContentHash(m.contentHash) ? { contentHash: m.contentHash } : {}),
+      ...(m.folderId && folderIds.has(m.folderId) ? { folderId: m.folderId } : {}),
+      ...(m.favorite === true ? { favorite: true } : {}),
     })),
   }
 }
@@ -207,6 +219,7 @@ interface HydrationStats {
   droppedMarkers: number
   droppedInvalidClips: number
   droppedLaneClips: number
+  droppedMediaFolders: number
 }
 
 function hydrationWarnings(stats: HydrationStats): string[] {
@@ -241,6 +254,11 @@ function hydrationWarnings(stats: HydrationStats): string[] {
       `Dropped ${stats.droppedLaneClips} clip${stats.droppedLaneClips === 1 ? '' : 's'} that ${stats.droppedLaneClips === 1 ? 'does not fit its' : 'do not fit their'} track kind.`,
     )
   }
+  if (stats.droppedMediaFolders > 0) {
+    warnings.push(
+      `Dropped ${stats.droppedMediaFolders} media folder${stats.droppedMediaFolders === 1 ? '' : 's'} that could not be loaded.`,
+    )
+  }
   return warnings
 }
 
@@ -267,10 +285,6 @@ export function deserializeDoc(data: unknown): {
     throw new SerializationError('Invalid project file: missing project tracks')
   }
 
-  const media: MediaAsset[] = (Array.isArray(obj.media) ? obj.media : []).map((raw) =>
-    hydrateMedia(raw as Record<string, unknown>),
-  )
-
   const stats: HydrationStats = {
     trimmedClips: 0,
     droppedOverCapClips: 0,
@@ -278,7 +292,17 @@ export function deserializeDoc(data: unknown): {
     droppedMarkers: 0,
     droppedInvalidClips: 0,
     droppedLaneClips: 0,
+    droppedMediaFolders: 0,
   }
+  const supportsMediaOrganization = obj.version >= 11
+  const projectFolders = supportsMediaOrganization
+    ? hydrateMediaFolders(projectRaw.mediaFolders, stats)
+    : undefined
+  const folderIds = new Set((projectFolders ?? []).map((folder) => folder.id))
+  const media: MediaAsset[] = (Array.isArray(obj.media) ? obj.media : []).map((raw) =>
+    hydrateMedia(raw as Record<string, unknown>, folderIds, supportsMediaOrganization),
+  )
+
   const projectMarkers = hydrateMarkers(projectRaw.markers, stats)
   const projectDefaults = hydrateKeyframeDefaults(projectRaw.keyframeDefaults)
   const projectLuts = hydrateLuts(projectRaw.luts)
@@ -324,6 +348,7 @@ export function deserializeDoc(data: unknown): {
     ...(projectFonts ? { fonts: projectFonts } : {}),
     ...(projectGroups ? { trackGroups: projectGroups } : {}),
     ...(projectBrandKit ? { brandKit: projectBrandKit } : {}),
+    ...(projectFolders ? { mediaFolders: projectFolders } : {}),
     tracks: hydrateTracks(projectRaw.tracks, media, stats),
   }
 
@@ -492,6 +517,18 @@ function hydrateTracks(rawTracks: unknown, media: MediaAsset[], stats: Hydration
   })
 }
 
+/**
+ * Sequence names from a file are stripped of control characters and trimmed.
+ * Existing names keep their length because re-saving a project must not
+ * rewrite a name the user already had; creation and rename enforce the cap.
+ */
+function hydrateSequenceName(raw: unknown): string {
+  if (typeof raw !== 'string') return 'Compound Clip'
+  const name = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (!name) return 'Compound Clip'
+  return name
+}
+
 /** Hydrates the project's compound sequences, dropping non-object entries. */
 function hydrateSequences(
   raw: unknown,
@@ -507,7 +544,7 @@ function hydrateSequences(
       // An explicit string id is preserved so `assertUniqueIds` can refuse an
       // empty or blank one; a missing id still regenerates.
       id: typeof s.id === 'string' ? s.id : `seq_${Math.random().toString(36).slice(2)}`,
-      name: typeof s.name === 'string' && s.name ? s.name : 'Compound Clip',
+      name: hydrateSequenceName(s.name),
       tracks: hydrateTracks(s.tracks, media, stats),
     })
   }
@@ -666,10 +703,52 @@ function assertSequenceGraph(project: Project): void {
   }
 }
 
-function hydrateMedia(raw: Record<string, unknown>): MediaAsset {
+function hydrateMediaFolders(raw: unknown, stats: HydrationStats): MediaFolder[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const folders: MediaFolder[] = []
+  const ids = new Set<string>()
+  const names = new Set<string>()
+  for (let index = 0; index < raw.length; index += 1) {
+    if (folders.length >= MEDIA_FOLDERS_MAX) {
+      stats.droppedMediaFolders += raw.length - index
+      break
+    }
+    const entry = raw[index]
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      stats.droppedMediaFolders += 1
+      continue
+    }
+    const record = entry as Record<string, unknown>
+    const id = typeof record.id === 'string' ? record.id.trim() : ''
+    const name = typeof record.name === 'string' ? record.name.trim() : ''
+    if (
+      !isValidMediaFolderId(id) ||
+      !name ||
+      name.length > MEDIA_FOLDER_NAME_MAX ||
+      /[\u0000-\u001f\u007f]/.test(name) ||
+      ids.has(id) ||
+      names.has(name.toLowerCase())
+    ) {
+      stats.droppedMediaFolders += 1
+      continue
+    }
+    ids.add(id)
+    names.add(name.toLowerCase())
+    folders.push({ id, name })
+  }
+  return folders.length > 0 ? folders : undefined
+}
+
+function hydrateMedia(
+  raw: Record<string, unknown>,
+  folderIds: ReadonlySet<string>,
+  includeOrganization: boolean,
+): MediaAsset {
   const kind =
     raw.kind === 'video' || raw.kind === 'audio' || raw.kind === 'image' ? raw.kind : 'video'
   const thumbnail = sanitizeThumbnail(raw.thumbnail)
+  const folderId =
+    includeOrganization && typeof raw.folderId === 'string' ? raw.folderId.trim() : ''
   return {
     id: typeof raw.id === 'string' ? raw.id : `media_${Math.random().toString(36).slice(2)}`,
     name: typeof raw.name === 'string' ? raw.name : 'Media',
@@ -684,6 +763,8 @@ function hydrateMedia(raw: Record<string, unknown>): MediaAsset {
     // A malformed, uppercase, non-string, or path-like hash is dropped: the
     // asset falls back to the missing/relink path instead of naming a path.
     ...(isValidContentHash(raw.contentHash) ? { contentHash: raw.contentHash } : {}),
+    ...(folderId && folderIds.has(folderId) ? { folderId } : {}),
+    ...(includeOrganization && raw.favorite === true ? { favorite: true } : {}),
     missing: true,
   }
 }

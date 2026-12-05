@@ -35,10 +35,14 @@ import {
   GAIN_MIN,
   MAX_SEQUENCE_DEPTH,
   MAX_TIMELINE_SECONDS,
+  MEDIA_FOLDER_ID_MAX,
+  MEDIA_FOLDER_NAME_MAX,
+  MEDIA_FOLDERS_MAX,
   PROJECT_MAX_H,
   PROJECT_MAX_W,
   PROJECT_MIN_H,
   PROJECT_MIN_W,
+  SEQUENCE_NAME_MAX,
   TRANSITION_MAX,
   TRANSITION_MIN,
   WAVEFORM_BUCKETS,
@@ -85,9 +89,9 @@ describe('serializeDoc', () => {
     expect(json.media[0].waveformPeaks).toEqual([0.1, 0.5, 0.9])
     expect(json.media[0].thumbnail).toBeTruthy()
     // Pin the WIRE value, not the constant serializeDoc itself stamps: the
-    // round-trip contract is "this text is version 10", and a literal here
+    // round-trip contract is "this text is version 11", and a literal here
     // notices a silent constant change instead of restating it.
-    expect(json.version).toBe(10)
+    expect(json.version).toBe(11)
     expect(json.project.tracks[0].clips[0].transitionOut).toEqual({
       type: 'crossfade',
       duration: 0.5,
@@ -860,7 +864,7 @@ describe('marker serialization (0.5.5)', () => {
       },
     ]
     const json = serializeDoc(doc)
-    expect(json.version).toBe(10)
+    expect(json.version).toBe(11)
     expect(json.project.textPresets).toEqual(doc.project.textPresets)
     const back = deserializeDoc(json)
     expect(back.doc.project.textPresets).toEqual(doc.project.textPresets)
@@ -935,7 +939,7 @@ describe('marker serialization (0.5.5)', () => {
     doc.project.luts = [lut]
     doc.project.tracks[0].clips[0].lutId = 'lut_fixed'
     const json = serializeDoc(doc)
-    expect(json.version).toBe(10)
+    expect(json.version).toBe(11)
     expect(json.project.luts).toEqual([lut])
     const back = deserializeDoc(json)
     expect(back.doc.project.luts).toEqual([lut])
@@ -1340,7 +1344,7 @@ describe('effects serialization (0.8.6)', () => {
     doc.project.tracks[1].clips[0].blendMode = 'multiply'
     doc.project.tracks[1].visible = false
     const json = serializeDoc(doc)
-    expect(json.version).toBe(10)
+    expect(json.version).toBe(11)
     const { doc: loaded } = deserializeDoc(JSON.parse(JSON.stringify(json)))
     expect(loaded.project.tracks[1].clips[0].effects).toEqual([
       { id: 'fx_crop', type: 'crop', left: 10, right: 0, top: 0, bottom: 0, feather: 5 },
@@ -1444,7 +1448,7 @@ describe('track solo and lock serialization (0.14.0)', () => {
 
   it('round-trips solo and locked at v9', () => {
     const json = serializeDoc(flagsDoc())
-    expect(json.version).toBe(10)
+    expect(json.version).toBe(11)
     const { doc } = deserializeDoc(JSON.parse(JSON.stringify(json)))
     expect(doc.project.tracks[0].locked).toBe(true)
     expect(doc.project.tracks[0].solo).toBeUndefined()
@@ -1504,7 +1508,7 @@ describe('media content hash serialization (0.23.0)', () => {
     const doc = makeDoc()
     doc.media[0].contentHash = HASH
     const wire = serializeDoc(doc)
-    expect(wire.version).toBe(10)
+    expect(wire.version).toBe(11)
     expect(wire.media[0].contentHash).toBe(HASH)
     const { doc: restored } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(restored.media[0].contentHash).toBe(HASH)
@@ -1593,7 +1597,7 @@ describe('fonts and shapes at schema v7 (0.25.0)', () => {
   it('writes version 10 and round-trips a project font and a shape clip', () => {
     const doc = docWithFontAndShape()
     const wire = serializeDoc(doc)
-    expect(wire.version).toBe(10)
+    expect(wire.version).toBe(11)
     expect(wire.project.fonts).toEqual([font()])
     const { doc: loaded } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(loaded.project.fonts).toEqual([font()])
@@ -1764,7 +1768,7 @@ describe('track groups and brand kit at the current schema (0.26.0 features)', (
 
   it('round-trips a two-track group and a brand kit at v9', () => {
     const wire = serializeDoc(v8Doc())
-    expect(wire.version).toBe(10)
+    expect(wire.version).toBe(11)
     const { doc } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(doc.project.trackGroups).toEqual([{ id: 'grp_pair', name: 'Pair' }])
     expect(doc.project.tracks.map((track) => track.groupId)).toEqual(['grp_pair', 'grp_pair'])
@@ -2256,14 +2260,28 @@ describe('serialization hostile matrix (0.29.0)', () => {
   it('regenerates missing sequence ids and names, skips non-objects, and drops non-array tracks', () => {
     const { doc } = deserializeDoc(
       rawDoc({
-        sequences: [null, { tracks: 'nope' }, { id: 'seq_kept', name: '' }],
+        sequences: [
+          null,
+          { tracks: 'nope' },
+          { id: 'seq_kept', name: '' },
+          { id: 'seq_spaced', name: '  Spaced  ' },
+          { id: 'seq_control', name: 'A\nB' },
+          { id: 'seq_blankish', name: '\u0000' },
+          { id: 'seq_control_spaced', name: '\u0001   \u0001' },
+          { id: 'seq_control_spaced2', name: '\u0000 \u0000' },
+        ],
       }),
     )
-    expect(doc.project.sequences).toHaveLength(2)
+    expect(doc.project.sequences).toHaveLength(7)
     expect(doc.project.sequences![0]!.id).toMatch(/^seq_/)
     expect(doc.project.sequences![0]!.name).toBe('Compound Clip')
     expect(doc.project.sequences![0]!.tracks).toEqual([])
     expect(doc.project.sequences![1]!.id).toBe('seq_kept')
+    expect(doc.project.sequences![2]!.name).toBe('Spaced')
+    expect(doc.project.sequences![3]!.name).toBe('AB')
+    expect(doc.project.sequences![4]!.name).toBe('Compound Clip')
+    expect(doc.project.sequences![5]!.name).toBe('Compound Clip')
+    expect(doc.project.sequences![6]!.name).toBe('Compound Clip')
   })
 
   it('regenerates a missing media id and defaults an unknown kind', () => {
@@ -2849,7 +2867,7 @@ describe('root sequence range (0.33.0)', () => {
     doc.project.sequenceIn = 2
     doc.project.sequenceOut = 8
     const json = serializeDoc(doc)
-    expect(json.version).toBe(10)
+    expect(json.version).toBe(11)
     expect(json.project).toMatchObject({ sequenceIn: 2, sequenceOut: 8 })
     const loaded = deserializeDoc(JSON.parse(JSON.stringify(json))).doc
     expect(loaded.project.sequenceIn).toBe(2)
@@ -2910,5 +2928,122 @@ describe('root sequence range (0.33.0)', () => {
     const json = serializeDoc(doc)
     expect('sequenceIn' in json.project).toBe(false)
     expect('sequenceOut' in json.project).toBe(false)
+  })
+})
+
+describe('media folders and favorites (0.34.0)', () => {
+  function organizationDoc() {
+    const doc = makeDoc()
+    doc.project.mediaFolders = [{ id: 'f1', name: 'Interviews' }]
+    doc.media[0]!.folderId = 'f1'
+    doc.media[0]!.favorite = true
+    doc.media.push(
+      createMediaAsset({
+        id: 'media_other',
+        kind: 'image',
+        name: 'still.png',
+        folderId: 'missing',
+        favorite: false,
+      }),
+    )
+    return doc
+  }
+
+  it('writes valid folder ids and true favorites, dropping the rest', () => {
+    const json = serializeDoc(organizationDoc())
+    expect(json.version).toBe(11)
+    expect(json.project.mediaFolders).toEqual([{ id: 'f1', name: 'Interviews' }])
+    expect(json.media[0]).toMatchObject({ folderId: 'f1', favorite: true })
+    expect(json.media[1]).not.toHaveProperty('folderId')
+    expect(json.media[1]).not.toHaveProperty('favorite')
+  })
+
+  it('round-trips folders and favorites', () => {
+    const json = JSON.parse(JSON.stringify(serializeDoc(organizationDoc())))
+    const { doc } = deserializeDoc(json)
+    expect(doc.project.mediaFolders).toEqual([{ id: 'f1', name: 'Interviews' }])
+    expect(doc.media[0]).toMatchObject({ folderId: 'f1', favorite: true })
+  })
+
+  it('ignores organization fields in a version 10 file', () => {
+    const json = JSON.parse(JSON.stringify(serializeDoc(organizationDoc()))) as {
+      version: number
+      media: { folderId?: string; favorite?: boolean }[]
+      project: { mediaFolders?: unknown[] }
+    }
+    json.version = 10
+    const { doc } = deserializeDoc(json)
+    expect(doc.project.mediaFolders).toBeUndefined()
+    expect(doc.media[0]!.folderId).toBeUndefined()
+    expect(doc.media[0]!.favorite).toBeUndefined()
+  })
+
+  it('trims folder ids and names before blank, duplicate and length checks', () => {
+    const json = JSON.parse(JSON.stringify(serializeDoc(makeDoc()))) as {
+      project: { mediaFolders?: unknown }
+      media: { folderId?: string; favorite?: unknown }[]
+    }
+    json.project.mediaFolders = [
+      { id: ' f1 ', name: ' Folder ' },
+      { id: 'f1', name: 'Duplicate id' },
+      { id: 'f2', name: ' FOLDER ' },
+      { id: '', name: 'Blank id' },
+      { id: 'f3', name: '   ' },
+      { id: 'f4', name: 'x'.repeat(MEDIA_FOLDER_NAME_MAX + 1) },
+      { id: 'x'.repeat(MEDIA_FOLDER_ID_MAX + 1), name: 'Long id' },
+      { id: 'bad\nid', name: 'Control id' },
+      { id: 3, name: 'Bad id type' },
+    ]
+    json.media[0]!.folderId = ' f1 '
+    json.media[0]!.favorite = true
+    const { doc, warnings } = deserializeDoc(json)
+    expect(doc.project.mediaFolders).toEqual([{ id: 'f1', name: 'Folder' }])
+    expect(doc.media[0]).toMatchObject({ folderId: 'f1', favorite: true })
+    expect(warnings).toContain('Dropped 8 media folders that could not be loaded.')
+  })
+
+  it('caps folder entries and warns once', () => {
+    const json = JSON.parse(JSON.stringify(serializeDoc(makeDoc()))) as {
+      project: { mediaFolders?: unknown }
+    }
+    json.project.mediaFolders = Array.from({ length: MEDIA_FOLDERS_MAX + 2 }, (_, index) => ({
+      id: `f${index}`,
+      name: `Folder ${index}`,
+    }))
+    const { doc, warnings } = deserializeDoc(json)
+    expect(doc.project.mediaFolders).toHaveLength(MEDIA_FOLDERS_MAX)
+    expect(warnings).toContain('Dropped 2 media folders that could not be loaded.')
+  })
+
+  it('clears a dangling media folder and drops a non-boolean favorite', () => {
+    const json = JSON.parse(JSON.stringify(serializeDoc(makeDoc()))) as {
+      media: { folderId?: string; favorite?: unknown }[]
+    }
+    json.media[0]!.folderId = 'missing'
+    json.media[0]!.favorite = 'yes'
+    const { doc, warnings } = deserializeDoc(json)
+    expect(doc.media[0]!.folderId).toBeUndefined()
+    expect(doc.media[0]!.favorite).toBeUndefined()
+    expect(warnings).toEqual([])
+  })
+
+  it('keeps an existing sequence name through a resave', () => {
+    const longName = 'x'.repeat(SEQUENCE_NAME_MAX + 40)
+    const json = JSON.parse(JSON.stringify(serializeDoc(makeDoc()))) as {
+      version: number
+      project: { sequences?: unknown }
+    }
+    json.project.sequences = [{ id: 's1', name: longName, tracks: [] }]
+    for (const version of [10, SERIALIZATION_VERSION]) {
+      json.version = version
+      const loaded = deserializeDoc(JSON.parse(JSON.stringify(json))).doc
+      expect(loaded.project.sequences![0]!.name).toBe(longName)
+    }
+    json.version = 10
+    const legacy = deserializeDoc(JSON.parse(JSON.stringify(json))).doc
+    const saved = serializeDoc(legacy)
+    expect(saved.version).toBe(SERIALIZATION_VERSION)
+    const reloaded = deserializeDoc(JSON.parse(JSON.stringify(saved))).doc
+    expect(reloaded.project.sequences![0]!.name).toBe(longName)
   })
 })

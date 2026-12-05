@@ -1,6 +1,6 @@
 # Features to implement
 
-A working checklist of editor capabilities. `[x]` means shipped, `[ ]` means open. The detailed sections below cover the open work and keep shipped context. This is a planning document, not a commitment or a release plan. It was written against `v0.31.4` on 2026-12-01 and updated for the `v0.33.0` sequence range and delivery presets release.
+A working checklist of editor capabilities. `[x]` means shipped, `[ ]` means open. The detailed sections below cover the open work and keep shipped context. This is a planning document, not a commitment or a release plan. It was written against `v0.31.4` on 2026-12-01 and updated for the `v0.34.0` media organization and sequence browser release.
 
 The analysis is based on the current code, not only on the roadmap. Each item names the existing surface it would extend, so the work can start without another survey.
 
@@ -8,21 +8,18 @@ The analysis is based on the current code, not only on the roadmap. Each item na
 
 - [x] On-device auto captions (shipped in v0.32.0)
 - [x] Timeline in/out and delivery presets (shipped in v0.33.0)
-- [ ] Media organization and a sequence browser
-- [ ] Shape masks
+- [x] Media organization and a sequence browser (shipped in v0.34.0)
 - [ ] A real audio mixer
-- [ ] Silence detection and auto cut
 - [ ] Adjustment layers
-- [ ] Auto reframe and background removal
 
 Check an item only when it ships. The priority table and sections below explain the open work.
 
 ## Where the codebase is now
 
-- Branch `updates`; the v0.32.0 caption MVP, the v0.32.1 captions left-dock patch, and the v0.32.2 landing copy patch are committed, and the v0.33.0 sequence range release is the current release.
-- 148 test files and 4,417 tests. Documented coverage is 98.93 statements, 98.56 branches, 98.76 functions, and 99.40 lines against a 98.5 floor.
-- The browser battery is 76 steps. The project format is version 10.
-- The v0.33.0 release adds the root sequence In/Out range, delivery presets, and project-frame safe zones. The rest of the list below is workflow and organization work.
+- Branch `updates`; the v0.32.0 caption MVP, the v0.32.1 captions left-dock patch, the v0.32.2 landing copy patch, and the v0.33.0 sequence range and delivery presets release are committed, and the v0.34.0 media organization release is the current release.
+- 153 test files and 4,504 tests. Documented coverage is 98.96 statements, 98.56 branches, 98.88 functions, and 99.39 lines against a 98.5 floor.
+- The browser battery is 78 steps. The project format is version 11.
+- The v0.34.0 release adds flat media folders, favorites, search and fixed sorts, and a compound-sequence browser. The rest of the list below is workflow and creative work.
 - The Premiere gap tiers in `ROADMAP.md` are marked complete. What remains there is a short list of deliberate non-goals.
 
 The editing core is strong: multi-track timeline, links, compound clips, effects and keyframes, text and captions, on-device auto captions, recording, offline MP4 export, durable media, and project bundles. The missing pieces are workflow and organization around that core.
@@ -41,53 +38,22 @@ Keep these in mind when scoping new work. The gaps below are real, but most of t
 
 ## Priority order
 
-| Rank | Feature                                   | User impact     | Relative size   |
-| ---- | ----------------------------------------- | --------------- | --------------- |
-| 1    | Media organization and a sequence browser | High            | Medium          |
-| 2    | Shape masks                               | Medium to high  | Large           |
-| 3    | A real audio mixer                        | Medium          | Medium          |
-| 4    | Silence detection and auto cut            | Medium          | Medium          |
-| 5    | Adjustment layers                         | Medium          | Medium to large |
-| 6    | Auto reframe and background removal       | High, but later | Large           |
+| Rank | Feature            | User impact | Relative size   |
+| ---- | ------------------ | ----------- | --------------- |
+| 1    | A real audio mixer | Medium      | Medium          |
+| 2    | Adjustment layers  | Medium      | Medium to large |
 
 The sizes are relative, not estimates in days. The order is a recommendation, not a fixed plan.
 
-## 1. Media organization and a sequence browser
+## 1. Media organization and a sequence browser (shipped in v0.34.0)
 
-**Why it matters.** The media bin is a flat list, and the project has one main timeline. Both are fine for a five-asset test and painful for a real project. Users cannot find an asset by name, group related footage, or keep two independent cuts in one project.
+**Why it mattered.** The media bin was a flat list, and the project had one main timeline. Both were fine for a five-asset test and painful for a real project.
 
-**What exists.** `src/components/editor/MediaBin.tsx` has a Media tab and a Project tab and renders a flat list with no search, sort, filter, bins, folders, or favorites. `Project.sequences` exists in `src/lib/editor/types.ts`, but in practice it holds compound clips and template-created children. The `addSequence` command exists at `src/lib/editor/commands.ts:895` and has no production caller. `src/components/editor/ProjectItemsPanel.tsx` lists generated items in the active sequence only. There is no sequence browser.
+**What shipped.** The Media tab now has trimmed search, kind/usage/duration/favorites/folder filters, fixed Date added/Name/Duration sorts, flat project folders, and favorites. The Project tab lists compound sequences with escaped, ordinal-disambiguated path labels, Current and Unused states, Open, Rename, Duplicate, New from selection, and delete-unused. Folder and favorite state persists in project format v11. The command layer owns the folder, favorite, rename, and removal boundaries.
 
-**What to build.**
+**What stays out.** Sequences remain a compound-only concept. There are no standalone empty sequences, per-sequence settings, per-sequence In/Out ranges, or sequence export targets. The root sequence In/Out range remains the one export window. Duplicate is the clean path to aspect variants and review versions without duplicating the project.
 
-- Search by name, filter by kind, duration, and used or unused, and sort by name, date added, or duration.
-- Bins or folders for grouping assets without moving the bytes.
-- Favorites or a pinned section for assets used repeatedly.
-- A Sequences panel with new, duplicate, rename, switch, and delete.
-- Per-sequence settings and export of a chosen sequence.
-- Duplicate Sequence as the clean path to aspect variants and review versions without duplicating the project.
-
-**Dependency note.** A sequence browser would make per-sequence In/Out ranges and export targets first-class; the root range ships independently and remains the one export window today.
-
-**Relative size.** Medium.
-
-## 2. Shape masks
-
-**Why it matters.** Crop is a rectangle, chroma key needs a color, and a track matte needs a second track. There is no ellipse, rectangle, or bezier mask to isolate a face, vignette a shot, or build a split screen. This is the most conspicuous creative hole left for prosumer users.
-
-**What exists.** The effect union at `src/lib/editor/types.ts:227` is crop, chroma key, track matte, and motion blur. The compositor already paints soft rectangles and builds alpha mattes for track mattes, and preview and export share that path. What is missing is mask authoring.
-
-**What to build.**
-
-- A mask effect with rectangle, ellipse, and bezier points.
-- Feather, expansion, and invert controls.
-- Keyframeable mask shape, with the same easing and graph behavior as other properties.
-- A monitor gizmo with point handles and real-path hit testing.
-- One shared mask render for preview and export, reusing the existing alpha mask surfaces.
-
-**Relative size.** Large.
-
-## 3. A real audio mixer
+## 2. A real audio mixer
 
 **Why it matters.** Per-clip audio tools are strong, but there is no track-level gain or pan. Fixing a noisy track or balancing an interview means selecting every clip on the lane. There is also no meter surface beyond the monitor.
 
@@ -103,23 +69,7 @@ The sizes are relative, not estimates in days. The order is a recommendation, no
 
 **Relative size.** Medium.
 
-## 4. Silence detection and auto cut
-
-**Why it matters.** Removing dead air from talking-head footage is one of the highest-value repetitive tasks, and there is no silence analysis in the editor today.
-
-**What exists.** Waveform peaks, auto-ducking, and a shared decoded-audio path for export. Nothing scans for gaps or silence.
-
-**What to build.**
-
-- An analysis pass over the decoded audio for a clip, track, or sequence.
-- Threshold, minimum silence, and padding controls.
-- A preview of detections as markers or highlighted ranges before applying.
-- Apply as ripple deletes or trims, with one undo entry.
-- Refuse locked tracks and report the reason, matching the existing command rules.
-
-**Relative size.** Medium.
-
-## 5. Adjustment layers
+## 3. Adjustment layers
 
 **Why it matters.** Effects are a per-clip stack. A consistent look means copying the same grade onto every clip, and changing it later means doing it again. There is no adjustment clip that applies an effect stack to everything below it across a time range.
 
@@ -129,26 +79,12 @@ The sizes are relative, not estimates in days. The order is a recommendation, no
 
 - A clip kind that contributes no picture but applies its effect stack to the composited result below it, within its span.
 - A clear rule for nesting and for tracks above the adjustment clip.
-- Preview and export parity, including track mattes and masks.
+- Preview and export parity, including track mattes.
 - A visible timeline representation that cannot be confused with media.
 
 **Dependency note.** This is not just another effect entry. It changes compositing order, so it needs a deliberate model decision before implementation.
 
 **Relative size.** Medium to large.
-
-## 6. Auto reframe and background removal
-
-**Why it matters.** These are the two AI-adjacent features that would most change what users can do, and both are expensive. Auto reframe fills a vertical frame from horizontal footage. Background removal makes a subject usable without a green screen.
-
-**What exists.** Sequence Settings offers aspect presets, but a different aspect is letterboxed, never reframed. Chroma key is the only segmentation-like tool, and it needs a color key. The transform gizmo, keyframes, and shared render path provide the output side.
-
-**What to build.**
-
-- Auto reframe: subject detection and tracking, converted to transform keyframes for the chosen output aspect.
-- Background removal: per-frame person segmentation, applied as an alpha mask in both render paths.
-- Real-device performance measurement before committing to either feature.
-
-**Relative size.** Large. Treat as a later bet, after the workflow gaps.
 
 ## Smaller workflow gaps
 
@@ -166,20 +102,15 @@ These are individually small, but together they shape how finished the app feels
 
 ## Suggested sequence
 
-1. **Media search and a sequence browser.** This keeps the editor usable as projects grow and enables multiple cuts from one project.
-2. **Shape masks and the audio mixer.** The next layer for users who stay past their first video.
-3. **Silence detection and adjustment layers.** Workflow depth for interviews, tutorials, and repeatable looks.
-4. **Auto reframe and background removal.** Only after the cheaper wins are measured on real hardware.
+1. **A real audio mixer.** The next layer for users who stay past their first video.
+2. **Adjustment layers.** Workflow depth for repeatable looks.
 
 ## Open questions
 
 These need product decisions before implementation. They are not requirements yet.
 
-- Whether sequences become first-class objects with their own browser and export target, or stay a compound-only concept.
-- Whether masks are a new effect entry or a new clip type.
 - Whether adjustment layers are a clip kind or a track-level effect.
 - Whether track-level audio effects belong in the mixer, or stay per clip.
-- How much of the AI work is acceptable for the bundle size and the first-run experience.
 
 ## Deliberately out of scope
 
@@ -200,4 +131,4 @@ Any implementation should keep the rules the current architecture depends on:
 - Preview and export must render the same result from the same plan.
 - Document and command times remain floating-point seconds. `SrtCue` keeps its integer-millisecond representation, converted to seconds by `captionImportPayload`.
 - New state that must undo belongs in `Doc`.
-- A new dependency needs a clear reason. Auto captions shipped with one; segmentation is the likely remaining exception and still needs a deliberate decision because of the download and bundle cost.
+- A new dependency needs a clear reason. Auto captions shipped with one.
