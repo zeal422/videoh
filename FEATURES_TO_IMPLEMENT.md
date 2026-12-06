@@ -1,6 +1,6 @@
 # Features to implement
 
-A working checklist of editor capabilities. `[x]` means shipped, `[ ]` means open. The detailed sections below cover the open work and keep shipped context. This is a planning document, not a commitment or a release plan. It was written against `v0.31.4` on 2026-12-01 and updated for the `v0.34.0` media organization and sequence browser release.
+A working checklist of editor capabilities. `[x]` means shipped, `[ ]` means open. The detailed sections below cover the open work and keep shipped context. This is a planning document, not a commitment or a release plan. It was written against `v0.31.4` on 2026-12-01 and updated for the `v0.35.0` audio mixer release.
 
 The analysis is based on the current code, not only on the roadmap. Each item names the existing surface it would extend, so the work can start without another survey.
 
@@ -9,17 +9,17 @@ The analysis is based on the current code, not only on the roadmap. Each item na
 - [x] On-device auto captions (shipped in v0.32.0)
 - [x] Timeline in/out and delivery presets (shipped in v0.33.0)
 - [x] Media organization and a sequence browser (shipped in v0.34.0)
-- [ ] A real audio mixer
+- [x] A real audio mixer (shipped in v0.35.0)
 - [ ] Adjustment layers
 
 Check an item only when it ships. The priority table and sections below explain the open work.
 
 ## Where the codebase is now
 
-- Branch `updates`; the v0.32.0 caption MVP, the v0.32.1 captions left-dock patch, the v0.32.2 landing copy patch, and the v0.33.0 sequence range and delivery presets release are committed, and the v0.34.0 media organization release is the current release.
-- 153 test files and 4,504 tests. Documented coverage is 98.96 statements, 98.56 branches, 98.88 functions, and 99.39 lines against a 98.5 floor.
-- The browser battery is 78 steps. The project format is version 11.
-- The v0.34.0 release adds flat media folders, favorites, search and fixed sorts, and a compound-sequence browser. The rest of the list below is workflow and creative work.
+- Branch `updates`; the v0.32.0 caption MVP, the v0.32.1 captions left-dock patch, the v0.32.2 landing copy patch, and the v0.33.0 sequence range and delivery presets release are committed, and the v0.35.0 audio mixer release is the current release.
+- 155 test files and 4,534 tests. Documented coverage is 98.95 statements, 98.55 branches, 98.90 functions, and 99.40 lines against a 98.5 floor.
+- The browser battery is 79 steps. The project format is version 12.
+- The v0.35.0 release adds audio-track gain and pan, the Media-panel Mixer tab, and post-fader meters. The rest of the list below is workflow and creative work.
 - The Premiere gap tiers in `ROADMAP.md` are marked complete. What remains there is a short list of deliberate non-goals.
 
 The editing core is strong: multi-track timeline, links, compound clips, effects and keyframes, text and captions, on-device auto captions, recording, offline MP4 export, durable media, and project bundles. The missing pieces are workflow and organization around that core.
@@ -31,17 +31,16 @@ Keep these in mind when scoping new work. The gaps below are real, but most of t
 - **Timeline editing:** selection, razor, ripple trim, slip, pen, multi-select, marquee, track targeting, ripple delete, close gaps, join clips, insert and overwrite placement, and three-point editing.
 - **Effects and color:** transitions, opacity, blend modes, crop, chroma key, track mattes, motion blur, easing, grading, scopes, and LUTs.
 - **Text and captions:** styled text, fonts, text presets, shapes, stickers, SRT import, a Captions tab in the Media panel, SRT/VTT download, and on-device auto captions.
-- **Audio:** per-clip gain, pan, EQ, compressor, denoise, volume automation, auto-ducking, track mute and solo, and a master volume.
+- **Audio:** per-clip gain, pan, EQ, compressor, denoise, volume automation, auto-ducking, track gain/pan, track mute and solo, a Media-panel Mixer with post-fader meters, and a shared master volume.
 - **Recording:** voiceover, screen, and camera capture through the normal media path.
 - **Delivery:** offline H.264 and AAC export, audio-only export, MOV and MKV, custom resolution and bitrate, a sequence In/Out range, delivery presets, and project bundles.
 - **Persistence:** durable OPFS media, autosave with restore, cross-tab ownership, and relinking.
 
 ## Priority order
 
-| Rank | Feature            | User impact | Relative size   |
-| ---- | ------------------ | ----------- | --------------- |
-| 1    | A real audio mixer | Medium      | Medium          |
-| 2    | Adjustment layers  | Medium      | Medium to large |
+| Rank | Feature           | User impact | Relative size   |
+| ---- | ----------------- | ----------- | --------------- |
+| 1    | Adjustment layers | Medium      | Medium to large |
 
 The sizes are relative, not estimates in days. The order is a recommendation, not a fixed plan.
 
@@ -49,27 +48,15 @@ The sizes are relative, not estimates in days. The order is a recommendation, no
 
 **Why it mattered.** The media bin was a flat list, and the project had one main timeline. Both were fine for a five-asset test and painful for a real project.
 
-**What shipped.** The Media tab now has trimmed search, kind/usage/duration/favorites/folder filters, fixed Date added/Name/Duration sorts, flat project folders, and favorites. The Project tab lists compound sequences with escaped, ordinal-disambiguated path labels, Current and Unused states, Open, Rename, Duplicate, New from selection, and delete-unused. Folder and favorite state persists in project format v11. The command layer owns the folder, favorite, rename, and removal boundaries.
+**What shipped.** The Media tab now has trimmed search, kind/usage/duration/favorites/folder filters, fixed Date added/Name/Duration sorts, flat project folders, and favorites. The Project tab lists compound sequences with escaped, ordinal-disambiguated path labels, Current and Unused states, Open, Rename, Duplicate, New from selection, and delete-unused. Folder and favorite state persists in project format v12. The command layer owns the folder, favorite, rename, and removal boundaries.
 
 **What stays out.** Sequences remain a compound-only concept. There are no standalone empty sequences, per-sequence settings, per-sequence In/Out ranges, or sequence export targets. The root sequence In/Out range remains the one export window. Duplicate is the clean path to aspect variants and review versions without duplicating the project.
 
-## 2. A real audio mixer
+## 2. A real audio mixer (shipped in v0.35.0)
 
-**Why it matters.** Per-clip audio tools are strong, but there is no track-level gain or pan. Fixing a noisy track or balancing an interview means selecting every clip on the lane. There is also no meter surface beyond the monitor.
+**What shipped.** Audio tracks gain persisted linear gain and pan in project format v12. The Media panel has a fourth Mixer tab with full-height strips per active-sequence audio track: a vertical dB fader with a scale, pan control, mute/solo, stereo L/R post-fader meters, and text readout, plus a fixed master strip. The master fader shares the Program Monitor volume. Track audio sums into a shared bus before gain and pan in preview and export; zero-gain paths skip; compound copies preserve gain/pan/mute. The command layer owns clamping, audio-only refusal, `LOCK_RULES` exemption, and `addSequence` sanitation.
 
-**What exists.** `Track` in `src/lib/editor/types.ts` has `muted`, `solo`, `locked`, `visible`, and group membership, but no gain or pan fields. `src/components/editor/PreviewPanel.tsx` has a master volume. Per-clip gain, pan, EQ, compressor, denoise, and volume automation all exist and are shared by preview and export.
-
-**What to build.**
-
-- Track gain in dB and track pan, serialized and hydrated with validation.
-- A mixer panel with track faders, pan controls, and level meters.
-- A master meter and master fader.
-- Optional per-track effects, if the shared audio chain can carry them without branching.
-- One undo entry per gesture, matching the existing slider and drag rules.
-
-**Relative size.** Medium.
-
-## 3. Adjustment layers
+## 2. Adjustment layers
 
 **Why it matters.** Effects are a per-clip stack. A consistent look means copying the same grade onto every clip, and changing it later means doing it again. There is no adjustment clip that applies an effect stack to everything below it across a time range.
 
@@ -102,8 +89,7 @@ These are individually small, but together they shape how finished the app feels
 
 ## Suggested sequence
 
-1. **A real audio mixer.** The next layer for users who stay past their first video.
-2. **Adjustment layers.** Workflow depth for repeatable looks.
+1. **Adjustment layers.** Workflow depth for repeatable looks.
 
 ## Open questions
 

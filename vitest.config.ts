@@ -35,6 +35,7 @@ export default defineConfig({
         'src/lib/editor/filmstrip.ts',
         'src/lib/editor/clip-gesture.ts',
         'src/lib/editor/volume-automation.ts',
+        'src/lib/editor/audio-mixer.ts',
         'src/lib/editor/pen.ts',
         'src/lib/editor/playback/denoise.ts',
         'src/lib/editor/playback/audio-chain.ts',

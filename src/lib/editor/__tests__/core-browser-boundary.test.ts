@@ -29,6 +29,7 @@ const DOM_BOUND_FILES = [
 const EXPECTED_CORE_FILES: ReadonlyArray<string> = [
   'action-executor.ts',
   'actions.ts',
+  'audio-mixer.ts',
   'bezier.ts',
   'brand-kit.ts',
   'bundle-zip.ts',

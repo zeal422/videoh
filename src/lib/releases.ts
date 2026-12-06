@@ -22,6 +22,17 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.35.0',
+    date: '2026-12-05',
+    highlights: [
+      'Audio-track gain and pan persist in project format v12 and apply to preview and export',
+      'The Media panel gains a Mixer tab with faders, pan controls, post-fader peak meters, and a shared master volume',
+      'Track gain and pan are one undoable drag and survive save, autosave, restore, and project bundles',
+      'New from selection preserves track gain, pan, and mute; older v11 files load neutral track mix',
+      'The 79-step battery covers the mixer faders, meters, and undo',
+    ],
+  },
+  {
     version: '0.34.0',
     date: '2026-12-05',
     highlights: [

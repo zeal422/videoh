@@ -1755,3 +1755,20 @@ describe('sequence action history (0.34.0)', () => {
     expect(useEditorStore.getState().past).toHaveLength(0)
   })
 })
+
+describe('master volume session state (0.35.0)', () => {
+  it('clamps finite values, ignores non-finite values, and survives replaceDoc', () => {
+    const store = useEditorStore.getState()
+    store.setMasterVolume(2)
+    expect(useEditorStore.getState().masterVolume).toBe(1)
+    store.setMasterVolume(-1)
+    expect(useEditorStore.getState().masterVolume).toBe(0)
+    store.setMasterVolume(0.25)
+    expect(useEditorStore.getState().masterVolume).toBe(0.25)
+    store.setMasterVolume(Number.NaN)
+    store.setMasterVolume(Number.POSITIVE_INFINITY)
+    expect(useEditorStore.getState().masterVolume).toBe(0.25)
+    store.replaceDoc(createDoc())
+    expect(useEditorStore.getState().masterVolume).toBe(0.25)
+  })
+})

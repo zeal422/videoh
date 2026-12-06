@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.35.0] - 2026-12-05
+
+### Added
+
+- Audio-track gain and pan: optional `gain` (0..2, absent at 1) and `pan` (-1..1, absent at 0) on audio lanes, with `setTrackGain` and `setTrackPan`, a lock exemption like mute and solo, and v12 persistence. `addSequence` sanitizes supplied lane mix; `createCompoundClip` copies gain, pan, and mute but not the sequence-wide solo context.
+- A fourth Media-panel Mixer tab: full-height audio strips with dB-scaled faders, pan controls, mute/solo, stereo L/R post-fader meters, a fixed master strip, capability-based pan disabling, status notes, and one undo per fader/pan gesture.
+- Shared per-track submix buses in preview and export. Clips sum into the lane bus before gain and pan, so panning follows the sum; compound child buses feed their container and owning lane bus. Stereo meter taps, a master analyser, `getMixerLevels` with `ready`/`starting`/`no-web-audio`/`detached` plus pan/meter capabilities, and an element-volume fallback for gain without Web Audio.
+- v12 hydration accepts finite clampable track gain/pan on audio lanes and drops non-finite or picture-lane values.
+
+### Changed
+
+- The EditorCommand union grows from 90 to 92 variants. Project format moves to v12; versions 1 to 11 load with neutral track mix, and older builds refuse a v12 file.
+- The master volume moves from PreviewPanel local state to session-only store state (`masterVolume`, clamped finite 0..1, survives project replacement). The Program Monitor slider is named "Program monitor volume"; the Mixer master is "Mixer master volume".
+- `NamedSlider` forwards `aria-valuetext` to the thumb. Mixer faders announce dB, pan L/C/R, and the master percent; meter bars are `aria-hidden` with labelled dBFS readouts.
+- `planSequenceDuplicate` and project bundles preserve track mix; the offline shared-window key carries the canonical ancestor mix.
+
+### Fixed
+
+- The mixer reports `starting` before the first play, distinguishes a failed Web Audio context, keeps pan available only when both preview and offline contexts support panners, and does not claim pan or meters when they are unavailable.
+- Nested audio lanes apply their own gain and pan through their own bus, then feed the compound container and the owning lane bus.
+- `createCompoundClip` no longer silently drops the source lane's gain, pan, or mute, and neutral gain/pan values are omitted rather than stored.
+
+### Tests and docs
+
+- Added pure track-mix, command, serialization, persistence, bundle, sequence-duplicate, offline-key, export-stage, playback-meter/status, mixer UI, and slider value-text coverage. The suite now runs 155 files and 4,534 tests; `bun run test:coverage` is green at 98.95 statements, 98.55 branches, 98.90 functions, and 99.40 lines with 107 residual branch arms. The battery grows to 79 steps and covers the mixer faders, meters, and undo. The final four-shard pair passed 79/79 on the dev server and 79/79 on the standalone artifact in 219s with `PAIR_EXIT=0`.
+- Updated README, architecture, flows, testing, structure, design-system, deployment, roadmap, release notes, and the feature checklist for v12, the Mixer tab, 92 commands, and 79 battery steps. `bun run check`, `bun run test:coverage`, and `bun run battery:pair` are the release gates.
+
 ## [0.34.0] - 2026-12-05
 
 ### Added

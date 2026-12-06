@@ -493,6 +493,16 @@ export interface Track {
    */
   solo?: boolean
   /**
+   * Linear track gain (0.35.0). Audio tracks only; absent means 1. Applies to
+   * every clip on the lane after the clip shaping chain.
+   */
+  gain?: number
+  /**
+   * Track pan (0.35.0). Audio tracks only; absent means center (0), range
+   * -1..1. Applied per clip, not as a summed track bus.
+   */
+  pan?: number
+  /**
    * Track lock (0.14.0). Absent means false. A locked track's clips cannot be
    * moved, trimmed, split, deleted, or property-edited; playback, selection and
    * inspection stay available, as do the track controls that can unlock it.

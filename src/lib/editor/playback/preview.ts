@@ -93,6 +93,14 @@ export function attachPreviewEngine(canvas: HTMLCanvasElement): PlaybackControll
     noteDocChanged: (doc) => core?.noteDocChanged(doc),
     stepFrames: (n: number) => core?.stepFrames(n),
     setMasterVolume: (v: number) => core?.setMasterVolume(v),
+    getMixerLevels: () =>
+      core?.getMixerLevels() ?? {
+        status: 'detached',
+        panAvailable: false,
+        metersAvailable: false,
+        master: { left: 0, right: 0 },
+        tracks: {},
+      },
   }
   playbackRef.current = controller
   return controller

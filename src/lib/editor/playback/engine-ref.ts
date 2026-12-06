@@ -1,4 +1,5 @@
 import type { Doc } from '../types'
+import type { MixerLevels } from './core'
 
 /**
  * Module-level reference to the active playback controller (see
@@ -23,6 +24,8 @@ export interface PlaybackController {
   stepFrames(n: number): void
   /** Master output volume 0..1 (preview only; export always uses full mix). */
   setMasterVolume(v: number): void
+  /** Post-fader meter levels for the open mixer tab. */
+  getMixerLevels(): MixerLevels
 }
 
 export const playbackRef: { current: PlaybackController | null } = {

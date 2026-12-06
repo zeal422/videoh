@@ -114,12 +114,15 @@ describe('Media/Project tab strip (0.29.5)', () => {
     const media = screen.getByRole('tab', { name: 'Media' })
     const project = screen.getByRole('tab', { name: 'Project' })
     const captions = screen.getByRole('tab', { name: 'Captions' })
+    const mixer = screen.getByRole('tab', { name: 'Mixer' })
     expect(media).toHaveAttribute('aria-selected', 'true')
     expect(project).toHaveAttribute('aria-selected', 'false')
     expect(captions).toHaveAttribute('aria-selected', 'false')
+    expect(mixer).toHaveAttribute('aria-selected', 'false')
     expect(media).toHaveAttribute('tabindex', '0')
     expect(project).toHaveAttribute('tabindex', '-1')
     expect(captions).toHaveAttribute('tabindex', '-1')
+    expect(mixer).toHaveAttribute('tabindex', '-1')
     expect(document.querySelector('input[type="file"]')).not.toBeNull()
     expect(screen.getByTestId('media-storage')).toBeInTheDocument()
     expect(screen.getByTestId('media-record')).toBeInTheDocument()
@@ -166,12 +169,21 @@ describe('Media/Project tab strip (0.29.5)', () => {
     const media = screen.getByRole('tab', { name: 'Media' })
     const project = screen.getByRole('tab', { name: 'Project' })
     const captions = screen.getByRole('tab', { name: 'Captions' })
+    const mixer = screen.getByRole('tab', { name: 'Mixer' })
 
     fireEvent.keyDown(media, { key: 'ArrowRight' })
     expect(project).toHaveAttribute('aria-selected', 'true')
     expect(document.activeElement).toBe(project)
 
     fireEvent.keyDown(project, { key: 'ArrowRight' })
+    expect(captions).toHaveAttribute('aria-selected', 'true')
+    expect(document.activeElement).toBe(captions)
+
+    fireEvent.keyDown(captions, { key: 'ArrowRight' })
+    expect(mixer).toHaveAttribute('aria-selected', 'true')
+    expect(document.activeElement).toBe(mixer)
+
+    fireEvent.keyDown(mixer, { key: 'ArrowLeft' })
     expect(captions).toHaveAttribute('aria-selected', 'true')
     expect(document.activeElement).toBe(captions)
 
@@ -184,8 +196,8 @@ describe('Media/Project tab strip (0.29.5)', () => {
     expect(document.activeElement).toBe(media)
 
     fireEvent.keyDown(media, { key: 'End' })
-    expect(captions).toHaveAttribute('aria-selected', 'true')
-    fireEvent.keyDown(captions, { key: 'Home' })
+    expect(mixer).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(mixer, { key: 'Home' })
     expect(media).toHaveAttribute('aria-selected', 'true')
     expect(document.getElementById('media-bin-panel-media')).toHaveClass('flex')
     expect(document.getElementById('media-bin-panel-project')).toHaveClass('hidden')

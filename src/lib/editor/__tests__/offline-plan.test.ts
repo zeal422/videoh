@@ -21,6 +21,7 @@ import {
   compositeFrame,
   createExportOutput,
   exportTimeline,
+  hasAudibleMix,
   pickAudioCodec,
   preloadImage,
   renderAudioMix,
@@ -36,7 +37,7 @@ import {
 } from 'mediabunny'
 import { blendWeight } from '../export/offline'
 import { addBlendLayer, beginBlendPair } from '../playback/compositor'
-import { createFake2DContext } from './mocks/browser-mocks'
+import { FakeOfflineContext, createFake2DContext } from './mocks/browser-mocks'
 import { clampSourceTime, createClip, createTextClip, createTrack } from '../factories'
 import { animatedValue } from '../keyframes'
 import type { Clip, Doc, MediaAsset, Sequence, Track } from '../types'
@@ -89,6 +90,49 @@ const videoClip = (over: Partial<Clip> = {}) =>
   createClip({ id: 'cv', mediaId: 'm1', start: 0, duration: 4, ...over })
 const audioClip = (over: Partial<Clip> = {}) =>
   createClip({ id: 'ca', mediaId: 'ma', audioOnly: true, start: 0, duration: 4, ...over })
+
+describe('hasAudibleMix track mix (0.35.0)', () => {
+  const file = new File([new Uint8Array([1, 2, 3])], 'a.mp3', { type: 'audio/mpeg' })
+  const audioAsset = asset({ id: 'ma', kind: 'audio', name: 'a.mp3', file })
+
+  it('drops a zero-gain root audio path and keeps a non-zero one', () => {
+    const clip = audioClip()
+    const silent = doc([{ kind: 'audio', clips: [clip] }], [audioAsset])
+    silent.project.tracks[0]!.gain = 0
+    expect(hasAudibleMix(silent)).toBe(false)
+    const audible = structuredClone(silent)
+    audible.project.tracks[0]!.gain = 0.5
+    expect(hasAudibleMix(audible)).toBe(true)
+  })
+
+  it('applies the same path rule to a nested audio lane', () => {
+    const d = doc(
+      [
+        {
+          kind: 'video',
+          clips: [createClip({ id: 'box', sequenceId: 'seq', start: 0, duration: 4 })],
+        },
+      ],
+      [audioAsset],
+    )
+    d.project.sequences = [
+      {
+        id: 'seq',
+        name: 'Seq',
+        tracks: [
+          createTrack('audio', 1, {
+            id: 'nested_audio',
+            gain: 0.5,
+            clips: [audioClip()],
+          }),
+        ],
+      },
+    ]
+    expect(hasAudibleMix(d)).toBe(true)
+    d.project.sequences[0]!.tracks[0]!.gain = 0
+    expect(hasAudibleMix(d)).toBe(false)
+  })
+})
 
 describe('exportFrameTimes', () => {
   it('quantizes to the project fps', () => {
@@ -754,6 +798,72 @@ describe('clipGainSchedule', () => {
     const quarter = events.find((e) => Math.abs(e.time - 1) < 1e-9)
     expect(quarter).toBeDefined()
     expect(quarter!.value).toBeCloseTo(animatedValue(clip, 'volume', 1), 6)
+  })
+
+  it('builds the track gain and pan stage into the export graph', async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], 'm.mp3', { type: 'audio/mpeg' })
+    const music = { ...asset({ id: 'ma', kind: 'audio', duration: 60, url: 'blob:m' }), file }
+    const d = doc([{ kind: 'audio', clips: [audioClip()] }], [music])
+    d.project.tracks[0]!.gain = 0.5
+    d.project.tracks[0]!.pan = -0.25
+    vi.stubGlobal('OfflineAudioContext', FakeOfflineContext)
+    try {
+      const buffer = await renderAudioMix(d, 4)
+      expect(buffer).not.toBeNull()
+      const values = FakeOfflineContext.instances[0]!.params.map((param) => param.value)
+      expect(values).toContain(0.5)
+      expect(values).toContain(-0.25)
+
+      FakeOfflineContext.instances = []
+      const nested = doc(
+        [
+          {
+            kind: 'audio',
+            clips: [createClip({ id: 'box_o', sequenceId: 'seq_m', start: 0, duration: 4 })],
+          },
+        ],
+        [music],
+      )
+      nested.project.tracks[0]!.gain = 0.3
+      nested.project.tracks[0]!.pan = 0.1
+      nested.project.sequences = [
+        {
+          id: 'seq_m',
+          name: 'M',
+          tracks: [
+            createTrack('audio', 1, {
+              id: 'm_lane',
+              gain: 0.4,
+              pan: 0.2,
+              clips: [createClip({ id: 'box_m', sequenceId: 'seq_l', start: 0, duration: 4 })],
+            }),
+          ],
+        },
+        {
+          id: 'seq_l',
+          name: 'L',
+          tracks: [
+            createTrack('audio', 1, {
+              id: 'l_lane',
+              gain: 0.5,
+              pan: 0.3,
+              clips: [audioClip()],
+            }),
+          ],
+        },
+      ]
+      await renderAudioMix(nested, 4)
+      const nestedValues = FakeOfflineContext.instances[0]!.params.map((param) => param.value)
+      // Track buses are built outermost-first while scheduling, but their
+      // signal order is inner-to-outer. Assert every lane value is present;
+      // the graph connection order is covered by the preview bus tests.
+      for (const value of [0.5, 0.3, 0.4, 0.2, 0.3, 0.1]) {
+        expect(nestedValues).toContain(value)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+      FakeOfflineContext.instances = []
+    }
   })
 
   it('decodes a shared audio asset once per export, not once per clip', async () => {

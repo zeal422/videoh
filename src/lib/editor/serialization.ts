@@ -61,6 +61,7 @@ import {
   lutGridByteLength,
 } from './lut'
 import { sanitizeSequenceRangeField } from './sequence-range'
+import { sanitizeTrackPan } from './audio-mixer'
 import { applyMarkerPatch, isMarkerColor } from './markers'
 import {
   isValidContentHash,
@@ -126,11 +127,11 @@ import type {
  * project font library and shape clips (0.25.0); v8 added track groups and the
  * brand kit (0.26.0); v9 added the static stretch pair (0.29.5); v10 added the
  * root sequence In/Out range (0.33.0); v11 added flat media folders and pinned
- * assets (0.34.0). The loader accepts every version from 1 up to the current
- * one, so older files load with the newer features absent; only files from a
- * NEWER app version are refused.
+ * assets (0.34.0); v12 added audio-track gain and pan (0.35.0). The loader
+ * accepts every version from 1 up to the current one, so older files load with
+ * the newer features absent; only files from a NEWER app version are refused.
  */
-export const SERIALIZATION_VERSION = 11
+export const SERIALIZATION_VERSION = 12
 export const PROJECT_FILE_EXTENSION = '.veproj.json'
 
 export interface SerializedMedia {
@@ -306,7 +307,7 @@ export function deserializeDoc(data: unknown): {
   const projectMarkers = hydrateMarkers(projectRaw.markers, stats)
   const projectDefaults = hydrateKeyframeDefaults(projectRaw.keyframeDefaults)
   const projectLuts = hydrateLuts(projectRaw.luts)
-  const projectSequences = hydrateSequences(projectRaw.sequences, media, stats)
+  const projectSequences = hydrateSequences(projectRaw.sequences, media, stats, obj.version)
   const projectPresets = hydrateTextPresets(projectRaw.textPresets)
   const projectFonts = hydrateProjectFonts(projectRaw.fonts)
   const projectGroups = hydrateTrackGroups(projectRaw.trackGroups)
@@ -349,7 +350,7 @@ export function deserializeDoc(data: unknown): {
     ...(projectGroups ? { trackGroups: projectGroups } : {}),
     ...(projectBrandKit ? { brandKit: projectBrandKit } : {}),
     ...(projectFolders ? { mediaFolders: projectFolders } : {}),
-    tracks: hydrateTracks(projectRaw.tracks, media, stats),
+    tracks: hydrateTracks(projectRaw.tracks, media, stats, obj.version),
   }
 
   // Group membership is resolved only once every owner track list exists:
@@ -470,11 +471,18 @@ function hydrateSequenceRange(
 }
 
 /** Hydrates a track list (root or a compound sequence). */
-function hydrateTracks(rawTracks: unknown, media: MediaAsset[], stats: HydrationStats): Track[] {
+function hydrateTracks(
+  rawTracks: unknown,
+  media: MediaAsset[],
+  stats: HydrationStats,
+  version: number,
+): Track[] {
   return (Array.isArray(rawTracks) ? (rawTracks as Record<string, unknown>[]) : []).map((t) => {
     const kind = (t.kind === 'audio' || t.kind === 'text' ? t.kind : 'video') as TrackKind
     const rawName = typeof t.name === 'string' ? t.name.trim() : ''
     const name = rawName || 'Track'
+    const gain = version >= 12 && kind === 'audio' ? sanitizeGain(t.gain) : undefined
+    const pan = version >= 12 && kind === 'audio' ? sanitizeTrackPan(t.pan) : undefined
     // 0.18.0 autoName. An explicit false is the only way to pin a custom
     // name; otherwise a name matching `^[VAT]\d+$` is editor-generated and
     // may renumber. Legacy files have no flag, so they take that fallback.
@@ -493,6 +501,8 @@ function hydrateTracks(rawTracks: unknown, media: MediaAsset[], stats: Hydration
       // on a video or text lane hydrates as absent, the same refusal the
       // command layer applies.
       ...(t.solo === true && kind === 'audio' ? { solo: true as const } : {}),
+      ...(gain !== undefined && gain !== 1 ? { gain } : {}),
+      ...(pan !== undefined && pan !== 0 ? { pan } : {}),
       ...(t.locked === true ? { locked: true as const } : {}),
       ...(typeof t.groupId === 'string' && t.groupId ? { groupId: t.groupId } : {}),
       clips: (Array.isArray(t.clips) ? (t.clips as Record<string, unknown>[]) : []).flatMap((c) => {
@@ -534,6 +544,7 @@ function hydrateSequences(
   raw: unknown,
   media: MediaAsset[],
   stats: HydrationStats,
+  version: number,
 ): Sequence[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const sequences: Sequence[] = []
@@ -545,7 +556,7 @@ function hydrateSequences(
       // empty or blank one; a missing id still regenerates.
       id: typeof s.id === 'string' ? s.id : `seq_${Math.random().toString(36).slice(2)}`,
       name: hydrateSequenceName(s.name),
-      tracks: hydrateTracks(s.tracks, media, stats),
+      tracks: hydrateTracks(s.tracks, media, stats, version),
     })
   }
   return sequences.length > 0 ? sequences : undefined

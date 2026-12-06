@@ -175,3 +175,24 @@ describe('autosave', () => {
     expect(restore!.warnings).toEqual([expect.stringContaining('24-hour')])
   })
 })
+
+describe('autosave track mix (0.35.0)', () => {
+  it('restores track gain and pan through the autosave slot', async () => {
+    const { initAutosave, readValidAutosave } = await import('../persistence')
+    const unsubscribe = initAutosave()
+    try {
+      const audio = useEditorStore
+        .getState()
+        .doc.project.tracks.find((track) => track.kind === 'audio')!
+      useEditorStore.getState().apply({ type: 'setTrackGain', trackId: audio.id, gain: 0.5 })
+      useEditorStore.getState().apply({ type: 'setTrackPan', trackId: audio.id, pan: -0.25 })
+      await vi.advanceTimersByTimeAsync(1000)
+      const saved = readValidAutosave()
+      expect(saved).not.toBeNull()
+      const restored = saved!.doc.project.tracks.find((track) => track.id === audio.id)!
+      expect(restored).toMatchObject({ gain: 0.5, pan: -0.25 })
+    } finally {
+      unsubscribe()
+    }
+  })
+})

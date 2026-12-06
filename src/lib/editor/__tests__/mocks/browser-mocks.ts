@@ -97,6 +97,17 @@ export class FakeStereoPannerNode extends FakeAudioNode {
   pan = new FakeAudioParam()
 }
 
+export class FakeChannelSplitterNode extends FakeAudioNode {}
+
+export class FakeAnalyserNode extends FakeAudioNode {
+  fftSize = 2048
+  samples = new Float32Array(2048)
+  getFloatTimeDomainData(array: Float32Array): void {
+    array.fill(0)
+    array.set(this.samples.subarray(0, Math.min(array.length, this.samples.length)))
+  }
+}
+
 class FakeStreamDest {
   stream = {
     tracks: [new FakeMediaStreamTrack('audio')],
@@ -318,6 +329,12 @@ export class FakeAudioContext {
     const node = new FakeStereoPannerNode()
     this.shapingNodes.push(node)
     return node
+  }
+  createAnalyser(): FakeAnalyserNode {
+    return new FakeAnalyserNode()
+  }
+  createChannelSplitter(): FakeChannelSplitterNode {
+    return new FakeChannelSplitterNode()
   }
   createMediaElementSource(el: HTMLMediaElement): FakeMediaElementSourceNode {
     this.elementSources.push(el)
@@ -601,6 +618,7 @@ export function installBrowserMocks(): MockHarness {
   capturePrototype(HTMLCanvasElement.prototype, 'getContext')
 
   vi.stubGlobal('AudioContext', FakeAudioContext)
+  vi.stubGlobal('AnalyserNode', FakeAnalyserNode)
   vi.stubGlobal('MediaStream', FakeMediaStream)
   // Radix primitives (Select, Slider) measure elements via ResizeObserver;
   // jsdom has none, so the harness installs a no-op observer.

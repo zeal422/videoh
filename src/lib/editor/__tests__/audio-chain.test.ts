@@ -3,14 +3,20 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { EQ_HIGH_HZ, EQ_LOW_HZ, EQ_MID_HZ } from '../constants'
-import { createClip } from '../factories'
-import { buildAudioChain } from '../playback/audio-chain'
+import { createClip, createTrack } from '../factories'
+import {
+  applyTrackBus,
+  buildAudioChain,
+  buildTrackBus,
+  panAvailableFor,
+} from '../playback/audio-chain'
 import type { Clip } from '../types'
 import {
   FakeAudioContext,
   FakeAudioNode,
   FakeBiquadFilterNode,
   FakeDynamicsCompressorNode,
+  FakeGainNode,
   FakeStereoPannerNode,
 } from './mocks/browser-mocks'
 
@@ -205,5 +211,33 @@ describe('context without a stereo panner (0.31.x)', () => {
     expect(comp).toBeInstanceOf(FakeDynamicsCompressorNode)
     expect(source.connections).toEqual([comp])
     expect(chain.head).toBe(comp)
+
+    const supported = new FakeAudioContext()
+    expect(panAvailableFor(supported, undefined)).toBe(true)
+    expect(panAvailableFor(supported, {})).toBe(false)
+    const destination = new FakeAudioNode()
+    const busTrack = createTrack('audio', 1, { id: 'audio', gain: 0.5, pan: -0.25 })
+    const bus = buildTrackBus(
+      supported as unknown as BaseAudioContext,
+      busTrack,
+      destination as unknown as AudioNode,
+      true,
+    )
+    expect(bus.input.gain.value).toBe(0.5)
+    expect((bus.panner as unknown as FakeStereoPannerNode).pan.value).toBe(-0.25)
+    expect((bus.head as unknown as FakeAudioNode).connections).toContain(destination)
+    applyTrackBus(bus, createTrack('audio', 1, { id: 'audio', gain: 1, pan: 0.5 }))
+    expect(bus.input.gain.value).toBe(1)
+    expect((bus.panner as unknown as FakeStereoPannerNode).pan.value).toBe(0.5)
+    const noPanBus = buildTrackBus(
+      supported as unknown as BaseAudioContext,
+      busTrack,
+      destination as unknown as AudioNode,
+      false,
+    )
+    expect(noPanBus.panner).toBeNull()
+    expect(noPanBus.pannerAvailable).toBe(false)
+    applyTrackBus(noPanBus, createTrack('audio', 1, { id: 'audio', gain: 0.75 }))
+    expect(noPanBus.input.gain.value).toBe(0.75)
   })
 })

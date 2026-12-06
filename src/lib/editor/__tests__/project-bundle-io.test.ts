@@ -790,6 +790,20 @@ describe('bundle import (0.28.0)', () => {
     })
   })
 
+  it('round-trips track gain and pan through a bundle', async () => {
+    const asset = await videoAsset()
+    const doc = bundleDoc([asset])
+    const audio = doc.project.tracks.find((track) => track.kind === 'audio')!
+    audio.gain = 0.5
+    audio.pan = -0.25
+    const outcome = await openBundleFile(await bundleFile(doc))
+    expect(outcome.status).toBe('opened')
+    const restored = useEditorStore
+      .getState()
+      .doc.project.tracks.find((track) => track.id === audio.id)!
+    expect(restored).toMatchObject({ gain: 0.5, pan: -0.25 })
+  })
+
   it('imports a font whose display name has no file extension', async () => {
     const font = { ...(await fontFont()), name: 'Brand Font' }
     await writeMediaFile(PROJECT, font.contentHash, new File([FONT_BYTES], 'Brand.woff2'), 'fonts')

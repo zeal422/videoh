@@ -6642,3 +6642,122 @@ describe('setSequenceRange (0.33.0)', () => {
     expect(doc.project.sequenceOut).toBeUndefined()
   })
 })
+
+describe('track mix commands (0.35.0)', () => {
+  it('sets, clamps, and clears track gain and pan on audio lanes only', () => {
+    const { doc } = makeDoc()
+    const audio = audioTrack(doc)
+    const video = videoTrack(doc)
+    const loud = applyCommand(doc, { type: 'setTrackGain', trackId: audio.id, gain: 0.5 })
+    expect(audioTrack(loud).gain).toBe(0.5)
+    const clamped = applyCommand(loud, { type: 'setTrackGain', trackId: audio.id, gain: 9 })
+    expect(audioTrack(clamped).gain).toBe(2)
+    const pan = applyCommand(clamped, { type: 'setTrackPan', trackId: audio.id, pan: -0.4 })
+    expect(audioTrack(pan).pan).toBe(-0.4)
+    const centered = applyCommand(pan, { type: 'setTrackPan', trackId: audio.id, pan: 0 })
+    expect(audioTrack(centered).pan).toBeUndefined()
+    const unity = applyCommand(centered, { type: 'setTrackGain', trackId: audio.id, gain: 1 })
+    expect(audioTrack(unity).gain).toBeUndefined()
+    expect(() => applyCommand(doc, { type: 'setTrackGain', trackId: video.id, gain: 0.5 })).toThrow(
+      EditorCommandError,
+    )
+    expect(() => applyCommand(doc, { type: 'setTrackPan', trackId: video.id, pan: 0.5 })).toThrow(
+      EditorCommandError,
+    )
+    expect(() =>
+      applyCommand(doc, { type: 'setTrackGain', trackId: audio.id, gain: Number.NaN }),
+    ).toThrow(EditorCommandError)
+    const locked = structuredClone(doc)
+    audioTrack(locked).locked = true
+    expect(
+      audioTrack(applyCommand(locked, { type: 'setTrackGain', trackId: audio.id, gain: 0.5 })).gain,
+    ).toBe(0.5)
+    expect(
+      audioTrack(applyCommand(locked, { type: 'setTrackPan', trackId: audio.id, pan: 0.25 })).pan,
+    ).toBe(0.25)
+  })
+
+  it('sanitizes every supplied sequence lane mix at the addSequence boundary', () => {
+    const { doc } = makeDoc()
+    const sequence: Sequence = {
+      id: 'seq_mix',
+      name: 'Mix',
+      tracks: [
+        {
+          id: 'seq_audio',
+          kind: 'audio',
+          name: 'A1',
+          gain: Number.NaN,
+          pan: 9,
+          clips: [],
+        },
+        {
+          id: 'seq_video',
+          kind: 'video',
+          name: 'V1',
+          gain: 0.5,
+          pan: -0.5,
+          clips: [],
+        },
+      ],
+    }
+    const next = applyCommand(doc, { type: 'addSequence', sequence })
+    const stored = next.project.sequences!.find((s) => s.id === 'seq_mix')!
+    expect(stored.tracks[0]).toMatchObject({ kind: 'audio', pan: 1 })
+    expect(stored.tracks[0].gain).toBeUndefined()
+    expect(stored.tracks[1].gain).toBeUndefined()
+    expect(stored.tracks[1].pan).toBeUndefined()
+
+    const valid = applyCommand(doc, {
+      type: 'addSequence',
+      sequence: {
+        ...sequence,
+        id: 'seq_mix_valid',
+        tracks: [
+          { id: 'seq_audio_valid', kind: 'audio', name: 'A1', gain: 0.5, pan: -0.25, clips: [] },
+        ],
+      },
+    })
+    expect(valid.project.sequences![0].tracks[0]).toMatchObject({ gain: 0.5, pan: -0.25 })
+  })
+
+  it('copies gain, pan, and mute into a compound, omitting defaults and solo', () => {
+    const { doc, audioAsset } = makeDoc()
+    const audio = audioTrack(doc)
+    let next = applyCommand(doc, {
+      type: 'addClip',
+      trackId: audio.id,
+      clip: { id: 'audio_src', mediaId: audioAsset.id, start: 0, duration: 2, inPoint: 0 },
+    })
+    next = applyCommand(next, { type: 'setTrackGain', trackId: audio.id, gain: 0.5 })
+    next = applyCommand(next, { type: 'setTrackPan', trackId: audio.id, pan: -0.25 })
+    next = applyCommand(next, { type: 'toggleTrackMute', trackId: audio.id })
+    next = applyCommand(next, { type: 'setTrackSolo', trackId: audio.id, solo: true })
+    next.project.tracks.push(createTrack('audio', 2, { id: 'other_audio', solo: true }))
+    const destination = videoTrack(next)
+    next = applyCommand(next, {
+      type: 'createCompoundClip',
+      clipIds: ['audio_src'],
+      trackId: destination.id,
+    })
+    const compound = next.project.sequences![0].tracks[0]
+    expect(compound).toMatchObject({ kind: 'audio', gain: 0.5, pan: -0.25, muted: true })
+    expect(compound.solo).toBeUndefined()
+
+    const omitted = applyCommand(doc, {
+      type: 'addClip',
+      trackId: audio.id,
+      clip: { id: 'audio_default', mediaId: audioAsset.id, start: 0, duration: 2, inPoint: 0 },
+    })
+    audioTrack(omitted).gain = 1
+    audioTrack(omitted).pan = 0
+    const withCompound = applyCommand(omitted, {
+      type: 'createCompoundClip',
+      clipIds: ['audio_default'],
+      trackId: videoTrack(omitted).id,
+    })
+    const fresh = withCompound.project.sequences![0].tracks[0]
+    expect(fresh.gain).toBeUndefined()
+    expect(fresh.pan).toBeUndefined()
+  })
+})

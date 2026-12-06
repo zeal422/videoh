@@ -10,7 +10,14 @@ import {
   sourceTimeAt,
 } from '../factories'
 import { blendPartnerTime, blendWeight } from '../frame-blend'
-import { buildAudioChain } from './audio-chain'
+import {
+  applyTrackBus,
+  buildAudioChain,
+  buildTrackBus,
+  panAvailableFor,
+  type TrackBusChain,
+} from './audio-chain'
+import { trackPathGain, trackPathKey } from '../audio-mixer'
 import { KEYFRAME_TIMEOUT_MS, SPEED_MAX, SPEED_MIN } from '../constants'
 import { crossfadeFactor } from '../transition'
 import { hasLinkedAudioTwin, linkGroupChangesRate } from '../links'
@@ -84,6 +91,59 @@ export interface MediaErrorInfo {
   terminal: boolean
   /** True for an audio-only mute; the preview shows a toast, not the overlay. */
   audioOnly?: boolean
+}
+
+export type MixerMeterStatus = 'ready' | 'starting' | 'no-web-audio' | 'detached'
+
+export interface StereoPeak {
+  left: number
+  right: number
+}
+
+export interface MixerLevels {
+  status: MixerMeterStatus
+  panAvailable: boolean
+  metersAvailable: boolean
+  master: StereoPeak
+  tracks: Record<string, StereoPeak>
+}
+
+interface TrackBus extends TrackBusChain {
+  key: string
+  path: readonly Track[]
+  splitter: ChannelSplitterNode | null
+  left: AnalyserNode | null
+  right: AnalyserNode | null
+}
+
+function trackPath(track: Track, ancestors: readonly { track: Track }[]): Track[] {
+  return [track, ...ancestors.map((ancestor) => ancestor.track).reverse()]
+}
+
+function analyserSupportedByPlatform(): boolean {
+  return typeof AnalyserNode !== 'undefined'
+}
+
+function readPeak(analyser: AnalyserNode, buffer: Float32Array<ArrayBuffer>): number {
+  if (buffer.length !== analyser.fftSize) buffer = new Float32Array(analyser.fftSize)
+  analyser.getFloatTimeDomainData(buffer)
+  let peak = 0
+  for (const value of buffer) {
+    const abs = Math.abs(value)
+    if (abs > peak) peak = abs
+  }
+  return Math.min(1, peak)
+}
+
+function readStereoPeak(
+  left: AnalyserNode,
+  right: AnalyserNode,
+  bufferFor: (analyser: AnalyserNode) => Float32Array<ArrayBuffer>,
+): StereoPeak {
+  return {
+    left: readPeak(left, bufferFor(left)),
+    right: readPeak(right, bufferFor(right)),
+  }
 }
 
 interface RecoveryState {
@@ -298,17 +358,32 @@ export class PlaybackCore {
 
   private audio: AudioContext | null = null
   private masterGain: GainNode | null = null
+  private masterAnalyser: AnalyserNode | null = null
+  private masterSplitter: ChannelSplitterNode | null = null
+  private masterLeftAnalyser: AnalyserNode | null = null
+  private masterRightAnalyser: AnalyserNode | null = null
   private streamDest: MediaStreamAudioDestinationNode | null = null
+  private audioAttempted = false
+  private audioFailed = false
+  private trackBuses = new Map<string, TrackBus>()
+  private meterBuffer: Float32Array<ArrayBuffer> = new Float32Array(0)
   /**
-   * Per-clip gain node plus the shaping signature it was built for. EQ,
-   * compressor and pan bake their settings into the node chain, so an edit
-   * after the chain exists rebuilds it (see `applyGain`). `el` records the
-   * element the chain was built from: a relink swaps the element under the
-   * same clip id and signature, and the chain must follow it.
+   * Per-clip gain node plus the shaping and track-path signatures it was built
+   * for. EQ, compressor and clip pan bake into the shaping chain; the track
+   * path selects the shared bus. `el` records the element the chain was built
+   * from: a relink swaps the element under the same clip id and signature, and
+   * the chain must follow it.
    */
   private clipGains = new Map<
     string,
-    { gain: GainNode; sig: string; nodes: AudioNode[]; el: HTMLMediaElement }
+    {
+      gain: GainNode
+      sig: string
+      trackSig: string
+      nodes: AudioNode[]
+      el: HTMLMediaElement
+      busKey: string | null
+    }
   >()
   private masterVolume = 1
 
@@ -742,6 +817,49 @@ export class PlaybackCore {
    */
   noteDocChanged(doc: Doc): void {
     this.releaseMissingClips(doc)
+    this.pruneTrackBuses(this.activeBusKeys(doc))
+  }
+
+  /** Every audio suffix currently reachable from the open sequence. */
+  private activeBusKeys(doc: Doc): Set<string> {
+    const keys = new Set<string>()
+    for (const { track, ancestors } of this.activeClipList(doc)) {
+      const path = trackPath(track, ancestors)
+      for (let i = 0; i < path.length; i += 1) {
+        if (path[i]?.kind === 'audio') keys.add(trackPathKey(path.slice(i)))
+      }
+    }
+    return keys
+  }
+
+  private pruneTrackBuses(active: ReadonlySet<string>): void {
+    for (const [key, bus] of this.trackBuses) {
+      if (active.has(key)) continue
+      this.disposeTrackBus(bus)
+      this.trackBuses.delete(key)
+      this.clearClipGainsForBus(key)
+    }
+  }
+
+  private disposeTrackBus(bus: TrackBus): void {
+    for (const node of bus.nodes) {
+      try {
+        node.disconnect()
+      } catch {
+        // already detached
+      }
+    }
+    try {
+      bus.splitter?.disconnect()
+    } catch {
+      // already detached
+    }
+    try {
+      bus.left?.disconnect()
+      bus.right?.disconnect()
+    } catch {
+      // already detached
+    }
   }
 
   /** One paused/playing reseek after a retry, without seeking twice. */
@@ -800,6 +918,153 @@ export class PlaybackCore {
     if (this.masterGain && this.audio) {
       this.masterGain.gain.setTargetAtTime(this.masterVolume, this.audio.currentTime, 0.02)
     }
+  }
+
+  /** Post-fader peak levels for the open mixer tab. */
+  getMixerLevels(): MixerLevels {
+    const status: MixerMeterStatus =
+      !this.audioAttempted && !this.audioFailed
+        ? typeof AudioContext === 'undefined' &&
+          typeof (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext ===
+            'undefined'
+          ? 'no-web-audio'
+          : 'starting'
+        : this.audioFailed || !this.audio
+          ? 'no-web-audio'
+          : this.audio.state !== 'running'
+            ? 'starting'
+            : 'ready'
+    const tracks: Record<string, StereoPeak> = {}
+    for (const bus of this.trackBuses.values()) {
+      if (!bus.left || !bus.right) continue
+      tracks[bus.path[0]!.id] = readStereoPeak(bus.left, bus.right, (analyser) =>
+        this.meterBufferFor(analyser),
+      )
+    }
+    const master =
+      this.masterLeftAnalyser && this.masterRightAnalyser
+        ? readStereoPeak(this.masterLeftAnalyser, this.masterRightAnalyser, (analyser) =>
+            this.meterBufferFor(analyser),
+          )
+        : { left: 0, right: 0 }
+    return {
+      status,
+      panAvailable:
+        status !== 'no-web-audio' &&
+        panAvailableFor(
+          this.audio ?? (typeof AudioContext !== 'undefined' ? AudioContext : undefined) ?? {},
+          typeof OfflineAudioContext !== 'undefined' ? OfflineAudioContext : undefined,
+        ),
+      metersAvailable:
+        status !== 'no-web-audio' &&
+        (this.masterLeftAnalyser !== null || analyserSupportedByPlatform()),
+      master,
+      tracks,
+    }
+  }
+
+  private meterBufferFor(analyser: AnalyserNode): Float32Array<ArrayBuffer> {
+    if (this.meterBuffer.length !== analyser.fftSize) {
+      this.meterBuffer = new Float32Array(analyser.fftSize)
+    }
+    return this.meterBuffer
+  }
+
+  private clearClipGains(): void {
+    for (const entry of this.clipGains.values()) {
+      for (const node of entry.nodes) {
+        try {
+          node.disconnect()
+        } catch {
+          // already detached
+        }
+      }
+      try {
+        entry.gain.disconnect()
+      } catch {
+        // already detached
+      }
+      if (this.audio) {
+        try {
+          this.pool.getSourceNode(entry.el, this.audio).disconnect()
+        } catch {
+          // already detached
+        }
+      }
+    }
+    this.clipGains.clear()
+  }
+
+  private clearClipGainsForBus(busKey: string): void {
+    for (const [clipId, entry] of this.clipGains) {
+      if (entry.busKey !== busKey) continue
+      for (const node of entry.nodes) {
+        try {
+          node.disconnect()
+        } catch {
+          // already detached
+        }
+      }
+      try {
+        entry.gain.disconnect()
+      } catch {
+        // already detached
+      }
+      if (this.audio) {
+        try {
+          this.pool.getSourceNode(entry.el, this.audio).disconnect()
+        } catch {
+          // already detached
+        }
+      }
+      this.clipGains.delete(clipId)
+    }
+  }
+
+  private clearTrackBuses(): void {
+    for (const bus of this.trackBuses.values()) this.disposeTrackBus(bus)
+    this.trackBuses.clear()
+  }
+
+  /** Lazily builds the sum bus for one audio suffix of a clip's path. */
+  private trackBus(path: readonly Track[]): TrackBus | null {
+    if (!this.audio || !this.masterGain || path[0]?.kind !== 'audio') return null
+    const key = trackPathKey(path)
+    const existing = this.trackBuses.get(key)
+    if (existing) {
+      applyTrackBus(existing, path[0])
+      if (path[1]?.kind === 'audio') this.trackBus(path.slice(1))
+      return existing
+    }
+    const parent = path[1]?.kind === 'audio' ? this.trackBus(path.slice(1)) : null
+    const panAvailable = panAvailableFor(
+      this.audio,
+      typeof OfflineAudioContext !== 'undefined' ? OfflineAudioContext : undefined,
+    )
+    const chain = buildTrackBus(this.audio, path[0], parent?.input ?? this.masterGain, panAvailable)
+    let splitter: ChannelSplitterNode | null = null
+    let left: AnalyserNode | null = null
+    let right: AnalyserNode | null = null
+    {
+      splitter = this.audio.createChannelSplitter(2)
+      left = this.audio.createAnalyser()
+      right = this.audio.createAnalyser()
+      left.fftSize = 1024
+      right.fftSize = 1024
+      chain.head.connect(splitter)
+      splitter.connect(left, 0)
+      splitter.connect(right, 1)
+    }
+    const bus: TrackBus = {
+      ...chain,
+      key,
+      path,
+      splitter,
+      left,
+      right,
+    }
+    this.trackBuses.set(key, bus)
+    return bus
   }
 
   /** Syncs canvas size with (possibly changed) project settings. */
@@ -920,6 +1185,8 @@ export class PlaybackCore {
     this.scrubFallback.clear()
     this.imageCache.clear()
     this.setScrubRecovering(false)
+    this.clearClipGains()
+    this.clearTrackBuses()
     this.opts.onMediaError?.(null)
   }
 
@@ -1816,11 +2083,18 @@ export class PlaybackCore {
     this.scrubAssets.clear()
     this.scrubFallback.clear()
     if (this.audio) {
+      this.clearClipGains()
+      this.clearTrackBuses()
       void this.audio.close().catch(() => undefined)
       this.audio = null
       this.masterGain = null
+      this.masterAnalyser = null
+      this.masterSplitter = null
+      this.masterLeftAnalyser = null
+      this.masterRightAnalyser = null
       this.streamDest = null
-      this.clipGains.clear()
+      this.audioAttempted = false
+      this.audioFailed = false
     }
   }
 
@@ -1828,20 +2102,43 @@ export class PlaybackCore {
 
   private ensureAudio(): void {
     if (this.audio) return
+    this.audioAttempted = true
     try {
       const Ctor: typeof AudioContext | undefined =
         typeof AudioContext !== 'undefined'
           ? AudioContext
           : (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-      if (!Ctor) return
+      if (!Ctor) {
+        this.audioFailed = true
+        return
+      }
       this.audio = new Ctor()
       this.masterGain = this.audio.createGain()
       this.masterGain.gain.value = this.masterVolume
-      this.masterGain.connect(this.audio.destination)
+      this.masterAnalyser = this.audio.createAnalyser()
+      this.masterAnalyser.fftSize = 1024
+      this.masterGain.connect(this.masterAnalyser)
+      this.masterAnalyser.connect(this.audio.destination)
+      this.masterSplitter = this.audio.createChannelSplitter(2)
+      this.masterLeftAnalyser = this.audio.createAnalyser()
+      this.masterRightAnalyser = this.audio.createAnalyser()
+      this.masterLeftAnalyser.fftSize = 1024
+      this.masterRightAnalyser.fftSize = 1024
+      this.masterGain.connect(this.masterSplitter)
+      this.masterSplitter.connect(this.masterLeftAnalyser, 0)
+      this.masterSplitter.connect(this.masterRightAnalyser, 1)
       this.streamDest = this.audio.createMediaStreamDestination()
       this.masterGain.connect(this.streamDest)
+      this.audioFailed = false
     } catch {
       this.audio = null // element-volume fallback
+      this.masterGain = null
+      this.masterAnalyser = null
+      this.masterSplitter = null
+      this.masterLeftAnalyser = null
+      this.masterRightAnalyser = null
+      this.audioFailed = true
+      this.trackBuses.clear()
     }
   }
 
@@ -2052,13 +2349,14 @@ export class PlaybackCore {
           applyPlaybackRate(el, clip)
         }
         const gain = this.computeGain(doc, track, clip, t, offset, ancestors, audibleTracks)
-        this.applyGain(clip.id, el, gain, clip)
+        this.applyGain(clip.id, el, gain, clip, trackPath(track, ancestors))
       } else if (!el.paused) {
         el.pause()
         this.endSeek(el)
       }
       this.syncBlendElement(clip, asset, t, active, forceSeek, offset)
     }
+    this.pruneTrackBuses(this.activeBusKeys(doc))
   }
 
   /**
@@ -2378,18 +2676,37 @@ export class PlaybackCore {
     return clamp(gain, 0, 2)
   }
 
-  private applyGain(clipId: string, el: HTMLMediaElement, value: number, clip: Clip): void {
+  /**
+   * Clip output destination: the leaf track bus for an audio lane, the first
+   * enclosing audio lane for embedded video audio, or master when no lane owns
+   * a bus. One clip gain feeds this node, so a track sums all its clips before
+   * the bus gain and pan.
+   */
+  private clipDestination(path: readonly Track[]): { node: AudioNode; busKey: string | null } {
+    const audioIndex = path.findIndex((track) => track.kind === 'audio')
+    if (audioIndex >= 0) {
+      const bus = this.trackBus(path.slice(audioIndex))
+      if (bus) return { node: bus.input, busKey: bus.key }
+    }
+    return { node: this.masterGain ?? this.audio!.destination, busKey: null }
+  }
+
+  private applyGain(
+    clipId: string,
+    el: HTMLMediaElement,
+    value: number,
+    clip: Clip,
+    path: Track[],
+  ): void {
     if (this.audio && this.masterGain) {
       const node = this.pool.getSourceNode(el, this.audio)
       const sig = shapingSignature(clip)
+      const trackSig = trackPathKey(path)
       let entry = this.clipGains.get(clipId)
-      if (entry && (entry.sig !== sig || entry.el !== el)) {
-        // Shaping changed (EQ / compressor / pan edit), or the ELEMENT changed:
-        // a relink gives the asset a new url, `pool.get` swaps the element
-        // under the same clip id, and the cached chain would keep feeding
-        // masterGain from the old element's source node while the compositor
-        // reads the new one. Tear the chain down so the new element (or the
-        // new settings) are audible without restarting playback.
+      if (entry && (entry.sig !== sig || entry.trackSig !== trackSig || entry.el !== el)) {
+        // Shaping, track path, or element changed. A relink swaps the element
+        // under the same clip id, and the old chain would keep feeding the
+        // mixer from the old source while the compositor reads the new one.
         for (const n of entry.nodes) {
           try {
             n.disconnect()
@@ -2398,14 +2715,11 @@ export class PlaybackCore {
           }
         }
         try {
-          entry.gain.disconnect() // the old chain's edge into masterGain
+          entry.gain.disconnect()
         } catch {
           // already detached
         }
         try {
-          // Disconnect the OLD element's source node. Disconnecting `node`
-          // here would tear down the NEW element's source before it is wired
-          // into the replacement chain.
           this.pool.getSourceNode(entry.el, this.audio).disconnect()
         } catch {
           // already detached
@@ -2415,17 +2729,25 @@ export class PlaybackCore {
       }
       if (!entry) {
         const gain = this.audio.createGain()
-        // EQ, denoise, panner, compressor: one shared topology with export.
-        const { head, nodes } = buildAudioChain(this.audio, node, clip)
-        head.connect(gain)
-        gain.connect(this.masterGain)
-        entry = { gain, sig, nodes, el }
+        ;(gain as GainNode & { __clipGain?: true }).__clipGain = true
+        const panAvailable = panAvailableFor(
+          this.audio,
+          typeof OfflineAudioContext !== 'undefined' ? OfflineAudioContext : undefined,
+        )
+        const shaping = buildAudioChain(this.audio, node, clip, panAvailable)
+        const destination = this.clipDestination(path)
+        shaping.head.connect(gain)
+        gain.connect(destination.node)
+        entry = { gain, sig, trackSig, nodes: shaping.nodes, el, busKey: destination.busKey }
         this.clipGains.set(clipId, entry)
+      } else {
+        this.clipDestination(path)
       }
       entry.gain.gain.setTargetAtTime(value, this.audio.currentTime, 0.02)
     } else {
-      // No Web Audio: fall back to element volume (single-digit dB precision).
-      el.volume = clamp(value, 0, 1)
+      // No Web Audio: fold the whole track path into element volume. Pan has
+      // no fallback without Web Audio.
+      el.volume = clamp(value * trackPathGain(path), 0, 1)
     }
   }
 

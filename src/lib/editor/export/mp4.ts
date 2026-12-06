@@ -49,7 +49,8 @@ import {
   paintSoftRectMask,
   paintSpatialMask,
 } from '../playback/compositor'
-import { buildAudioChain } from '../playback/audio-chain'
+import { buildAudioChain, buildTrackBus, panAvailableFor } from '../playback/audio-chain'
+import { isSilentTrackPath } from '../audio-mixer'
 import { applyChromaKeyToRgba, buildMatteMask, parseKeyColor } from '../chroma-key'
 import {
   areBlurSamplesIdentical,
@@ -1023,13 +1024,31 @@ async function scheduleTracks(
   window: { start: number; end: number } = { start: 0, end: Number.POSITIVE_INFINITY },
   /** Counts each source actually started into the graph. */
   onScheduled?: () => void,
+  /** Enclosing lanes, outermost to innermost. */
+  ancestors: readonly Track[] = [],
 ): Promise<void> {
   // Solo + mute for THIS sequence (tracks.ts). The container gate uses the
   // parent's set; the recursive call computes the child's own set, so a
   // nested solo never inherits its parent's state.
   const audibleTracks = audibleTrackIds(tracks)
+  const panAvailable = panAvailableFor(
+    ctx,
+    typeof AudioContext !== 'undefined' ? AudioContext : undefined,
+  )
+  const trackBuses = new Map<string, ReturnType<typeof buildTrackBus>>()
+  const busFor = (track: Track): AudioNode => {
+    if (track.kind !== 'audio') return master
+    let bus = trackBuses.get(track.id)
+    if (!bus) {
+      bus = buildTrackBus(ctx, track, master, panAvailable)
+      trackBuses.set(track.id, bus)
+    }
+    return bus.input
+  }
   for (const track of tracks) {
     for (const clip of track.clips) {
+      const path = [track, ...ancestors.slice().reverse()]
+      if (isSilentTrackPath(path)) continue
       if (clip.sequenceId) {
         const sequence = findSequence(doc, clip.sequenceId)
         if (!sequence) continue
@@ -1067,7 +1086,7 @@ async function scheduleTracks(
           crossfadeFactor(track, clip, window.start - offset),
         )
         containerGain.connect(containerXfade)
-        containerXfade.connect(master)
+        containerXfade.connect(busFor(track))
         await scheduleTracks(
           ctx,
           containerGain,
@@ -1078,6 +1097,7 @@ async function scheduleTracks(
           containerEnd,
           window,
           onScheduled,
+          [...ancestors, track],
         )
         continue
       }
@@ -1141,13 +1161,13 @@ async function scheduleTracks(
         crossfadeFactor(track, clip, window.start - offset),
       )
 
-      // EQ, denoise, panner, compressor: the same builder the preview uses.
-      // Panning therefore precedes both the compressor and the gain stage, and
-      // a malformed doc (a hand-edited file) cannot render two different mixes.
-      const { head } = buildAudioChain(ctx, source, clip)
-      head.connect(gain)
+      // EQ, denoise, clip panner, compressor: the same builder the preview
+      // uses. Track gain and pan live on the shared track bus, after the clip
+      // sum, so a track pans the whole mix rather than every clip separately.
+      const shaping = buildAudioChain(ctx, source, clip, panAvailable)
+      shaping.head.connect(gain)
       gain.connect(xfade)
-      xfade.connect(master)
+      xfade.connect(busFor(track))
 
       const sourceSpan = (visEnd - visStart) * constantRate
       source.start(visStart - window.start, Math.max(0, sourceOffset), sourceSpan)
@@ -1192,10 +1212,17 @@ export function hasAudibleMix(
   doc: Doc,
   range: { start: number; end: number } = { start: 0, end: Number.POSITIVE_INFINITY },
 ): boolean {
-  const scan = (tracks: readonly Track[], offset: number, limitEnd: number): boolean => {
+  const scan = (
+    tracks: readonly Track[],
+    offset: number,
+    limitEnd: number,
+    ancestors: readonly Track[] = [],
+  ): boolean => {
     const audibleTracks = audibleTrackIds(tracks)
-    return tracks.some((track) =>
-      track.clips.some((clip) => {
+    return tracks.some((track) => {
+      const path = [track, ...ancestors.slice().reverse()]
+      if (isSilentTrackPath(path)) return false
+      return track.clips.some((clip) => {
         const startAt = offset + clip.start
         const endAt = Math.min(startAt + clip.duration, limitEnd)
         if (Math.min(endAt, range.end) <= Math.max(startAt, range.start)) return false
@@ -1204,11 +1231,11 @@ export function hasAudibleMix(
           // exactly as scheduleTracks' container gate does.
           if (clip.muted || !audibleTracks.has(track.id)) return false
           const sequence = findSequence(doc, clip.sequenceId)
-          return sequence ? scan(sequence.tracks, startAt, endAt) : false
+          return sequence ? scan(sequence.tracks, startAt, endAt, [...ancestors, track]) : false
         }
         return scheduledAudioSource(doc, track, clip, audibleTracks) !== null
-      }),
-    )
+      })
+    })
   }
   return scan(doc.project.tracks, 0, Number.POSITIVE_INFINITY)
 }

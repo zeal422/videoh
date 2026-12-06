@@ -81,6 +81,7 @@ import { linkedClips } from './links'
 import { lutBudgetMessage, lutLibraryChars } from './lut'
 import { planCloseGaps, planJoinGroup } from './timeline-edit-plan'
 import { sharesSourceWindow } from './slip'
+import { copyTrackMix, sanitizeTrackMix, sanitizeTrackPan } from './audio-mixer'
 import { clipGroupTracks, findLockedTrack, trackLockMessage } from './tracks'
 import { clamp } from './time'
 import {
@@ -96,6 +97,7 @@ import { parseKeyColor } from './chroma-key'
 import {
   isValidContentHash,
   isValidMediaFolderId,
+  sanitizeGain,
   isValidWaveformPeaks,
   sanitizeThumbnail,
 } from './project-validation'
@@ -270,6 +272,8 @@ export type EditorCommand =
   | { type: 'toggleTrackMute'; trackId: string }
   | { type: 'setTrackSolo'; trackId: string; solo: boolean }
   | { type: 'setTrackLocked'; trackId: string; locked: boolean }
+  | { type: 'setTrackGain'; trackId: string; gain: number }
+  | { type: 'setTrackPan'; trackId: string; pan: number }
   // track groups (0.26.0): one batch command owns each group action
   | { type: 'createTrackGroup'; name: string; trackIds: string[]; groupId?: string }
   | { type: 'renameTrackGroup'; groupId: string; name: string }
@@ -588,6 +592,8 @@ const LOCK_RULES: LockRuleMap = {
   toggleTrackMute: { exempt: true },
   setTrackSolo: { exempt: true },
   setTrackLocked: { exempt: true },
+  setTrackGain: { exempt: true },
+  setTrackPan: { exempt: true },
   setTrackVisible: { exempt: true },
   // Track groups are metadata controls: creating, naming, moving membership,
   // and writing member flags never move or trim a clip, and the user must be
@@ -1067,6 +1073,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       claim(sequence.id, 'Sequence')
       for (const track of sequence.tracks) {
         claim(track.id, 'Track')
+        sanitizeTrackMix(track)
         for (const clip of track.clips) {
           claim(clip.id, 'Clip')
           // The payload crosses the same boundary `addClip` guards: a shape or
@@ -1195,7 +1202,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
         if (clips.length === 0) continue
         const freshId = freshTrackByOld.get(track.id)
         if (!freshId) continue
-        seqTracks.push({
+        const fresh: Track = {
           id: freshId,
           kind: track.kind,
           name: track.name,
@@ -1218,7 +1225,13 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
             }
             return copy
           }),
-        })
+        }
+        // New from selection preserves the lane mix and mute. Solo is
+        // sequence-wide context a selection cannot reproduce, so it is
+        // deliberately not copied.
+        if (track.muted === true) fresh.muted = true
+        copyTrackMix(track, fresh)
+        seqTracks.push(fresh)
       }
       const sequenceId = uid('seq')
       const sequences = doc.project.sequences ?? (doc.project.sequences = [])
@@ -1349,6 +1362,30 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
         throw new EditorCommandError('Track lock must be a boolean')
       }
       track.locked = command.locked
+      return
+    }
+
+    case 'setTrackGain': {
+      const track = requireTrack(doc, command.trackId)
+      if (track.kind !== 'audio') {
+        throw new EditorCommandError('Track gain is only available on audio tracks')
+      }
+      const gain = sanitizeGain(command.gain)
+      if (gain === undefined) throw new EditorCommandError('Track gain must be finite')
+      if (gain === 1) delete track.gain
+      else track.gain = gain
+      return
+    }
+
+    case 'setTrackPan': {
+      const track = requireTrack(doc, command.trackId)
+      if (track.kind !== 'audio') {
+        throw new EditorCommandError('Track pan is only available on audio tracks')
+      }
+      const pan = sanitizeTrackPan(command.pan)
+      if (pan === undefined) throw new EditorCommandError('Track pan must be finite')
+      if (pan === 0) delete track.pan
+      else track.pan = pan
       return
     }
 

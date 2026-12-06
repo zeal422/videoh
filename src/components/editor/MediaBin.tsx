@@ -33,6 +33,7 @@ import { MediaFoldersDialog } from '@/components/editor/MediaFoldersDialog'
 import { ProjectItemsPanel } from '@/components/editor/ProjectItemsPanel'
 import { SequenceBrowser } from '@/components/editor/SequenceBrowser'
 import { CaptionsPanel } from '@/components/editor/CaptionsPanel'
+import { MixerPanel } from '@/components/editor/MixerPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { StorageDialog } from '@/components/editor/StorageDialog'
@@ -213,11 +214,19 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
   const mediaTabRef = useRef<HTMLButtonElement>(null)
   const projectTabRef = useRef<HTMLButtonElement>(null)
   const captionsTabRef = useRef<HTMLButtonElement>(null)
+  const mixerTabRef = useRef<HTMLButtonElement>(null)
   const libraryTab = useWorkspaceStore((s) => s.libraryTab)
   const setLibraryTab = useWorkspaceStore((s) => s.setLibraryTab)
 
   const focusTab = (next: LibraryTab) => {
-    const ref = next === 'media' ? mediaTabRef : next === 'project' ? projectTabRef : captionsTabRef
+    const ref =
+      next === 'media'
+        ? mediaTabRef
+        : next === 'project'
+          ? projectTabRef
+          : next === 'captions'
+            ? captionsTabRef
+            : mixerTabRef
     ref.current?.focus()
   }
 
@@ -236,7 +245,7 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
     }
     if (e.key === 'End') {
       e.preventDefault()
-      activateTab('captions', true)
+      activateTab('mixer', true)
       return
     }
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
@@ -313,6 +322,21 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
           onClick={() => activateTab('captions')}
         >
           Captions
+        </Button>
+        <Button
+          ref={mixerTabRef}
+          type="button"
+          role="tab"
+          id="media-bin-tab-mixer"
+          aria-selected={libraryTab === 'mixer'}
+          aria-controls="media-bin-panel-mixer"
+          tabIndex={libraryTab === 'mixer' ? 0 : -1}
+          size="sm"
+          variant={libraryTab === 'mixer' ? 'secondary' : 'ghost'}
+          className="h-7 shrink-0 px-2 text-xs"
+          onClick={() => activateTab('mixer')}
+        >
+          Mixer
         </Button>
       </div>
 
@@ -614,6 +638,16 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
         <div id="panel-captions" className="flex min-h-0 min-w-0 flex-1 flex-col">
           <CaptionsPanel />
         </div>
+      </div>
+
+      <div
+        role="tabpanel"
+        id="media-bin-panel-mixer"
+        aria-labelledby="media-bin-tab-mixer"
+        hidden={libraryTab !== 'mixer'}
+        className={cn('min-h-0 flex-1 flex-col', libraryTab === 'mixer' ? 'flex' : 'hidden')}
+      >
+        {libraryTab === 'mixer' ? <MixerPanel /> : null}
       </div>
     </aside>
   )

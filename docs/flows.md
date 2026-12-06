@@ -28,6 +28,13 @@ Stable hooks used across flows and tests:
   (with `data-invalid`)
 - `[data-testid^="placement-mode-"]` (the sticky Place / Insert / Overwrite toolbar control),
   `aria-pressed` mirrors the active mode
+- Mixer hooks: `[data-testid="mixer-panel"]`, `[data-testid="mixer-strip-<id>"]`,
+  `[data-testid="mixer-fader-<id>"]`, `[data-testid="mixer-pan-<id>"]`,
+  `[data-testid="mixer-meter-<id>"]`, `[data-testid="mixer-meter-value-<id>"]`,
+  `[data-testid="mixer-mute-<id>"]`, `[data-testid="mixer-solo-<id>"]`,
+  `[data-testid="mixer-master-fader"]`, `[data-testid="mixer-master-meter"]`,
+  `[data-testid="mixer-master-meter-value"]`, `[data-testid="mixer-pan-unavailable-<id>"]`,
+  and `[data-testid="mixer-status"]`
 - Drag payloads `application/x-media-id` and `application/x-media-kind-<kind>`
 
 ## Public entry and editor boot
@@ -84,7 +91,7 @@ Stable hooks used across flows and tests:
   `role="alert"` errors. Folder names are trimmed, 1..80 characters, and unique case-insensitively.
 - Query state resets on `projectEpoch` (including a same-id reinstall) and when the selected folder id
   disappears. Only `Project.mediaFolders` and the per-asset `folderId`/`favorite` persist, in project
-  format v11. Filtering never clears the Source monitor's selection.
+  format v12. Filtering never clears the Source monitor's selection.
 
 ## Filmstrips
 
@@ -348,7 +355,10 @@ Stable hooks used across flows and tests:
 - Storage stays linear. The display domain runs from -60 dB to +6 dB, a gain at or below -60 dB plots
   at the floor and reads `-inf dB`, and rounding happens only in the formatter. The preview mixer and
   the export schedule still read `animatedValue(clip, 'volume', local)`, so an edit changes the same
-  curve the engines play.
+  curve the engines play. Track gain and pan are applied to the summed
+  audio-lane bus, after every clip on that lane and after child compound buses feed their container.
+  Preview and export share that bus geometry, so panning cannot differ between them. A zero-gain
+  lane skips the path in both engines and the offline audio gate.
 
 ## Keyframe Pen
 
@@ -907,8 +917,8 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
 
 ## Save, load, autosave, restore
 
-- **Save (`Ctrl+S`)** serializes to `.veproj.json` (version 11; versions 1 to 10 still load, and a v11
-  file needs this build), including the media content hashes, the flat media folders and per-asset
+- **Save (`Ctrl+S`)** serializes to `.veproj.json` (version 12; versions 1 to 11 still load, and a
+  v12 file needs this build), including the media content hashes, the flat media folders and per-asset
   folder/favorite fields, the project font library, track groups, the brand kit, shape clips, the root
   sequence In/Out range, and the static stretch pair (clamped 0.1..4, absent at 1), writes a claim shard for every hash the snapshot references, and downloads the file. A
   refused claim downloads nothing: a copy is never written with unclaimed media. Object URLs are
@@ -1402,6 +1412,26 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
   clamped, and omitted at 1. Project format v9 and later persists them; v1..v8 load with stretch 1.
 - The visible handle is a 5px CSS radius and the hit target 12px (10/24px diameters), measured from
   the canvas CSS scale; an unmeasured rect uses the project-relative fallback.
+
+## Audio mixer (0.35.0)
+
+- The Media panel has a fourth Mixer tab. It lists the active sequence's audio tracks, one
+  full-height strip per lane, plus a fixed master strip. Each channel has a vertical dB fader with
+  a scale, a pan control, mute and solo buttons, a stereo L/R post-fader meter, and a text readout.
+  The master fader writes the session-only store volume shared with the Program Monitor; it is not
+  in the Doc or export.
+- Track audio is summed by a shared bus before gain and pan. A compound's child track buses feed
+  its container, then the owning lane bus, so panning happens after the sum at every level. The
+  preview and MP4 mix use the same bus geometry.
+- A fader or pan drag is one `beginTransient`/`applyTransient` gesture and one undo entry. A keyboard
+  step commits one entry. Mute and solo use the existing track commands. The track-mix commands are
+  exempt from `LOCK_RULES` like mute and solo.
+- The panel mounts only while the tab is active; unmounting stops the RAF meter loop and cancels a
+  slider transient. With no preview controller the panel synthesizes `detached` and keeps pan
+  available when both `AudioContext` and `OfflineAudioContext` support panners. A missing panner
+  disables pan and shows the labelled note; preview and export both omit the pan stage. The empty
+  state wins when the sequence has no audio tracks. `getMixerLevels` reports `ready`, `starting`,
+  `no-web-audio`, or `detached` and separately reports pan/meter capability and stereo peaks.
 
 ## Audio mute recovery (0.29.5)
 

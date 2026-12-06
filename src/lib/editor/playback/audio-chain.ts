@@ -1,6 +1,7 @@
 import { EQ_DB_MAX, EQ_DB_MIN, EQ_HIGH_HZ, EQ_LOW_HZ, EQ_MID_HZ } from '../constants'
+import { supportsStereoPanner, trackGain, trackPan } from '../audio-mixer'
 import { clamp } from '../time'
-import type { Clip } from '../types'
+import type { Clip, Track } from '../types'
 import { denoiseFilters } from './denoise'
 
 /**
@@ -36,7 +37,24 @@ function clampAudioValue(value: number, min: number, max: number): number {
   return clamp(value, min, max)
 }
 
-export function buildAudioChain(ctx: BaseAudioContext, source: AudioNode, clip: Clip): AudioChain {
+/**
+ * Preview and export must agree about panning. When both context constructors
+ * are present, both must expose `createStereoPanner`; if the counterpart is
+ * absent (a test or an unsupported environment), the supplied context decides.
+ */
+export function panAvailableFor(
+  ctx: { prototype?: object; createStereoPanner?: unknown },
+  counterpart: { prototype?: object; createStereoPanner?: unknown } | undefined,
+): boolean {
+  return supportsStereoPanner(ctx) && (!counterpart || supportsStereoPanner(counterpart))
+}
+
+export function buildAudioChain(
+  ctx: BaseAudioContext,
+  source: AudioNode,
+  clip: Clip,
+  panAvailable = supportsStereoPanner(ctx),
+): AudioChain {
   const nodes: AudioNode[] = []
   let head = source
 
@@ -74,7 +92,7 @@ export function buildAudioChain(ctx: BaseAudioContext, source: AudioNode, clip: 
   // equal-power center split for mono sources, not a no-op. A context without
   // `createStereoPanner` intentionally omits the panner, so preview and export
   // use the chain they can build.
-  if ('createStereoPanner' in ctx) {
+  if (panAvailable && 'createStereoPanner' in ctx) {
     const panner = ctx.createStereoPanner()
     panner.pan.value = clampAudioValue(clip.pan ?? 0, -1, 1)
     head.connect(panner)
@@ -95,4 +113,49 @@ export function buildAudioChain(ctx: BaseAudioContext, source: AudioNode, clip: 
   }
 
   return { head, nodes }
+}
+
+/** One per-track submix: clips sum into `input`, then gain and pan apply once. */
+export interface TrackBusChain {
+  input: GainNode
+  panner: StereoPannerNode | null
+  head: AudioNode
+  nodes: AudioNode[]
+  pannerAvailable: boolean
+}
+
+/**
+ * Builds the track bus a real mixer needs: every clip on the lane connects to
+ * `input`, so panning happens after the sum, not per clip. The bus feeds the
+ * parent audio lane's input, or the caller's destination.
+ */
+export function buildTrackBus(
+  ctx: BaseAudioContext,
+  track: Track,
+  destination: AudioNode,
+  panAvailable = supportsStereoPanner(ctx),
+): TrackBusChain {
+  const input = ctx.createGain()
+  input.gain.value = clampAudioValue(trackGain(track), 0, 2)
+  const nodes: AudioNode[] = [input]
+  let head: AudioNode = input
+  let panner: StereoPannerNode | null = null
+  const pannerAvailable = panAvailable && 'createStereoPanner' in ctx
+  if (pannerAvailable) {
+    panner = ctx.createStereoPanner()
+    panner.pan.value = clampAudioValue(trackPan(track), -1, 1)
+    head.connect(panner)
+    head = panner
+    nodes.push(panner)
+  }
+  head.connect(destination)
+  return { input, panner, head, nodes, pannerAvailable }
+}
+
+/** Updates a track bus in place; no node rebuild for a fader or pan move. */
+export function applyTrackBus(chain: TrackBusChain, track: Track): void {
+  chain.input.gain.value = clampAudioValue(trackGain(track), 0, 2)
+  if (chain.panner) {
+    chain.panner.pan.value = clampAudioValue(trackPan(track), -1, 1)
+  }
 }

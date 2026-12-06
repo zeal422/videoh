@@ -91,7 +91,7 @@ describe('serializeDoc', () => {
     // Pin the WIRE value, not the constant serializeDoc itself stamps: the
     // round-trip contract is "this text is version 11", and a literal here
     // notices a silent constant change instead of restating it.
-    expect(json.version).toBe(11)
+    expect(json.version).toBe(12)
     expect(json.project.tracks[0].clips[0].transitionOut).toEqual({
       type: 'crossfade',
       duration: 0.5,
@@ -864,7 +864,7 @@ describe('marker serialization (0.5.5)', () => {
       },
     ]
     const json = serializeDoc(doc)
-    expect(json.version).toBe(11)
+    expect(json.version).toBe(12)
     expect(json.project.textPresets).toEqual(doc.project.textPresets)
     const back = deserializeDoc(json)
     expect(back.doc.project.textPresets).toEqual(doc.project.textPresets)
@@ -939,7 +939,7 @@ describe('marker serialization (0.5.5)', () => {
     doc.project.luts = [lut]
     doc.project.tracks[0].clips[0].lutId = 'lut_fixed'
     const json = serializeDoc(doc)
-    expect(json.version).toBe(11)
+    expect(json.version).toBe(12)
     expect(json.project.luts).toEqual([lut])
     const back = deserializeDoc(json)
     expect(back.doc.project.luts).toEqual([lut])
@@ -1344,7 +1344,7 @@ describe('effects serialization (0.8.6)', () => {
     doc.project.tracks[1].clips[0].blendMode = 'multiply'
     doc.project.tracks[1].visible = false
     const json = serializeDoc(doc)
-    expect(json.version).toBe(11)
+    expect(json.version).toBe(12)
     const { doc: loaded } = deserializeDoc(JSON.parse(JSON.stringify(json)))
     expect(loaded.project.tracks[1].clips[0].effects).toEqual([
       { id: 'fx_crop', type: 'crop', left: 10, right: 0, top: 0, bottom: 0, feather: 5 },
@@ -1448,7 +1448,7 @@ describe('track solo and lock serialization (0.14.0)', () => {
 
   it('round-trips solo and locked at v9', () => {
     const json = serializeDoc(flagsDoc())
-    expect(json.version).toBe(11)
+    expect(json.version).toBe(12)
     const { doc } = deserializeDoc(JSON.parse(JSON.stringify(json)))
     expect(doc.project.tracks[0].locked).toBe(true)
     expect(doc.project.tracks[0].solo).toBeUndefined()
@@ -1508,7 +1508,7 @@ describe('media content hash serialization (0.23.0)', () => {
     const doc = makeDoc()
     doc.media[0].contentHash = HASH
     const wire = serializeDoc(doc)
-    expect(wire.version).toBe(11)
+    expect(wire.version).toBe(12)
     expect(wire.media[0].contentHash).toBe(HASH)
     const { doc: restored } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(restored.media[0].contentHash).toBe(HASH)
@@ -1597,7 +1597,7 @@ describe('fonts and shapes at schema v7 (0.25.0)', () => {
   it('writes version 10 and round-trips a project font and a shape clip', () => {
     const doc = docWithFontAndShape()
     const wire = serializeDoc(doc)
-    expect(wire.version).toBe(11)
+    expect(wire.version).toBe(12)
     expect(wire.project.fonts).toEqual([font()])
     const { doc: loaded } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(loaded.project.fonts).toEqual([font()])
@@ -1768,7 +1768,7 @@ describe('track groups and brand kit at the current schema (0.26.0 features)', (
 
   it('round-trips a two-track group and a brand kit at v9', () => {
     const wire = serializeDoc(v8Doc())
-    expect(wire.version).toBe(11)
+    expect(wire.version).toBe(12)
     const { doc } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(doc.project.trackGroups).toEqual([{ id: 'grp_pair', name: 'Pair' }])
     expect(doc.project.tracks.map((track) => track.groupId)).toEqual(['grp_pair', 'grp_pair'])
@@ -2867,7 +2867,7 @@ describe('root sequence range (0.33.0)', () => {
     doc.project.sequenceIn = 2
     doc.project.sequenceOut = 8
     const json = serializeDoc(doc)
-    expect(json.version).toBe(11)
+    expect(json.version).toBe(12)
     expect(json.project).toMatchObject({ sequenceIn: 2, sequenceOut: 8 })
     const loaded = deserializeDoc(JSON.parse(JSON.stringify(json))).doc
     expect(loaded.project.sequenceIn).toBe(2)
@@ -2951,7 +2951,7 @@ describe('media folders and favorites (0.34.0)', () => {
 
   it('writes valid folder ids and true favorites, dropping the rest', () => {
     const json = serializeDoc(organizationDoc())
-    expect(json.version).toBe(11)
+    expect(json.version).toBe(12)
     expect(json.project.mediaFolders).toEqual([{ id: 'f1', name: 'Interviews' }])
     expect(json.media[0]).toMatchObject({ folderId: 'f1', favorite: true })
     expect(json.media[1]).not.toHaveProperty('folderId')
@@ -3045,5 +3045,56 @@ describe('media folders and favorites (0.34.0)', () => {
     expect(saved.version).toBe(SERIALIZATION_VERSION)
     const reloaded = deserializeDoc(JSON.parse(JSON.stringify(saved))).doc
     expect(reloaded.project.sequences![0]!.name).toBe(longName)
+  })
+})
+
+describe('track mix serialization (0.35.0)', () => {
+  it('round-trips v12 audio gain and pan and drops fields from picture lanes', () => {
+    const doc = createDoc()
+    const audio = doc.project.tracks.find((track) => track.kind === 'audio')!
+    const video = doc.project.tracks.find((track) => track.kind === 'video')!
+    audio.gain = 0.5
+    audio.pan = -0.25
+    video.gain = 0.75
+    video.pan = 0.5
+    const wire = serializeDoc(doc)
+    expect(wire.version).toBe(12)
+    const loaded = deserializeDoc(JSON.parse(JSON.stringify(wire))).doc
+    const loadedAudio = loaded.project.tracks.find((track) => track.kind === 'audio')!
+    const loadedVideo = loaded.project.tracks.find((track) => track.kind === 'video')!
+    expect(loadedAudio).toMatchObject({ gain: 0.5, pan: -0.25 })
+    expect(loadedVideo.gain).toBeUndefined()
+    expect(loadedVideo.pan).toBeUndefined()
+  })
+
+  it('ignores track mix in v11 and clamps or drops hostile v12 values', () => {
+    const doc = createDoc()
+    const audio = doc.project.tracks.find((track) => track.kind === 'audio')!
+    audio.gain = 0.5
+    audio.pan = -0.25
+    const raw = JSON.parse(JSON.stringify(serializeDoc(doc)))
+    raw.version = 11
+    const old = deserializeDoc(raw).doc
+    expect(old.project.tracks.find((track) => track.kind === 'audio')!.gain).toBeUndefined()
+    expect(old.project.tracks.find((track) => track.kind === 'audio')!.pan).toBeUndefined()
+
+    const hostile = JSON.parse(JSON.stringify(serializeDoc(doc)))
+    const hostileAudio = hostile.project.tracks.find(
+      (track: Record<string, unknown>) => track.kind === 'audio',
+    )
+    hostileAudio.gain = 99
+    hostileAudio.pan = Number.NaN
+    const hostileVideo = hostile.project.tracks.find(
+      (track: Record<string, unknown>) => track.kind === 'video',
+    )
+    hostileVideo.gain = 0.5
+    hostileVideo.pan = -0.5
+    const loaded = deserializeDoc(hostile).doc
+    expect(loaded.project.tracks.find((track) => track.kind === 'audio')).toMatchObject({
+      gain: 2,
+    })
+    expect(loaded.project.tracks.find((track) => track.kind === 'audio')!.pan).toBeUndefined()
+    expect(loaded.project.tracks.find((track) => track.kind === 'video')!.gain).toBeUndefined()
+    expect(loaded.project.tracks.find((track) => track.kind === 'video')!.pan).toBeUndefined()
   })
 })

@@ -4761,6 +4761,77 @@ console_clean() {
   [ "${errs:-0}" = "0" ]
 }
 
+# F13 mixer (0.35.0): the real Media-tab mixer, fader/pan undo, and meter hooks.
+f13_mixer() {
+  ab find role tab click --name 'Media' >/dev/null 2>&1 || true
+  ab eval '(() => { const t=[...document.querySelectorAll("[role=tab]")].find((x) => x.innerText.trim() === "Mixer"); if (t) t.click(); })()' >/dev/null 2>&1
+  wait_until 10 'document.querySelector("[data-testid=mixer-panel]") ? "ok" : "bad"' ok || {
+    echo "f13 mixer: Mixer tab did not mount" >&2
+    return 1
+  }
+  [ "$(evaln 'document.querySelectorAll("[data-testid^=mixer-strip-]").length')" -ge 1 ] || {
+    echo "f13 mixer: no audio strips" >&2
+    return 1
+  }
+  [ "$(evaln 'document.querySelector("[data-testid=mixer-master-fader]") ? "1" : "0"')" = "1" ] || {
+    echo "f13 mixer: master fader missing" >&2
+    return 1
+  }
+  [ "$(evaln 'document.querySelectorAll("[data-testid^=mixer-meter-value-]").length')" -ge 1 ] || {
+    echo "f13 mixer: track meter readout missing" >&2
+    return 1
+  }
+  [ "$(evaln 'document.querySelector("[data-testid=mixer-master-meter-value]") ? "1" : "0"')" = "1" ] || {
+    echo "f13 mixer: master meter readout missing" >&2
+    return 1
+  }
+  [ "$(evaln 'document.querySelector("[data-testid^=mixer-mute-]") ? "1" : "0"')" = "1" ] || {
+    echo "f13 mixer: track mute control missing" >&2
+    return 1
+  }
+  [ "$(evaln 'document.querySelector("[data-testid^=mixer-solo-]") ? "1" : "0"')" = "1" ] || {
+    echo "f13 mixer: track solo control missing" >&2
+    return 1
+  }
+  [ "$(evaln 'document.querySelector("[data-testid^=mixer-mute-]")?.getAttribute("aria-pressed")')" = "false" ] || {
+    echo "f13 mixer: track mute control is not unpressed" >&2
+    return 1
+  }
+  local gain_before gain_after pan_before pan_after
+  gain_before=$(evaln 'document.querySelector("[role=slider][aria-label=\"A1 gain\"]")?.getAttribute("aria-valuenow")')
+  local gain_ref; gain_ref=$(firstref 'slider "A1 gain"')
+  [ -n "$gain_ref" ] || { echo "f13 mixer: gain slider ref missing" >&2; return 1; }
+  ab focus "@$gain_ref" >/dev/null 2>&1 || return 1
+  ab press ArrowDown >/dev/null 2>&1 || return 1
+  sleeps 0.3
+  gain_after=$(evaln 'document.querySelector("[role=slider][aria-label=\"A1 gain\"]")?.getAttribute("aria-valuenow")')
+  [ -n "$gain_before" ] && [ -n "$gain_after" ] && [ "$gain_before" != "$gain_after" ] || {
+    echo "f13 mixer: gain fader did not change (${gain_before:-none} -> ${gain_after:-none})" >&2
+    return 1
+  }
+  ab press Control+z >/dev/null 2>&1 && sleeps 0.3
+  [ "$(evaln 'document.querySelector("[role=slider][aria-label=\"A1 gain\"]")?.getAttribute("aria-valuenow")')" = "$gain_before" ] || {
+    echo "f13 mixer: undo did not restore gain" >&2
+    return 1
+  }
+  pan_before=$(evaln 'document.querySelector("[role=slider][aria-label=\"A1 pan\"]")?.getAttribute("aria-valuenow")')
+  local pan_ref; pan_ref=$(firstref 'slider "A1 pan"')
+  [ -n "$pan_ref" ] || { echo "f13 mixer: pan slider ref missing" >&2; return 1; }
+  ab focus "@$pan_ref" >/dev/null 2>&1 || return 1
+  ab press ArrowRight >/dev/null 2>&1 || return 1
+  sleeps 0.3
+  pan_after=$(evaln 'document.querySelector("[role=slider][aria-label=\"A1 pan\"]")?.getAttribute("aria-valuenow")')
+  [ -n "$pan_before" ] && [ -n "$pan_after" ] && [ "$pan_before" != "$pan_after" ] || {
+    echo "f13 mixer: pan slider did not change" >&2
+    return 1
+  }
+  ab press Control+z >/dev/null 2>&1 && sleeps 0.3
+  [ "$(evaln 'document.querySelector("[role=slider][aria-label=\"A1 pan\"]")?.getAttribute("aria-valuenow")')" = "$pan_before" ] || {
+    echo "f13 mixer: undo did not restore pan" >&2
+    return 1
+  }
+}
+
 # ----- shard manifest and seeds -----
 # One owner per registered step function. The manifest is total: a function
 # missing here records a FAIL instead of being skipped, and battery-runner.test.ts
@@ -4782,7 +4853,7 @@ shard_of() {
     panels_close_media | panels_close_preview | panels_hide_upper | panels_close_bottom | panels_close_all | panels_reset_all | panels_reset_reduced | f08_autosave | f08_capture_project | f08_save | f07_open_project | f07_prep | f07_export | f07_close_dialog | f07b_range | f13_media_org | f13_sequence)
       echo 3
       ;;
-    f05_blend_parity | f05_mute | f05_gain | panels_double_click | menus_open | menu_snapping | settings_width | f06_scopes_fill | f02_ratestretch_relinked | f06_lut | f12_ripple | f12_slip | f12_pen | console_clean)
+    f05_blend_parity | f05_mute | f05_gain | panels_double_click | menus_open | menu_snapping | settings_width | f06_scopes_fill | f02_ratestretch_relinked | f06_lut | f12_ripple | f12_slip | f12_pen | f13_mixer | console_clean)
       echo 4
       ;;
     *) return 1 ;;
@@ -5163,6 +5234,7 @@ step "f12 ripple: tail trim shifts the later clip, not the linked audio" f12_rip
 step "f12 slip: body drag moves the source window, not the clip" f12_slip
 step "f12 pen: click adds an opacity point, one undo removes it" f12_pen
 step "f13 media: folder, favorite and filter persist through save/open" f13_media_org
+step "f13 mixer: faders, meters, and undo" f13_mixer
 step "f13 sequences: new, rename, duplicate, open" f13_sequence
 step "console: zero page errors across battery"    console_clean
 

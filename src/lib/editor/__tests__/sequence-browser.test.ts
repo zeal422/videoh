@@ -317,4 +317,18 @@ describe('planSequenceDuplicate', () => {
       error: 'Container end is past the timeline limit',
     })
   })
+
+  it('preserves track gain and pan in the duplicated sequence', () => {
+    const doc = duplicateDoc()
+    const source = findSequence(doc, 'audio-only')!
+    source.tracks[0] = {
+      ...source.tracks[0]!,
+      gain: 0.5,
+      pan: -0.25,
+      clips: [createClip({ id: 'ac', mediaId: 'm1', start: 0, duration: 1 })],
+    }
+    const plan = planSequenceDuplicate(doc, 'audio-only', undefined, 0)
+    if ('error' in plan) throw new Error(plan.error)
+    expect(plan.sequence.tracks[0]).toMatchObject({ gain: 0.5, pan: -0.25 })
+  })
 })

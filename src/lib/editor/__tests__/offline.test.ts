@@ -822,3 +822,98 @@ describe('offline scan short-circuit propagation (0.31.x)', () => {
     expect(visits).toBe(1)
   })
 })
+
+describe('offline track-mix path keys (0.35.0)', () => {
+  const audioAsset = createMediaAsset({
+    kind: 'audio',
+    name: 'gone.mp3',
+    duration: 8,
+    url: '',
+    missing: true,
+  })
+  function mixDoc(firstGain: number, secondGain: number): Doc {
+    const doc = createDoc()
+    doc.media = [audioAsset]
+    doc.project.sequences = [
+      {
+        id: 'seq_child',
+        name: 'Child',
+        tracks: [
+          createTrack('audio', 1, {
+            id: 'child_audio',
+            clips: [
+              createClip({ id: 'child_clip', mediaId: audioAsset.id, start: 0, duration: 4 }),
+            ],
+          }),
+        ],
+      },
+    ]
+    doc.project.tracks = [
+      createTrack('audio', 1, {
+        id: 'root_a',
+        gain: firstGain,
+        clips: [createClip({ id: 'container_a', sequenceId: 'seq_child', start: 0, duration: 4 })],
+      }),
+      createTrack('audio', 2, {
+        id: 'root_b',
+        gain: secondGain,
+        clips: [createClip({ id: 'container_b', sequenceId: 'seq_child', start: 0, duration: 4 })],
+      }),
+    ]
+    return doc
+  }
+
+  it('walks a shared child under different ancestor mixes twice', () => {
+    const doc = mixDoc(0.1 + 0.2, 0.3)
+    let visits = 0
+    scanOfflineClips(doc, () => {
+      visits += 1
+    })
+    expect(visits).toBe(2)
+
+    const hostile = mixDoc(1, 1)
+    const child = hostile.project.sequences!.find((sequence) => sequence.id === 'seq_child')!
+    const midClip = createClip({
+      id: 'mid_container',
+      sequenceId: 'seq_child',
+      start: 0,
+      duration: 4,
+    })
+    hostile.project.sequences = [
+      ...hostile.project.sequences!,
+      {
+        id: 'seq_mid',
+        name: 'Mid',
+        tracks: [createTrack('audio', 1, { id: 'b', clips: [midClip] })],
+      },
+      {
+        id: 'seq_mid2',
+        name: 'Mid 2',
+        tracks: [createTrack('audio', 1, { id: 'd', clips: [midClip] })],
+      },
+    ]
+    hostile.project.tracks = [
+      createTrack('audio', 1, {
+        id: 'a',
+        clips: [createClip({ id: 'root_mid', sequenceId: 'seq_mid', start: 0, duration: 4 })],
+      }),
+      createTrack('audio', 2, {
+        id: 'c',
+        clips: [createClip({ id: 'root_mid2', sequenceId: 'seq_mid2', start: 0, duration: 4 })],
+      }),
+    ]
+    expect(child.tracks[0]!.id).toBe('child_audio')
+    let hostileVisits = 0
+    scanOfflineClips(hostile, () => {
+      hostileVisits += 1
+    })
+    // Equal neutral mixes share one scan even when the ancestor track ids
+    // differ. The old identity-based key paid for both paths.
+    expect(hostileVisits).toBe(1)
+  })
+
+  it('does not let a silent path mask an audible path for the same child', () => {
+    const doc = mixDoc(0, 0.5)
+    expect(offlineAudibleMedia(doc)).toEqual(['gone.mp3'])
+  })
+})

@@ -14,7 +14,7 @@ A map of the repository. For behavior read [flows.md](flows.md); for the module-
 │   ├── ort/                 # generated ONNX runtime assets (gitignored, predev/prebuild)
 │   └── robots.txt           # allow all plus the sitemap URL
 ├── e2e/
-│   ├── battery.sh           # scripted UI battery (78 steps) driven by agent-browser
+│   ├── battery.sh           # scripted UI battery (79 steps) driven by agent-browser
 │   ├── fixtures/            # committed battery media, parity project, and provenance
 │   ├── run-battery.sh       # runner: dev server, shard sessions, strict verdict
 │   └── run-battery-pair.sh  # concurrent dev + artifact runner, four shards per leg
@@ -97,9 +97,10 @@ src/components/
 │   ├── Preloader.tsx             #   boot wordmark focus pull and six-band strip exit
 │   ├── PanelShell.tsx            #   resizable panel frame: header, panel menu, content wrapper
 │   ├── PanelMenu.tsx             #   header Close Panel menu + DOM-order focus handoff
-│   ├── NamedSlider.tsx           #   slider wrapper that names the thumb
+│   ├── NamedSlider.tsx           #   slider wrapper that names the thumb and forwards aria-valuetext
 │   ├── Toolbar.tsx               #   tools, history, tracks, save/open, export
-│   ├── MediaBin.tsx              #   Media/Project/Captions tabs, import, relink, drag source, bin row selection
+│   ├── MediaBin.tsx              #   Media/Project/Captions/Mixer tabs, import, relink, drag source, bin row selection
+│   ├── MixerPanel.tsx            #   track strips, faders, pan, meters, master, mixer statuses
 │   ├── ProjectItemsPanel.tsx     #   Project tab: generated text/shape/compound rows, select and seek
 │   ├── SourcePanel.tsx           #   source monitor: preview, transport, mark In/Out
 │   ├── PreviewPanel.tsx          #   program monitor + transport + click-select, snapping, text drag, gizmo, overlays
@@ -171,7 +172,7 @@ src/lib/editor/
 ├── constants.ts          # all tuning constants and limits
 ├── factories.ts          # uid + create* constructors, finders, compatibility checks, sourceTimeAt
 ├── time.ts               # clamp, formatTime/Timecode, frame stepping, rulerStep
-├── commands.ts           # the 90 EditorCommand variants + applyCommand(s, options), the relink patch boundary, direction-aware split spans, LOCK_RULES, assertStructuralIdFree
+├── commands.ts           # the 92 EditorCommand variants + applyCommand(s, options), the relink patch boundary, direction-aware split spans, LOCK_RULES, assertStructuralIdFree
 ├── clip-invariants.ts    # shared shape/compound field invariants used by the command layer and hydration
 ├── trim.ts               # pure trim/split math: source-fitting bisection, timeScale curve rebases
 ├── snap.ts               # snap-point computation and application
@@ -185,6 +186,7 @@ src/lib/editor/
 ├── pen.ts                # pure keyframe Pen helpers: property selection, sampling, add/remove/nudge (0.16.0)
 ├── sequence-ops.ts       # insert/overwrite placement planner + source in/out range helpers (pure)
 ├── sequence-browser.ts   # pure sequence rows/path labels, first path, duplicate command plan
+├── audio-mixer.ts        # track gain/pan normalization, path/key math, pan labels, meter display
 ├── placement.ts          # shared lane-drop / Source-monitor batch planner: lanes, A/V pair, source window (pure)
 ├── marquee.ts            # marquee (box) selection: lane-space rect math + group resolution (pure)
 ├── markers.ts            # markers: source-anchored clip mapping, navigation, colors, selection (pure)
@@ -207,7 +209,7 @@ src/lib/editor/
 ├── actions.ts            # multi-command UI actions (add media/text/shape, group ops, ripple delete)
 ├── action-executor.ts    # policy-free dispatch for the menu, toolbar, and keyboard (pure)
 ├── store.ts              # zustand store: doc, history, transients, selection, playhead, zoom
-├── serialization.ts      # .veproj.json v11 (v1 to v10 still load): serialize / parse / hydrate, folders, favorites, fonts, shapes, stretch, media content hash
+├── serialization.ts      # .veproj.json v12 (v1 to v11 still load): serialize / parse / hydrate, folders, favorites, fonts, shapes, stretch, media content hash
 ├── persistence.ts        # debounced localStorage autosave; readValidAutosave returns a typed PendingRestore
 ├── workspace.ts          # panel + keyframe-graph layout state and the persisted library tab (pure)
 ├── workspace-store.ts    # zustand wrapper over workspace.ts (layout, library tab, graph heights)
@@ -256,7 +258,7 @@ src/lib/editor/
 │   ├── core.ts           # PlaybackCore: clock, media pool, drift correction, Web Audio graph, live rate, blend partner, decode recovery, audio retry
 │   ├── compositor.ts     # drawFrame + the draws the exporter shares: contain-fit geometry, text, crossfade, blends, the 3D LUT pass
 │   ├── denoise.ts        # noise-reduction biquad chain, shared by the preview mixer and the export mix
-│   ├── audio-chain.ts    # shared shaping builder: EQ, denoise, always-on panner (before compressor), compressor
+│   ├── audio-chain.ts    # shared shaping builder: EQ, denoise, always-on panner (before compressor), compressor, track mix stage
 │   ├── scrub-source.ts   # WebCodecs paused/scrub frame source (worker or main-thread sink)
 │   ├── scrub-worker.ts   # module worker behind scrub-source: Inputs, CanvasSinks, coalesced decode
 │   ├── preview.ts        # preview engine singleton (attach/detach, audio mute toast + retry action)
@@ -267,7 +269,7 @@ src/lib/editor/
 │   ├── offline.ts        # pure frame/audio export plan + gain/crossfade schedules (Node-testable)
 │   ├── options.ts        # pure container matrix, output bounds/bitrate, contain fit (Node-testable)
 │   └── mp4.ts            # WebCodecs export pipeline: MP4/MOV/MKV/WAV/MP3/M4A + downloadBlob
-└── __tests__/            # 153 test files (4504 tests) in `src/lib/editor/__tests__/`: see testing.md
+└── __tests__/            # 155 test files (4534 tests) in `src/lib/editor/__tests__/`: see testing.md
     └── mocks/
         └── browser-mocks.ts   # FakeAudioContext / media elements / canvas / presented-frame queue
 ```

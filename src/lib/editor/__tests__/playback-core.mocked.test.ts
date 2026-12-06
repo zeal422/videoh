@@ -9,9 +9,12 @@ import type {
   ScrubFrameSource,
 } from '../playback/scrub-source'
 import {
+  FakeAnalyserNode,
   FakeAudioContext,
+  FakeAudioNode,
   FakeBiquadFilterNode,
   FakeGainNode,
+  FakeOfflineContext,
   FakeStereoPannerNode,
   installBrowserMocks,
   installRAFPump,
@@ -31,7 +34,7 @@ import {
 } from '../factories'
 import { planVideoFrame } from '../export/offline'
 import { DENOISE_HIGHPASS_HZ, DENOISE_HISS_DB } from '../constants'
-import type { Clip, Doc, MediaAsset } from '../types'
+import type { Clip, Doc, MediaAsset, Track } from '../types'
 
 /**
  * PlaybackCore against a fully mocked browser ("B" side of the A/B battery).
@@ -138,9 +141,39 @@ function renderSpy(core: PlaybackCore) {
 
 /** Master gain: the only node feeding the destination (reverse edge). */
 function masterGainOf(ctx: FakeAudioContext): FakeGainNode {
-  const master = ctx.destination.inputs[0]
+  const output = ctx.destination.inputs[0]
+  const master = output instanceof FakeAnalyserNode ? output.inputs[0] : output
   if (!(master instanceof FakeGainNode)) throw new Error('audio graph missing master gain')
   return master
+}
+
+/**
+ * Clip gain nodes feeding the mixer. Track buses add a gain/panner layer, so
+ * collect the deepest gain nodes below master: bus gains sit one level above
+ * their clip gains, and a nested bus chain keeps the clip gains deepest.
+ */
+function clipGainsOf(master: FakeGainNode): FakeGainNode[] {
+  const gains: FakeGainNode[] = []
+  const seen = new Set<FakeAudioNode>([master])
+  const walk = (node: FakeAudioNode): void => {
+    for (const input of node.inputs) {
+      if (seen.has(input)) continue
+      seen.add(input)
+      if (
+        input instanceof FakeGainNode &&
+        (input as FakeGainNode & { __clipGain?: true }).__clipGain
+      ) {
+        gains.push(input)
+      }
+      walk(input)
+    }
+  }
+  walk(master)
+  return gains
+}
+
+function clipGainsOfContext(ctx: FakeAudioContext): FakeGainNode[] {
+  return clipGainsOf(masterGainOf(ctx))
 }
 
 const closeTo = (value: number) => (actual: unknown) =>
@@ -189,8 +222,12 @@ describe('PlaybackCore (mocked browser)', () => {
 
     const ctx = h.lastAudioContext()
     const master = masterGainOf(ctx)
+    const output = ctx.destination.inputs[0]
     expect(master.gain.value).toBe(1)
-    expect(master.connections).toContain(ctx.destination)
+    expect(output).toBeInstanceOf(FakeAnalyserNode)
+    expect(master.connections).toContain(output)
+    expect(master.connections).not.toContain(ctx.destination)
+    expect((output as FakeAnalyserNode).connections).toContain(ctx.destination)
     // The stream destination (used by the exporter) is fed from the master too.
     expect(master.connections.length).toBeGreaterThanOrEqual(2)
     expect(core.audioStream?.getAudioTracks().length).toBe(1)
@@ -317,9 +354,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await core.play()
     await h.pump.pump(1)
     const gains = () =>
-      masterGainOf(h.lastAudioContext()).inputs.map(
-        (n) => (n as FakeGainNode).gain.last?.value ?? 1,
-      )
+      clipGainsOfContext(h.lastAudioContext()).map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
     // Control: the twin is the pair's sole sound carrier.
     expect(gains().some((g) => Math.abs(g - 0.8) < 1e-5)).toBe(true)
 
@@ -361,9 +396,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await core.play()
     await h.pump.pump(1)
     const gains = () =>
-      masterGainOf(h.lastAudioContext()).inputs.map(
-        (n) => (n as FakeGainNode).gain.last?.value ?? 1,
-      )
+      clipGainsOfContext(h.lastAudioContext()).map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
     expect(gains()).toEqual([0, 0])
   })
 
@@ -389,9 +422,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await core.play()
     await h.pump.pump(1)
     const gains = () =>
-      masterGainOf(h.lastAudioContext()).inputs.map(
-        (n) => (n as FakeGainNode).gain.last?.value ?? 1,
-      )
+      clipGainsOfContext(h.lastAudioContext()).map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
     expect(gains().some((g) => Math.abs(g - 0.8) < 1e-5)).toBe(true)
 
     doc.project.tracks[0].clips[0].speed = 2
@@ -417,9 +448,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await core.play()
     await h.pump.pump(1)
     const gains = () =>
-      masterGainOf(h.lastAudioContext()).inputs.map(
-        (n) => (n as FakeGainNode).gain.last?.value ?? 1,
-      )
+      clipGainsOfContext(h.lastAudioContext()).map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
     expect(gains()).toEqual([1, 1])
     void core
   })
@@ -454,7 +483,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await core.play()
     await h.pump.pump(1)
     const master = masterGainOf(h.lastAudioContext())
-    const gains = () => master.inputs.map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
+    const gains = () => clipGainsOf(master).map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
     expect(gains()).toHaveLength(2)
     expect(gains().some((g) => Math.abs(g - 0.8) < 1e-5)).toBe(true)
 
@@ -505,7 +534,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await core.play()
     await h.pump.pump(1)
     const master = masterGainOf(h.lastAudioContext())
-    const gains = master.inputs.map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
+    const gains = clipGainsOf(master).map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
     expect(gains).toHaveLength(3)
     // The video half is shadowed; the twin and the merged song both sound.
     expect([...gains].sort()).toEqual([0, 0.5, 0.8])
@@ -560,7 +589,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await core.play()
     await h.pump.pump(1)
     const master = masterGainOf(h.lastAudioContext())
-    const gains = () => master.inputs.map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
+    const gains = () => clipGainsOf(master).map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
     // Control: the video half is shadowed, the twin and the song sound.
     expect([...gains()].sort()).toEqual([0, 0.5, 0.8])
 
@@ -622,7 +651,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await h.pump.pump(2)
     // The always-on panner is still the only shaping node.
     expect(ctx.shapingNodes).toHaveLength(1)
-    const clipGain = masterGainOf(ctx).inputs[0] as FakeGainNode
+    const clipGain = clipGainsOf(masterGainOf(ctx))[0] as FakeGainNode
     expect(clipGain.gain.last?.value).toBeCloseTo(0.5, 5)
   })
 
@@ -679,20 +708,20 @@ describe('PlaybackCore (mocked browser)', () => {
     await h.pump.pump(1)
 
     const master = masterGainOf(h.lastAudioContext())
-    const clipGain = master.inputs[0] as FakeGainNode
+    const clipGain = clipGainsOf(master)[0] as FakeGainNode
     expect(clipGain).toBeInstanceOf(FakeGainNode)
     expect(clipGain.gain.last?.value).toBeCloseTo(0.5, 5)
 
     // Clip mute → 0
     doc.project.tracks[0].clips[0].muted = true
     await h.pump.pump(1)
-    expect((master.inputs[0] as FakeGainNode).gain.last?.value).toBe(0)
+    expect((clipGainsOf(master)[0] as FakeGainNode).gain.last?.value).toBe(0)
     doc.project.tracks[0].clips[0].muted = false
 
     // Track mute → 0
     doc.project.tracks[0].muted = true
     await h.pump.pump(1)
-    expect((master.inputs[0] as FakeGainNode).gain.last?.value).toBe(0)
+    expect((clipGainsOf(master)[0] as FakeGainNode).gain.last?.value).toBe(0)
     void core
   })
 
@@ -716,7 +745,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await h.pump.pump(1)
 
     const master = masterGainOf(h.lastAudioContext())
-    const gains = master.inputs.map((n) => (n as FakeGainNode).gain.last?.value)
+    const gains = clipGainsOf(master).map((n) => (n as FakeGainNode).gain.last?.value)
     expect(gains).toHaveLength(2)
     // Video part: silent (its embedded audio would double-play against the twin).
     expect(gains.some((g) => g === 0)).toBe(true)
@@ -728,7 +757,7 @@ describe('PlaybackCore (mocked browser)', () => {
     // the video part's node is expected to move to unity.)
     doc.project.tracks[1].clips.length = 0
     await h.pump.pump(1)
-    expect((master.inputs[0] as FakeGainNode).gain.last?.value).toBeCloseTo(1, 5)
+    expect((clipGainsOf(master)[0] as FakeGainNode).gain.last?.value).toBeCloseTo(1, 5)
     void core
   })
 
@@ -749,7 +778,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await h.pump.pump(1)
 
     const master = masterGainOf(h.lastAudioContext())
-    const gains = master.inputs.map((n) => (n as FakeGainNode).gain.last?.value)
+    const gains = clipGainsOf(master).map((n) => (n as FakeGainNode).gain.last?.value)
     expect(gains).toHaveLength(2)
     expect(gains.some(closeTo(0.75))).toBe(true)
     expect(gains.some(closeTo(0.25))).toBe(true)
@@ -1477,7 +1506,7 @@ describe('PlaybackCore (mocked browser)', () => {
     expect(musicEl.paused).toBe(true) // no longer audible
     expect(core['pool'].peek('twin-music')).toBeUndefined() // released
     expect(core['clipGains'].has('twin-music')).toBe(false) // chain torn down
-    expect(masterGainOf(h.lastAudioContext()).inputs.length).toBe(1) // only the video chain remains
+    expect(clipGainsOfContext(h.lastAudioContext()).length).toBe(1) // only the video chain remains
     expect((musicSrc as unknown as { inputs: unknown[] }).inputs.length).toBe(0) // source disconnected
 
     // The growth path stays flat: repeated add/delete cycles must not accumulate.
@@ -1530,7 +1559,7 @@ describe('PlaybackCore (mocked browser)', () => {
     ) as unknown as {
       connections: unknown[]
     }
-    expect(masterGainOf(h.lastAudioContext()).inputs.length).toBe(1)
+    expect(clipGainsOfContext(h.lastAudioContext()).length).toBe(1)
 
     // Relink: the asset's url changes; the pool rebuilds the element on the
     // next tick, and the audio chain must follow it.
@@ -1540,11 +1569,11 @@ describe('PlaybackCore (mocked browser)', () => {
     const after = core['pool'].peek(doc.project.tracks[0].clips[0].id)
     expect(after).not.toBe(before) // the pool rebuilt the element
     const master = masterGainOf(h.lastAudioContext())
-    expect(master.inputs.length).toBe(1) // ONE chain (old torn down, new built)
+    expect(clipGainsOf(master).length).toBe(1) // ONE chain (old torn down, new built)
     // And that chain consumes the NEW element: walk the chain back from
     // masterGain through the gain node and the always-on panner to the
     // element source node.
-    const feeder = master.inputs[0] as unknown as {
+    const feeder = clipGainsOf(master)[0] as unknown as {
       inputs: { inputs: { mediaElement?: HTMLMediaElement }[] }[]
     }
     expect(feeder.inputs[0].inputs.some((n) => n.mediaElement === after)).toBe(true)
@@ -1560,7 +1589,7 @@ describe('PlaybackCore (mocked browser)', () => {
     await h.pump.pump(2) // two ticks with the same element
 
     // No duplicate chains accumulated from identical ticks.
-    expect(masterGainOf(h.lastAudioContext()).inputs.length).toBe(1)
+    expect(clipGainsOfContext(h.lastAudioContext()).length).toBe(1)
     core.dispose()
   })
 
@@ -2242,9 +2271,7 @@ describe('PlaybackCore sub-frame-rate blending (mocked browser)', () => {
     await core.play()
     await h.pump.pump(1)
     const gains = () =>
-      masterGainOf(h.lastAudioContext()).inputs.map(
-        (n) => (n as FakeGainNode).gain.last?.value ?? 1,
-      )
+      clipGainsOfContext(h.lastAudioContext()).map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
     // The child's 0.5 multiplies the container's 0.5 once.
     expect(gains().some((g) => Math.abs(g - 0.25) < 1e-5)).toBe(true)
     core.dispose()
@@ -2273,7 +2300,7 @@ describe('PlaybackCore sub-frame-rate blending (mocked browser)', () => {
     const { core } = makeCore(doc)
     await core.play()
     await h.pump.pump(1)
-    const gains = masterGainOf(h.lastAudioContext()).inputs.map(
+    const gains = clipGainsOfContext(h.lastAudioContext()).map(
       (n) => (n as FakeGainNode).gain.last?.value ?? 1,
     )
     // The container's mute zeroes the nested clip's gain.
@@ -2310,7 +2337,7 @@ describe('PlaybackCore sub-frame-rate blending (mocked browser)', () => {
     const { core } = makeCore(doc)
     await core.play()
     await h.pump.pump(1)
-    const gains = masterGainOf(h.lastAudioContext()).inputs.map(
+    const gains = clipGainsOfContext(h.lastAudioContext()).map(
       (n) => (n as FakeGainNode).gain.last?.value ?? 1,
     )
     // The container's volume curve (0.3) multiplies the child's own gain once.
@@ -2396,7 +2423,7 @@ describe('track solo in the preview mixer (0.14.0)', () => {
   }
 
   const gainsOf = () =>
-    masterGainOf(h.lastAudioContext()).inputs.map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
+    clipGainsOfContext(h.lastAudioContext()).map((n) => (n as FakeGainNode).gain.last?.value ?? 1)
 
   it('no solo keeps both audio lanes audible', async () => {
     const { core } = makeCore(soloDoc())
@@ -5615,6 +5642,198 @@ describe('presented-frame liveness (0.29.6)', () => {
       expect(callbacks.pending.size).toBe(1)
     } finally {
       callbacks.restore()
+    }
+  })
+})
+
+describe('track mix and mixer levels (0.35.0)', () => {
+  function audioDoc() {
+    const { doc } = makeDoc()
+    const asset = createMediaAsset({ kind: 'audio', name: 'a.mp3', duration: 10, url: 'blob:a' })
+    doc.media.push(asset)
+    const audioTrack = doc.project.tracks.find((track) => track.kind === 'audio')!
+    audioTrack.clips.push(
+      createClip({ id: 'audio_clip', mediaId: asset.id, start: 0, duration: 4, audioOnly: true }),
+    )
+    return { doc, audioTrack }
+  }
+
+  it('reports starting before the first play, ready after prepare, and no-web-audio without an API', async () => {
+    const { doc } = audioDoc()
+    const { core } = makeCore(doc)
+    expect(core.getMixerLevels().status).toBe('starting')
+    await core.prepare()
+    expect(core.getMixerLevels().status).toBe('ready')
+    expect(core.getMixerLevels().metersAvailable).toBe(true)
+    h.uninstallAudio()
+    const { core: gone } = makeCore(doc)
+    expect(gone.getMixerLevels().status).toBe('no-web-audio')
+
+    let attempts = 0
+    class FlakyContext extends FakeAudioContext {
+      constructor() {
+        super()
+        attempts += 1
+        if (attempts === 1) throw new Error('first context fails')
+      }
+    }
+    vi.stubGlobal('AudioContext', FlakyContext)
+    const { core: flaky } = makeCore(doc)
+    await flaky.prepare()
+    expect(flaky.getMixerLevels().status).toBe('no-web-audio')
+    await flaky.prepare()
+    expect(flaky.getMixerLevels().status).toBe('ready')
+  })
+
+  it('builds one track panner per audio lane and exposes the root track peak key', async () => {
+    const { doc, audioTrack } = audioDoc()
+    audioTrack.gain = 0.5
+    audioTrack.pan = -0.25
+    audioTrack.clips.push(
+      createClip({
+        id: 'audio_clip_2',
+        mediaId: audioTrack.clips[0]!.mediaId,
+        start: 0,
+        duration: 4,
+        audioOnly: true,
+      }),
+    )
+    let epoch = 0
+    const { core } = makeCore(doc, { getProjectEpoch: () => epoch })
+    await core.play()
+    await h.pump.pump(1)
+    const internal = core as unknown as {
+      clipGains: Map<string, unknown>
+      trackBuses: Map<string, { input: FakeGainNode }>
+    }
+    expect(internal.clipGains.size).toBe(2)
+    expect(internal.trackBuses.size).toBe(1)
+    const bus = [...internal.trackBuses.values()][0]!
+    expect(
+      bus.input.inputs.filter((node) => (node as { __clipGain?: true }).__clipGain),
+    ).toHaveLength(2)
+    const ctx = h.lastAudioContext()
+    const panners = ctx.shapingNodes.filter((node) => node instanceof FakeStereoPannerNode)
+    expect(panners).toHaveLength(3)
+    expect((panners[1] as FakeStereoPannerNode).pan.value).toBe(-0.25)
+    const levels = core.getMixerLevels()
+    expect(levels.tracks[audioTrack.id]?.left).toBeGreaterThanOrEqual(0)
+    expect(levels.tracks[audioTrack.id]?.right).toBeGreaterThanOrEqual(0)
+    expect(levels.master.left).toBeGreaterThanOrEqual(0)
+    expect(levels.master.right).toBeGreaterThanOrEqual(0)
+    const removed = structuredClone(doc)
+    removed.project.tracks = removed.project.tracks.filter((track) => track.kind !== 'audio')
+    core.noteDocChanged(removed)
+    expect(core.getMixerLevels().tracks[audioTrack.id]).toBeUndefined()
+    // Paused refresh does not rebuild the audio chain; this asserts the
+    // replacement invalidated the cached entries before syncMedia can reuse them.
+    core.pause()
+    epoch = 1
+    core.refresh(0)
+    expect(internal.clipGains.size).toBe(0)
+
+    const childDoc = createDoc()
+    const childAsset = createMediaAsset({
+      kind: 'audio',
+      name: 'child.mp3',
+      duration: 10,
+      url: 'blob:child',
+    })
+    childDoc.media = [childAsset]
+    childDoc.project.sequences = [
+      {
+        id: 'seq_child_mix',
+        name: 'Child',
+        tracks: [
+          createTrack('audio', 1, {
+            id: 'child_mix_track',
+            clips: [
+              createClip({
+                id: 'child_mix_clip',
+                mediaId: childAsset.id,
+                start: 0,
+                duration: 2,
+                audioOnly: true,
+              }),
+            ],
+          }),
+        ],
+      },
+    ]
+    childDoc.project.tracks = [
+      createTrack('video', 1, {
+        id: 'root_box_track',
+        clips: [
+          createClip({
+            id: 'root_box',
+            sequenceId: 'seq_child_mix',
+            start: 0,
+            duration: 2,
+          }),
+        ],
+      }),
+    ]
+    const childPath = ['seq_child_mix']
+    const { core: childCore } = makeCore(childDoc, {
+      getActiveSequencePath: () => childPath,
+    })
+    await childCore.play()
+    await h.pump.pump(1)
+    expect(childCore.getMixerLevels().tracks['child_mix_track']?.left).toBeGreaterThanOrEqual(0)
+    const childInternal = childCore as unknown as { clipGains: Map<string, unknown> }
+    expect(childInternal.clipGains.size).toBe(1)
+    childPath.length = 0
+    childCore.noteDocChanged(childDoc)
+    expect(childInternal.clipGains.size).toBe(0)
+    childPath.push('seq_child_mix')
+    childCore.pause()
+    await childCore.play()
+    await h.pump.pump(1)
+    expect(childInternal.clipGains.size).toBe(1)
+
+    const nestedDoc = createDoc()
+    nestedDoc.media = [childAsset]
+    nestedDoc.project.sequences = childDoc.project.sequences
+    nestedDoc.project.tracks = [
+      createTrack('audio', 1, {
+        id: 'parent_audio_track',
+        gain: 0.9,
+        clips: [
+          createClip({
+            id: 'parent_audio_box',
+            sequenceId: 'seq_child_mix',
+            start: 0,
+            duration: 2,
+          }),
+        ],
+      }),
+    ]
+    const { core: nestedCore } = makeCore(nestedDoc)
+    await nestedCore.play()
+    await h.pump.pump(1)
+    const nestedBuses = (
+      nestedCore as unknown as {
+        trackBuses: Map<string, { path: Track[]; input: FakeGainNode }>
+      }
+    ).trackBuses
+    const parentBus = [...nestedBuses.values()].find(
+      (entry) => entry.path[0]?.id === 'parent_audio_track',
+    )!
+    expect(parentBus.input.gain.value).toBe(0.9)
+    nestedDoc.project.tracks[0]!.gain = 0.3
+    await h.pump.pump(1)
+    expect(parentBus.input.gain.value).toBe(0.3)
+    nestedCore.dispose()
+  })
+
+  it('reports pan availability only when both contexts support panners', async () => {
+    const { doc } = audioDoc()
+    vi.stubGlobal('OfflineAudioContext', FakeOfflineContext)
+    try {
+      const { core } = makeCore(doc)
+      expect(core.getMixerLevels().panAvailable).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 })

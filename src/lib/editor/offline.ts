@@ -1,6 +1,7 @@
 import { activeTracks, findMedia, findSequence } from './factories'
 import { assetHasAudio, hasLinkedAudioTwin, linkGroupChangesRateIgnoringPlayability } from './links'
 import { audibleTrackIds } from './tracks'
+import { isSilentTrackPath, trackMixKey } from './audio-mixer'
 import type { Clip, Doc, MediaAsset, Track } from './types'
 
 /**
@@ -26,6 +27,8 @@ interface OfflineScanEntry {
   track: Track
   asset: MediaAsset | undefined
   audibleTracks: Set<string>
+  /** Enclosing lanes, outermost to innermost. */
+  ancestorTracks: readonly Track[]
 }
 
 /**
@@ -56,6 +59,7 @@ export function scanOfflineClips(
     windowEnd: number = Number.POSITIVE_INFINITY,
     sequenceId?: string,
     offset = 0,
+    ancestorTracks: readonly Track[] = [],
   ): void => {
     if (done) return
     if (sequenceId !== undefined) {
@@ -65,9 +69,12 @@ export function scanOfflineClips(
       // one scan. A ranged scan also keys by the root offset, because the same
       // local window can intersect the export range differently at another
       // placement.
-      const key = range
-        ? `${sequenceId}\u0000${windowEnd}\u0000${offset}`
-        : `${sequenceId}\u0000${windowEnd}`
+      // Only the mix state changes audibility. Two paths with the same
+      // ancestor mix can share one scan even when their track ids differ.
+      const ancestorKey = ancestorTracks.map((track) => trackMixKey(track))
+      const key = JSON.stringify(
+        range ? [sequenceId, windowEnd, offset, ancestorKey] : [sequenceId, windowEnd, ancestorKey],
+      )
       if (seen.has(key)) return
       seen.add(key)
     }
@@ -87,6 +94,7 @@ export function scanOfflineClips(
           track,
           asset: findMedia(doc, clip.mediaId),
           audibleTracks,
+          ancestorTracks,
         }
         if (clip.sequenceId) {
           const sequence = findSequence(doc, clip.sequenceId)
@@ -98,6 +106,7 @@ export function scanOfflineClips(
               Math.min(clip.duration, windowEnd - clip.start),
               sequence.id,
               startAt,
+              [...ancestorTracks, track],
             )
           }
           continue
@@ -150,8 +159,9 @@ export function offlineAudibleMedia(doc: Doc, range?: { start: number; end: numb
   const seen = new Set<string>()
   scanOfflineClips(
     doc,
-    ({ clip, track, asset, audibleTracks }) => {
+    ({ clip, track, asset, audibleTracks, ancestorTracks }) => {
       if (clip.muted || !audibleTracks.has(track.id)) return
+      if (isSilentTrackPath([track, ...ancestorTracks.slice().reverse()])) return
       if (!clip.mediaId) return
       if (asset && !asset.missing && asset.url) return
       if (asset?.kind === 'image') return
@@ -168,7 +178,10 @@ export function offlineAudibleMedia(doc: Doc, range?: { start: number; end: numb
       seen.add(name)
       names.push(name)
     },
-    ({ clip, track, audibleTracks }) => !clip.muted && audibleTracks.has(track.id),
+    ({ clip, track, audibleTracks, ancestorTracks }) =>
+      !clip.muted &&
+      audibleTracks.has(track.id) &&
+      !isSilentTrackPath([track, ...ancestorTracks.slice().reverse()]),
     range,
   )
   return names

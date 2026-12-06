@@ -222,7 +222,8 @@ export function PreviewPanel() {
   const previewRecovering = useEditorStore((s) => s.previewRecovering)
   const selection = useEditorStore((s) => s.selection)
   const eyedropperArmed = useEditorStore((s) => s.eyedropper) !== null
-  const [volume, setVolume] = useState(1)
+  const masterVolume = useEditorStore((s) => s.masterVolume)
+  const setMasterVolume = useEditorStore((s) => s.setMasterVolume)
   const [monitor, setMonitor] = useState<HTMLCanvasElement | null>(null)
   // Local to this panel by design: scopes are a view option, not workspace
   // state, so they add no PanelId, no sanitize case and no menu entry.
@@ -249,8 +250,8 @@ export function PreviewPanel() {
   }, [])
 
   useEffect(() => {
-    playbackRef.current?.setMasterVolume(volume)
-  }, [volume])
+    playbackRef.current?.setMasterVolume(masterVolume)
+  }, [masterVolume])
 
   // Resolution changes follow project settings; the engine re-syncs on draw.
   useEffect(() => {
@@ -1403,12 +1404,13 @@ export function PreviewPanel() {
         <div className="ml-4 hidden items-center gap-2 @lg:flex">
           <Volume2 className="size-4 text-zinc-400" aria-hidden="true" />
           <NamedSlider
-            aria-label="Master volume"
-            value={[volume]}
+            aria-label="Program monitor volume"
+            aria-valuetext={`${Math.round(masterVolume * 100)}%`}
+            value={[masterVolume]}
             min={0}
             max={1}
             step={0.05}
-            onValueChange={([v]) => setVolume(v)}
+            onValueChange={([v]) => setMasterVolume(v)}
             className="w-24"
           />
         </div>

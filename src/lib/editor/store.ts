@@ -8,6 +8,7 @@ import { isNativeFile } from './media/relink'
 import { markerSelectionExists, type MarkerSelection } from './markers'
 import type { PlacementMode } from './sequence-ops'
 import { pruneEmptiedTracks, pruneOrphanSequences } from './tracks'
+import { clamp } from './time'
 import { groupTracks } from './track-groups'
 import type { ProxyEntry } from './proxy'
 import type { Doc, PendingRestore, Track } from './types'
@@ -77,6 +78,8 @@ export interface EditorState {
 
   playhead: number
   playing: boolean
+  /** Session-only preview master volume, 0..1. */
+  masterVolume: number
   /**
    * The latest decode-recovery notice. Session-only, never in the Doc, and
    * replaced by a newer notice. A terminal notice has priority while its
@@ -228,6 +231,7 @@ export interface EditorState {
   deselectAll: () => void
   setPlayhead: (t: number) => void
   setPlaying: (playing: boolean) => void
+  setMasterVolume: (v: number) => void
   /** Show the latest decode notice, or clear the one owned by `clipId`. */
   setMediaError: (info: MediaErrorState | null, clipId?: string) => void
   /** Clear the decode notice unconditionally (Dismiss and project replacement). */
@@ -517,6 +521,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   selectedMarker: null,
   playhead: 0,
   playing: false,
+  masterVolume: 1,
   mediaError: null,
   audioMutedClipIds: [],
   previewRecovering: false,
@@ -870,6 +875,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ playhead: Math.max(0, t) })
   },
   setPlaying: (playing) => set({ playing }),
+  setMasterVolume: (v) => {
+    if (!Number.isFinite(v)) return
+    const masterVolume = clamp(v, 0, 1)
+    if (get().masterVolume !== masterVolume) set({ masterVolume })
+  },
   setMediaError: (info, clipId) =>
     set((state) => {
       if (info !== null) return { mediaError: info }
