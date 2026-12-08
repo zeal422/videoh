@@ -285,8 +285,10 @@ describe('color flow: one builder for both render paths', () => {
     // effect-composite rotation pivot (`motionPivot`) rides the same import so
     // text rotates around its measured box center in both renders.
     expect(mp4).toMatch(
-      /import \{\s*blitTransformed,\s*drawBlendedContain,\s*drawContain,\s*drawShapeClip,\s*drawTextClip,\s*motionPivot,\s*paintSoftRectMask,\s*paintSpatialMask,?\s*\} from '\.\.\/playback\/compositor'/,
+      /import \{\s*blitTransformed,\s*drawBlendedContain,\s*drawContain,\s*drawShapeClip,\s*drawTextClip,\s*getOrCreateAdjustmentSurfaces,\s*motionPivot,\s*paintSoftRectMask,\s*paintSpatialMask,\s*renderAdjustment,\s*type AdjustmentSurfaces,?\s*\} from '\.\.\/playback\/compositor'/,
     )
+    // The adjustment LUT lives in the shared renderer, so the exporter must
+    // not carry its own 3D pixel pass.
     expect(mp4).not.toMatch(/applyLut3d\(/)
     expect(mp4).toMatch(/findLut\(doc\.project\.luts, draw\.clip\.lutId\)/)
     expect(mp4).toMatch(/drawBlendedContain\(ctx, \{/)

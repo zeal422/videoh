@@ -76,23 +76,25 @@ function countCasesFromSource(src: string, file = 'source'): number {
 }
 
 /**
- * Count `it.each`/`test.each` table rows: each subsequent single-line array
- * element is one case, up to the closing bracket line. Multi-line rows do
- * not exist in this repo; if one appears it is missed and the drift gate
- * fails loudly in the undercount direction, never silently.
+ * Count `it.each`/`test.each` table rows. The array may start on the
+ * declaration line (`it.each([a, b])`) or on the next line; each top-level
+ * element is one case, including a one-line table. Multi-line rows do not
+ * exist in this repo; if one appears it is missed and the drift gate fails
+ * loudly in the undercount direction, never silently.
  */
 function countEachRows(src: string, file: string): number {
   const lines = src.split('\n')
   let rows = 0
   for (let i = 0; i < lines.length; i++) {
-    const inline = /^\s*(?:it|test)\.each\(\[\s*$/.test(lines[i] ?? '')
+    const inline = /^\s*(?:it|test)\.each\(\s*\[/.test(lines[i] ?? '')
     const variable = inline
       ? null
       : /^\s*(?:it|test)\.each\(\s*([A-Za-z_$][\w$]*)\s*\)/.exec(lines[i] ?? '')
     if (!inline && !variable) continue
     if (inline) {
       const line = lines[i] ?? ''
-      rows += countArrayRows(src, lines, i, line.lastIndexOf('['))
+      const at = line.indexOf('[', line.indexOf('.each'))
+      rows += countArrayRows(src, lines, i, at)
       continue
     }
     const name = variable![1]!
@@ -515,7 +517,7 @@ function checkCoverageScope(): string | null {
  * Lock its count, keys, module names, source lines, and reason prefix so a
  * coverage change cannot leave a stale register behind without a failure.
  */
-const RESIDUAL_REGISTER_COUNT = 107
+const RESIDUAL_REGISTER_COUNT = 124
 
 interface ResidualRow {
   file: string
@@ -647,11 +649,15 @@ describe('docs test-count claims match the real suite', () => {
     )
   })
 
-  it('expands variable-backed it.each tables instead of undercounting them', () => {
+  it('expands variable-backed and one-line it.each tables instead of undercounting them', () => {
     // clip-invariants.test.ts has 5 plain cases plus 17 table rows across two
     // const-backed tables. The old counter saw only the 5 plain cases.
     const clip = join(ROOT, 'src/lib/editor/__tests__/clip-invariants.test.ts')
     expect(countCases(clip)).toBe(22)
+    // A table written on the declaration line still contributes its rows.
+    expect(
+      countCasesFromSource("it.each([false, 1, 'yes'])('refuses: %s', () => {})", 'synthetic'),
+    ).toBe(3)
   })
 
   it('rejects an ambiguous variable-backed it.each table instead of picking one', () => {

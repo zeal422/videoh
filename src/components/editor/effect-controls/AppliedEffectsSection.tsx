@@ -127,22 +127,26 @@ export function AppliedEffectsSection({ clip }: { clip: Clip }) {
           <DropdownMenuContent aria-label="Add effect">
             <DropdownMenuItem onSelect={() => add('crop')}>Crop</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => add('chromaKey')}>Chroma key</DropdownMenuItem>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Track matte</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent aria-label="Matte source track">
-                <DropdownMenuLabel>Source track (above this clip)</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                {matteTargets.length === 0 && (
-                  <DropdownMenuItem disabled>No track above this clip</DropdownMenuItem>
-                )}
-                {matteTargets.map((t) => (
-                  <DropdownMenuItem key={t.id} onSelect={() => add('trackMatte', t.id)}>
-                    {t.name}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuItem onSelect={() => add('motionBlur')}>Motion blur</DropdownMenuItem>
+            {clip.adjustment !== true && (
+              <>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>Track matte</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent aria-label="Matte source track">
+                    <DropdownMenuLabel>Source track (above this clip)</DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    {matteTargets.length === 0 && (
+                      <DropdownMenuItem disabled>No track above this clip</DropdownMenuItem>
+                    )}
+                    {matteTargets.map((t) => (
+                      <DropdownMenuItem key={t.id} onSelect={() => add('trackMatte', t.id)}>
+                        {t.name}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuItem onSelect={() => add('motionBlur')}>Motion blur</DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

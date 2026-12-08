@@ -550,7 +550,7 @@ describe('compound clips (0.8.1) static locks', () => {
 
   it('the speed and reverse controls are hidden for a compound clip', () => {
     const controls = read('src/components/editor/effect-controls/EffectControlsPanel.tsx')
-    expect(controls).toMatch(/!isText && !clip\.sequenceId && !clip\.shape && <SpeedSection/)
+    expect(controls).toMatch(/!isText && !clip\.sequenceId && !clip\.shape && !isAdjustment/)
   })
 
   it('add-track dispatches carry the active sequence field', () => {
@@ -679,5 +679,24 @@ describe('preview input hardening (0.29.6)', () => {
     expect(panel).toMatch(/const sy = scaleY \|\| 1/)
     expect(panel).toMatch(/args\.dx \/ w \/ sx/)
     expect(panel).toMatch(/args\.dy \/ h \/ sy/)
+  })
+})
+
+describe('adjustment layer static locks (0.36.0)', () => {
+  it('the clip has a fixed slate palette, an ADJUSTMENT label, and its own aria name', () => {
+    const clipView = read('src/components/editor/timeline/ClipView.tsx')
+    // Assert the palette BRANCH, not just the identifier it reads.
+    expect(clipView).toMatch(
+      /if \(isAdjustment\) return \{ body: 'border-slate-400\/50 bg-slate-700\/80' \}/,
+    )
+    // Assert the adjustment arm of the aria name itself.
+    expect(clipView).toMatch(/clip\.adjustment === true\s*\?\s*'Adjustment'\s*:/)
+    // The visible label stays a separate assertion.
+    expect(clipView).toMatch(/<span className="truncate">ADJUSTMENT<\/span>/)
+  })
+
+  it('the transform gizmo predicate rejects an adjustment', () => {
+    const preview = read('src/components/editor/PreviewPanel.tsx')
+    expect(preview).toMatch(/clip\.adjustment === true\) return undefined/)
   })
 })

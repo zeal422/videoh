@@ -91,7 +91,7 @@ Stable hooks used across flows and tests:
   `role="alert"` errors. Folder names are trimmed, 1..80 characters, and unique case-insensitively.
 - Query state resets on `projectEpoch` (including a same-id reinstall) and when the selected folder id
   disappears. Only `Project.mediaFolders` and the per-asset `folderId`/`favorite` persist, in project
-  format v12. Filtering never clears the Source monitor's selection.
+  format v13. Filtering never clears the Source monitor's selection.
 
 ## Filmstrips
 
@@ -415,6 +415,14 @@ Stable hooks used across flows and tests:
   the full marker list, and each half renders only what its own span contains.
 - Markers never affect playback or export (no burn-in, no chapter metadata).
 
+## Adjustment layers
+
+- Sequence > Add Adjustment Layer creates a new top video track and a four-second `adjustment: true` clip by default in one undo entry. The duration is not guaranteed: near `MAX_TIMELINE_SECONDS` the action shortens the clip to fit inside the cap, and it adds nothing when even `MIN_CLIP_DURATION` cannot fit. The clip has no picture of its own; for its span it snapshots the composite of every track below its lane in the same sequence, applies the clip's 1D/3D LUT, filter, permitted crop and chroma key in stored order, and blends the processed image over that snapshot with the shared `adjustmentPixel` formula at the evaluated opacity and blend mode. Preview and export share one renderer and one set of blend rules. Canvas-only paths copy the target into scratch without a full-frame readback; only the per-pixel blend path snapshots the target's original pixels.
+- A neutral layer (opacity 1, normal blend, no grade, no LUT, no enabled permitted effect) draws nothing. Opacity at or below zero also draws nothing. A keyframed opacity below 1 still draws, even when the processed image is pixel-identical at full opacity.
+- A consumed crop erases the lower composite at opacity 1 and dims it by `(1 - a)` below 1. The export always composites through an opaque black delivery matte, so transparency never reaches the encoder.
+- The kind is limited to a video lane and to opacity, grade, LUT, blend, crop, and chroma key. Retime, transform, audio, clip markers, links, transitions, motion blur, and track matte are refused by the command layer; the Inspector and Effect Controls hide those controls.
+- Multiple adjustments on one lane stack in start order. Inside a compound, the adjustment affects that compound's lower tracks only; root tracks below the container are outside its reach.
+
 ## Crossfade
 
 - The inspector's transition switch adds `transitionOut` to the clip and pulls the next clip left to
@@ -424,6 +432,8 @@ Stable hooks used across flows and tests:
   slider for feathered edges.
 - The video dissolve and audio ramp use the same linear alpha math and stay in sync.
 - Removing the transition only clears the flag; the overlap remains (the later clip wins visually).
+- Every caller uses `transitionPairAt` and the static `isMutualTransitionNeighbor` test. A pair exists only when the next/previous helpers agree; equal starts and a non-active clip between A and B are not a pair. Visual and monitor callers take a live pair first, then the completed pair with the greatest `span.end` while both clips remain active, and keep an older outgoing clip suppressed under a newer live pair. Audio callers use live pairs only, so the outgoing gain restores after the span.
+- The Inspector and `addTransition` use the static test to offer or create a transition, not the runtime winner. A stored transition can therefore be shadowed at the playhead by an earlier eligible pair while its own span covers the playhead: the Inspector shows a muted note and keeps the duration control enabled. A stored transition whose own span has already ended is inactive at that playhead, not shadowed, so the note stays hidden. A stored transition whose pair cannot run at all (no next clip, non-mutual, equal starts, next is an adjustment, picture-less, or too little overlap) shows an inactive note with a Remove button.
 
 ## Text overlays
 
@@ -917,8 +927,8 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
 
 ## Save, load, autosave, restore
 
-- **Save (`Ctrl+S`)** serializes to `.veproj.json` (version 12; versions 1 to 11 still load, and a
-  v12 file needs this build), including the media content hashes, the flat media folders and per-asset
+- **Save (`Ctrl+S`)** serializes to `.veproj.json` (version 13; versions 1 to 12 still load, and a
+  v13 file needs this build; 0.35.0 or older cannot open it and there is no downgrade), including the media content hashes, the flat media folders and per-asset
   folder/favorite fields, the project font library, track groups, the brand kit, shape clips, the root
   sequence In/Out range, and the static stretch pair (clamped 0.1..4, absent at 1), writes a claim shard for every hash the snapshot references, and downloads the file. A
   refused claim downloads nothing: a copy is never written with unclaimed media. Object URLs are
@@ -1213,7 +1223,10 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
   the playhead, when a visible source is offline, or when the active sequence cannot accept a new
   track, before any encoding starts. A clip whose evaluated opacity is zero draws nothing, so an
   offline source on a fully transparent clip does not block a still of the footage beneath it, and a
-  playhead with only fully transparent clips refuses as empty instead of encoding black.
+  playhead with only fully transparent clips refuses as empty instead of encoding black. A crop-only
+  or temperature/tint-only adjustment over an empty frame is also skipped: it cannot create picture
+  from black. A LUT can map black to another color and counts, and any adjustment over real footage
+  counts.
 - The frame renders at project size through the same compositor as the preview, on an opaque surface,
   and encodes a PNG. The PNG imports through the normal media path (thumbnail, hash, OPFS), then one
   batch adds the asset, a new video track at index 0 of the active sequence, and a 2 second still clip

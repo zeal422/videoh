@@ -56,6 +56,7 @@ import {
   MAX_SEQUENCE_DEPTH,
   MAX_TIMELINE_SECONDS,
   TRACK_GROUPS_MAX,
+  TRANSITION_MAX,
   TRANSITION_MIN,
   WAVEFORM_BUCKETS,
 } from '../constants'
@@ -2427,6 +2428,45 @@ describe('transitions', () => {
     expect(nb.start).toBe(5) // 6 - 1
   })
 
+  it('refuses a repositioned B whose end would pass the timeline cap', () => {
+    const { doc, videoAsset } = makeDoc()
+    const trackId = videoTrack(doc).id
+    const withClips = applyCommands(doc, [
+      {
+        type: 'addClip',
+        trackId,
+        clip: createClip({
+          id: 'cap_a',
+          mediaId: videoAsset.id,
+          start: MAX_TIMELINE_SECONDS - 10,
+          duration: 8,
+        }),
+      },
+      {
+        type: 'addClip',
+        trackId,
+        clip: createClip({
+          id: 'cap_b',
+          mediaId: videoAsset.id,
+          start: MAX_TIMELINE_SECONDS - 9,
+          duration: 5,
+        }),
+      },
+    ])
+    // B already overlaps deeper than the requested 2 s, so it would move
+    // right to cap - 4 and end one second past the cap.
+    expect(() =>
+      applyCommand(withClips, {
+        type: 'addTransition',
+        clipId: 'cap_a',
+        duration: 2,
+      }),
+    ).toThrow(/timeline limit/)
+    expect(videoTrack(withClips).clips.find((clip) => clip.id === 'cap_a')?.transitionOut).toBe(
+      undefined,
+    )
+  })
+
   it('addTransition stamps the requested dip type', () => {
     const { doc, a } = twoClips()
     const next = applyCommand(doc, {
@@ -2497,6 +2537,189 @@ describe('transitions', () => {
     })
   })
 
+  it('a type-only re-dispatch ignores a sibling at the existing start', () => {
+    const { doc, a, b, trackId } = twoClips()
+    const dipped = applyCommand(doc, {
+      type: 'addTransition',
+      clipId: a.id,
+      duration: 1,
+      transitionType: 'dipToBlack',
+    })
+    const moved = applyCommand(dipped, { type: 'moveClip', clipId: b.id, trackId, start: 3.5 })
+    const withSibling = applyCommand(moved, {
+      type: 'addClip',
+      trackId,
+      clip: createClip({ mediaId: doc.media[0]!.id, start: 3.5, duration: 4 }),
+    })
+    // The stored overlap no longer reaches A's tail, so a type switch moves
+    // nothing. The equal-start sibling at B's current start must not be read
+    // as an obstruction on that no-move path.
+    const next = applyCommand(withSibling, {
+      type: 'addTransition',
+      clipId: a.id,
+      duration: 1,
+      transitionType: 'crossfade',
+    })
+    const clips = videoTrack(next).clips
+    expect(clips.find((clip) => clip.id === a.id)?.transitionOut?.type).toBe('crossfade')
+    expect(clips.find((clip) => clip.id === b.id)?.start).toBe(3.5)
+  })
+
+  it('refuses a non-finite duration instead of writing NaN geometry', () => {
+    const { doc, a } = twoClips()
+    expect(() =>
+      applyCommand(doc, { type: 'addTransition', clipId: a.id, duration: Number.NaN }),
+    ).toThrow(/finite/)
+  })
+
+  it('refuses a non-finite transition duration on an addClip payload', () => {
+    const { doc, videoAsset } = makeDoc()
+    expect(() =>
+      applyCommand(doc, {
+        type: 'addClip',
+        trackId: videoTrack(doc).id,
+        clip: createClip({
+          id: 'clip_bad_transition',
+          mediaId: videoAsset.id,
+          start: 0,
+          duration: 2,
+          transitionOut: { type: 'crossfade', duration: Number.NaN },
+        }),
+      }),
+    ).toThrow(/positive finite/)
+  })
+
+  it('refuses a non-object transitionOut on an addClip payload', () => {
+    const { doc, videoAsset } = makeDoc()
+    expect(() =>
+      applyCommand(doc, {
+        type: 'addClip',
+        trackId: videoTrack(doc).id,
+        clip: createClip({
+          id: 'clip_non_object_transition',
+          mediaId: videoAsset.id,
+          start: 0,
+          duration: 2,
+          transitionOut: 5 as never,
+        }),
+      }),
+    ).toThrow(/Transition must be an object/)
+  })
+
+  it('clamps an over-max transition duration on an addClip payload', () => {
+    const { doc, videoAsset } = makeDoc()
+    const next = applyCommand(doc, {
+      type: 'addClip',
+      trackId: videoTrack(doc).id,
+      clip: createClip({
+        id: 'clip_clamped_transition',
+        mediaId: videoAsset.id,
+        start: 0,
+        duration: 2,
+        transitionOut: { type: 'crossfade', duration: 50 },
+      }),
+    })
+    const clip = videoTrack(next).clips.find(
+      (candidate) => candidate.id === 'clip_clamped_transition',
+    )
+    expect(clip?.transitionOut?.duration).toBe(TRANSITION_MAX)
+  })
+
+  it('canonicalizes invalid optional transition fields on an addClip payload', () => {
+    const { doc, videoAsset } = makeDoc()
+    const next = applyCommand(doc, {
+      type: 'addClip',
+      trackId: videoTrack(doc).id,
+      clip: createClip({
+        id: 'clip_canonical_transition',
+        mediaId: videoAsset.id,
+        start: 0,
+        duration: 2,
+        transitionOut: {
+          type: 'nonsense',
+          duration: 1,
+          direction: 'sideways',
+          edge: 'fuzzy',
+          feather: Number.NaN,
+        } as never,
+      }),
+    })
+    const installed = videoTrack(next).clips.find(
+      (candidate) => candidate.id === 'clip_canonical_transition',
+    )?.transitionOut
+    expect(installed).toEqual({ type: 'crossfade', duration: 1, feather: 0.1 })
+    const reloaded = deserializeDoc(JSON.parse(JSON.stringify(serializeDoc(next)))).doc
+    const saved = videoTrack(reloaded).clips.find(
+      (candidate) => candidate.id === 'clip_canonical_transition',
+    )
+    expect(saved?.transitionOut).toEqual(installed)
+  })
+
+  it('canonicalizes invalid optional transition fields on an addSequence payload', () => {
+    const { doc, videoAsset } = makeDoc()
+    const sequence: Sequence = {
+      id: 'seq_transition_fields',
+      name: 'Transition fields',
+      tracks: [
+        createTrack('video', 1, {
+          id: 'seq_transition_track',
+          clips: [
+            createClip({
+              id: 'seq_transition_clip',
+              mediaId: videoAsset.id,
+              start: 0,
+              duration: 2,
+              transitionOut: {
+                type: 'nonsense',
+                duration: 1,
+                direction: 'sideways',
+                edge: 'fuzzy',
+                feather: 99,
+              } as never,
+            }),
+          ],
+        }),
+      ],
+    }
+    const next = applyCommand(doc, { type: 'addSequence', sequence })
+    const installed = next.project.sequences?.find(
+      (candidate) => candidate.id === 'seq_transition_fields',
+    )?.tracks[0].clips[0].transitionOut
+    expect(installed).toEqual({
+      type: 'crossfade',
+      duration: 1,
+      feather: 0.5,
+    })
+    const reloaded = deserializeDoc(JSON.parse(JSON.stringify(serializeDoc(next)))).doc
+    const saved = reloaded.project.sequences?.find(
+      (candidate) => candidate.id === 'seq_transition_fields',
+    )?.tracks[0].clips[0]
+    expect(saved?.transitionOut).toEqual(installed)
+  })
+
+  it('refuses an addSequence transition with no positive finite duration', () => {
+    const { doc, videoAsset } = makeDoc()
+    const sequence: Sequence = {
+      id: 'seq_bad_transition',
+      name: 'Bad transition',
+      tracks: [
+        createTrack('video', 1, {
+          id: 'seq_bad_track',
+          clips: [
+            createClip({
+              id: 'seq_bad_clip',
+              mediaId: videoAsset.id,
+              start: 0,
+              duration: 2,
+              transitionOut: { type: 'crossfade', duration: Number.NaN },
+            }),
+          ],
+        }),
+      ],
+    }
+    expect(() => applyCommand(doc, { type: 'addSequence', sequence })).toThrow(/positive finite/)
+  })
+
   it('clamps duration to the shorter clip', () => {
     const { doc, a } = twoClips()
     const next = applyCommand(doc, {
@@ -2504,7 +2727,7 @@ describe('transitions', () => {
       clipId: a.id,
       duration: 50,
     })
-    expect(videoTrack(next).clips[0].transitionOut?.duration).toBe(4) // min(6,4, TRANSITION_MAX)
+    expect(videoTrack(next).clips[0].transitionOut?.duration).toBe(4) // min(a.duration - MIN, b.duration, TRANSITION_MAX)
   })
 
   it('throws without a following clip', () => {
@@ -3249,6 +3472,18 @@ describe('effects commands (0.8.6)', () => {
         effectId: 'fx_dup',
       }),
     ).toThrow(EditorCommandError)
+  })
+
+  it('addEffect keeps the generated-id fallback for an ordinary empty id', () => {
+    const { doc } = fxDoc()
+    const next = applyCommand(doc, {
+      type: 'addEffect',
+      clipId: 'clip1',
+      effectType: 'crop',
+      effectId: '',
+    })
+    const effect = next.project.tracks[1].clips[0].effects?.[0]
+    expect(effect?.id).toMatch(/^fx_/)
   })
 
   it('addEffect matte requires a valid above-track id', () => {
@@ -4436,7 +4671,9 @@ describe('structural id trust boundary (0.28.2)', () => {
       tracks: [
         createTrack('video', 1, {
           id: trackId,
-          clips: clipId ? [createClip({ id: clipId, start: 0, duration: 1 })] : [],
+          clips: clipId
+            ? [createClip({ id: clipId, mediaId: 'media_payload', start: 0, duration: 1 })]
+            : [],
         }),
       ],
     }
@@ -4814,7 +5051,12 @@ describe('addSequence payload clip invariants (0.28.2)', () => {
           id: 'seq_lane_video',
           clips: [
             createClip({ id: 'dangling_media', mediaId: 'missing_asset', start: 0, duration: 2 }),
-            createClip({ id: 'media_less', start: 0, duration: 2 }),
+            createClip({
+              id: 'media_less',
+              start: 0,
+              duration: 2,
+              markers: [{ id: 'marker_keep', time: 0 }],
+            }),
           ],
         }),
         createTrack('text', 1, {
@@ -4843,7 +5085,7 @@ describe('addSequence payload clip invariants (0.28.2)', () => {
     ]
     for (const [id, start, inPoint] of cases) {
       const sequence = sequenceWith(
-        createClip({ id, start, inPoint, duration: 2 }),
+        createClip({ id, mediaId: doc.media[0].id, start, inPoint, duration: 2 }),
         `seq_timing_${id}`,
       )
       const next = applyCommand(doc, { type: 'addSequence', sequence })

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { crossfadeFactor } from '../transition'
 import {
   clipCrossfadeSchedule,
   clipGainSchedule,
@@ -317,6 +318,25 @@ describe('planVideoFrame', () => {
     expect(alphaB).toBeCloseTo(0.5, 5)
   })
 
+  it('treats an in-memory NaN transition duration as no transition', () => {
+    const a = videoClip({
+      id: 'nan_a',
+      start: 0,
+      duration: 4,
+      transitionOut: { type: 'crossfade', duration: Number.NaN },
+    })
+    const b = videoClip({ id: 'nan_b', start: 2, duration: 4 })
+    const d = doc([{ kind: 'video', clips: [a, b] }], [asset()])
+    const plan = planVideoFrame(d, 3)
+    // No pair wins, so both pictures draw at their own opacity instead of
+    // propagating a NaN alpha into the encoder.
+    expect(plan.draws.map((draw) => [draw.clip.id, draw.alpha])).toEqual([
+      ['nan_a', 1],
+      ['nan_b', 1],
+    ])
+    expect(clipCrossfadeSchedule(a, d.project.tracks[0])).toEqual([])
+  })
+
   it('a third overlap still draws at full opacity during a transition', () => {
     const a = videoClip({
       id: 'a1',
@@ -330,6 +350,27 @@ describe('planVideoFrame', () => {
     const plan = planVideoFrame(d, 3.5)
     expect(plan.draws.map((draw) => draw.clip.id)).toEqual(['a1', 'a2', 'a3'])
     expect(plan.draws.find((draw) => draw.clip.id === 'a3')?.alpha).toBe(1)
+  })
+
+  it('does not revive a clip suppressed by a completed transition under a newer live pair', () => {
+    const a = videoClip({
+      id: 'sup_a',
+      start: 0,
+      duration: 40,
+      transitionOut: { type: 'crossfade', duration: 2 },
+    })
+    const b = videoClip({ id: 'sup_b', start: 18, duration: 40 })
+    const c = videoClip({
+      id: 'sup_c',
+      start: 20,
+      duration: 30,
+      transitionOut: { type: 'crossfade', duration: 2 },
+    })
+    const d = videoClip({ id: 'sup_d', start: 28, duration: 30 })
+    const plan = planVideoFrame(doc([{ kind: 'video', clips: [a, b, c, d] }], [asset()]), 29)
+    // A's pair completed at 20 and A is still active, but C/D is the live pair
+    // at 29. A must stay suppressed instead of re-entering at full alpha.
+    expect(plan.draws.map((draw) => draw.clip.id)).toEqual(['sup_b', 'sup_c', 'sup_d'])
   })
 
   it('dip spans fade out, hit black, then fade in', () => {
@@ -1252,6 +1293,66 @@ describe('clipCrossfadeSchedule', () => {
     const track = createTrack('audio', 1, { id: 'track_a', clips: [a, b] })
     expect(clipCrossfadeSchedule(track.clips[0], track)).toEqual([])
     expect(clipCrossfadeSchedule(track.clips[1], track)).toEqual([])
+  })
+
+  it('restores a completed outgoing clip to unity at time 24', () => {
+    const a = audioClip({
+      id: 'done_a',
+      start: 0,
+      duration: 40,
+      transitionOut: { type: 'crossfade' as const, duration: 2 },
+    })
+    const b = audioClip({ id: 'done_b', start: 18, duration: 40 })
+    const track = createTrack('audio', 1, { id: 'track_done', clips: [a, b] })
+    expect(crossfadeFactor(track, a, 24)).toBe(1)
+    expect(scheduleValueAt(clipCrossfadeSchedule(a, track), 24)).toBe(1)
+  })
+
+  it('keeps dip-to-black audio linear by design', () => {
+    const a = audioClip({
+      id: 'dip_a',
+      start: 0,
+      duration: 4,
+      transitionOut: { type: 'dipToBlack' as const, duration: 2 },
+    })
+    const b = audioClip({ id: 'dip_b', start: 2, duration: 4 })
+    const track = createTrack('audio', 1, { id: 'track_dip', clips: [a, b] })
+    for (const clip of [a, b]) {
+      const events = clipCrossfadeSchedule(clip, track)
+      for (const time of [2.5, 3, 3.5]) {
+        expect(scheduleValueAt(events, time), `${clip.id} at ${time}`).toBeCloseTo(
+          crossfadeFactor(track, clip, time),
+          6,
+        )
+      }
+    }
+  })
+
+  it('matches crossfadeFactor at interiors and across a winner change', () => {
+    const a = audioClip({
+      id: 'a',
+      start: 0,
+      duration: 10,
+      transitionOut: { type: 'crossfade' as const, duration: 2 },
+    })
+    const b = audioClip({
+      id: 'b',
+      start: 6,
+      duration: 8,
+      transitionOut: { type: 'crossfade' as const, duration: 2 },
+    })
+    const c = audioClip({ id: 'c', start: 8, duration: 8 })
+    const track = createTrack('audio', 1, { id: 'track_change', clips: [a, b, c] })
+    const points = [5.5, 6, 7, 7.5, 7.999, 8, 8.001, 9, 9.999, 10, 10.001, 11]
+    for (const clip of [a, b]) {
+      const events = clipCrossfadeSchedule(clip, track)
+      for (const time of points) {
+        expect(scheduleValueAt(events, time), `${clip.id} at ${time}`).toBeCloseTo(
+          crossfadeFactor(track, clip, time),
+          6,
+        )
+      }
+    }
   })
 })
 

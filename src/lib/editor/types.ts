@@ -400,6 +400,13 @@ export interface Clip {
   flipX?: boolean
   /** Mirror the drawn picture vertically (0.24.0). Absent means false. */
   flipY?: boolean
+  /**
+   * Adjustment layer (0.36.0): the clip draws no picture of its own and applies
+   * its grade, LUT, opacity, blend, crop, and chroma key to the lower composite
+   * inside its own sequence. The discriminator is `true` only, so a runtime
+   * `false` is refused rather than silently treated as a normal clip.
+   */
+  adjustment?: true
   /** Text content — present for text clips only. */
   text?: string
   style?: TextStyle

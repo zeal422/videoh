@@ -24,7 +24,7 @@ import {
   CROP_MIN,
   MAX_BLUR_SAMPLES,
 } from './constants'
-import { findClip, findTrackIn, sequenceTracks, uid } from './factories'
+import { findClip, sequenceTracks, uid } from './factories'
 import {
   animatedValue,
   evaluateKeyframes,
@@ -421,6 +421,28 @@ export function createEffectEntry(type: EffectType): EffectEntry {
 }
 
 /**
+ * Resolve a matte entry against an explicit track list (the owning sequence's
+ * lanes). Split out from `resolveMatteTrack` so an incoming sequence can be
+ * validated before it is installed in the doc.
+ */
+export function resolveMatteTrackIn(
+  tracks: readonly Track[],
+  clipId: string,
+  entry: Extract<EffectEntry, { type: 'trackMatte' }>,
+): Track | undefined {
+  if (typeof entry.trackId !== 'string' || entry.trackId === '') return undefined
+  const clipIndex = tracks.findIndex((t) => t.clips.some((c) => c.id === clipId))
+  const sourceIndex = tracks.findIndex((t) => t.id === entry.trackId)
+  if (clipIndex === -1 || sourceIndex === -1 || sourceIndex >= clipIndex) return undefined
+  const source = tracks[sourceIndex]
+  // Audio lanes carry no picture: a matte pointing at one would mask
+  // everything with an empty surface (the UI offers video/text only, and the
+  // trust boundary re-validates that here for command/file input).
+  if (source.kind !== 'video' && source.kind !== 'text') return undefined
+  return source
+}
+
+/**
  * Resolve a matte entry to its source track: the `trackId` must name a track
  * in the clip's OWNING sequence (found via `findClip`) that sits ABOVE the
  * clip's track (lower index; `tracks[0]` is topmost). Anything else is
@@ -431,20 +453,9 @@ export function resolveMatteTrack(
   clipId: string,
   entry: Extract<EffectEntry, { type: 'trackMatte' }>,
 ): Track | undefined {
-  if (typeof entry.trackId !== 'string' || entry.trackId === '') return undefined
   const owner = findClip(doc, clipId)
   if (!owner) return undefined
-  const tracks = sequenceTracks(doc, owner.sequenceId)
-  const clipIndex = tracks.findIndex((t) => t.id === owner.track.id)
-  const source = findTrackIn(doc, entry.trackId)
-  if (!source || source.sequenceId !== owner.sequenceId) return undefined
-  // Audio lanes carry no picture: a matte pointing at one would mask
-  // everything with an empty surface (the UI offers video/text only, and the
-  // trust boundary re-validates that here for command/file input).
-  if (source.track.kind !== 'video' && source.track.kind !== 'text') return undefined
-  const sourceIndex = tracks.findIndex((t) => t.id === entry.trackId)
-  if (clipIndex === -1 || sourceIndex === -1 || sourceIndex >= clipIndex) return undefined
-  return source.track
+  return resolveMatteTrackIn(sequenceTracks(doc, owner.sequenceId), clipId, entry)
 }
 
 /** Chroma similarity bounds (re-exported for the keyer UI; bounds live in constants). */ export const CHROMA_BOUNDS =
@@ -454,3 +465,204 @@ export function resolveMatteTrack(
     clip: { min: CHROMA_CLIP_MIN, max: CHROMA_CLIP_MAX },
     despill: { min: CHROMA_DESPILL_MIN, max: CHROMA_DESPILL_MAX },
   } as const
+
+/** Straight RGB channels in 0..1. */
+export type Rgb = readonly [number, number, number]
+/** Premultiplied RGBA channels in 0..1. */
+export type Rgba = readonly [number, number, number, number]
+
+const clamp01 = (v: number): number => Math.min(1, Math.max(0, v))
+
+function multiplyChannel(b: number, s: number): number {
+  return b * s
+}
+
+function screenChannel(b: number, s: number): number {
+  return b + s - b * s
+}
+
+function hardLightChannel(b: number, s: number): number {
+  return s <= 0.5 ? multiplyChannel(b, 2 * s) : screenChannel(b, 2 * s - 1)
+}
+
+function softLightChannel(b: number, s: number): number {
+  if (s <= 0.5) return b - (1 - 2 * s) * b * (1 - b)
+  const d = b <= 0.25 ? ((16 * b - 12) * b + 4) * b : Math.sqrt(b)
+  return b + (2 * s - 1) * (d - b)
+}
+
+function colorDodgeChannel(b: number, s: number): number {
+  if (b <= 0) return 0
+  if (s >= 1) return 1
+  return Math.min(1, b / (1 - s))
+}
+
+function colorBurnChannel(b: number, s: number): number {
+  if (b >= 1) return 1
+  if (s <= 0) return 0
+  return 1 - Math.min(1, (1 - b) / s)
+}
+
+const LUM = [0.3, 0.59, 0.11] as const
+
+function lum(c: Rgb): number {
+  return LUM[0] * c[0] + LUM[1] * c[1] + LUM[2] * c[2]
+}
+
+function clipColor(c: Rgb): Rgb {
+  const l = lum(c)
+  const n = Math.min(c[0], c[1], c[2])
+  const x = Math.max(c[0], c[1], c[2])
+  let r = c[0]
+  let g = c[1]
+  let b = c[2]
+  if (n < 0 && l - n > 0) {
+    r = l + ((r - l) * l) / (l - n)
+    g = l + ((g - l) * l) / (l - n)
+    b = l + ((b - l) * l) / (l - n)
+  }
+  if (x > 1 && x - l > 0) {
+    r = l + ((r - l) * (1 - l)) / (x - l)
+    g = l + ((g - l) * (1 - l)) / (x - l)
+    b = l + ((b - l) * (1 - l)) / (x - l)
+  }
+  return [clamp01(r), clamp01(g), clamp01(b)]
+}
+
+function setLum(c: Rgb, l: number): Rgb {
+  const d = l - lum(c)
+  return clipColor([c[0] + d, c[1] + d, c[2] + d])
+}
+
+function sat(c: Rgb): number {
+  return Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2])
+}
+
+function setSat(c: Rgb, s: number): Rgb {
+  // Order the three channels without allocating an array or sorting per pixel.
+  // Strict comparisons keep the stable order the old sort produced for ties.
+  let minChannel = 0
+  let midChannel = 1
+  let maxChannel = 2
+  if (c[minChannel] > c[midChannel]) {
+    const swap = minChannel
+    minChannel = midChannel
+    midChannel = swap
+  }
+  if (c[midChannel] > c[maxChannel]) {
+    const swap = midChannel
+    midChannel = maxChannel
+    maxChannel = swap
+  }
+  if (c[minChannel] > c[midChannel]) {
+    const swap = minChannel
+    minChannel = midChannel
+    midChannel = swap
+  }
+  const min = c[minChannel]
+  const mid = c[midChannel]
+  const max = c[maxChannel]
+  const out: [number, number, number] = [0, 0, 0]
+  if (max > min) {
+    out[midChannel] = ((mid - min) * s) / (max - min)
+    out[maxChannel] = s
+  }
+  return out
+}
+
+/**
+ * W3C Compositing and Blending Level 1 blend function on straight colors.
+ * `linearDodge` is the one extension outside the spec and uses the additive
+ * formula. Backdrop is the first argument, source the second.
+ */
+export function blendStraightColor(backdrop: Rgb, source: Rgb, mode: BlendMode): Rgb {
+  if (mode === 'normal') return [clamp01(source[0]), clamp01(source[1]), clamp01(source[2])]
+  if (mode === 'hue') return setLum(setSat(source, sat(backdrop)), lum(backdrop))
+  if (mode === 'saturation') return setLum(setSat(backdrop, sat(source)), lum(backdrop))
+  if (mode === 'color') return setLum(source, lum(backdrop))
+  if (mode === 'luminosity') return setLum(backdrop, lum(source))
+  const channel = (b: number, s: number): number => {
+    switch (mode) {
+      case 'multiply':
+        return multiplyChannel(b, s)
+      case 'screen':
+        return screenChannel(b, s)
+      case 'overlay':
+        return hardLightChannel(s, b)
+      case 'darken':
+        return Math.min(b, s)
+      case 'lighten':
+        return Math.max(b, s)
+      case 'colorDodge':
+        return colorDodgeChannel(b, s)
+      case 'colorBurn':
+        return colorBurnChannel(b, s)
+      case 'hardLight':
+        return hardLightChannel(b, s)
+      case 'softLight':
+        return softLightChannel(b, s)
+      case 'difference':
+        return Math.abs(b - s)
+      case 'exclusion':
+        return b + s - 2 * b * s
+      case 'linearDodge':
+        return Math.min(1, b + s)
+      default:
+        return s
+    }
+  }
+  return [
+    clamp01(channel(backdrop[0], source[0])),
+    clamp01(channel(backdrop[1], source[1])),
+    clamp01(channel(backdrop[2], source[2])),
+  ]
+}
+
+/**
+ * The canonical adjustment blend. O is the lower composite, P the processed
+ * snapshot, both premultiplied. The layer keeps P's alpha; opacity blends the
+ * whole result against O. Replace semantics: a consumed crop sets P to
+ * transparent, so at opacity 1 the lower composite is erased, not masked.
+ */
+export function adjustmentPixel(O: Rgba, P: Rgba, opacity: number, mode: BlendMode): Rgba {
+  const a = clamp01(Number.isFinite(opacity) ? opacity : 0)
+  const oa = clamp01(O[3])
+  const pa = clamp01(P[3])
+  const Oc: Rgb = oa > 0 ? [O[0] / oa, O[1] / oa, O[2] / oa] : [0, 0, 0]
+  const Pc: Rgb = pa > 0 ? [P[0] / pa, P[1] / pa, P[2] / pa] : [0, 0, 0]
+  let B: Rgba
+  if (mode === 'normal') {
+    B = P
+  } else if (pa === 0) {
+    B = [0, 0, 0, 0]
+  } else if (oa === 0) {
+    B = P
+  } else {
+    const blended = blendStraightColor(Oc, Pc, mode)
+    B = [pa * blended[0], pa * blended[1], pa * blended[2], pa]
+  }
+  const result: Rgba = [
+    clamp01((1 - a) * O[0] + a * B[0]),
+    clamp01((1 - a) * O[1] + a * B[1]),
+    clamp01((1 - a) * O[2] + a * B[2]),
+    clamp01((1 - a) * oa + a * B[3]),
+  ]
+  if (result[0] === 0 && result[1] === 0 && result[2] === 0 && result[3] === 0) {
+    return [0, 0, 0, 0]
+  }
+  return result
+}
+
+/** Straight 8-bit RGBA to premultiplied 0..1 (the canvas read bridge). */
+export function rgba8ToPremultiplied(r: number, g: number, b: number, a: number): Rgba {
+  const alpha = clamp01(a / 255)
+  return [clamp01(r / 255) * alpha, clamp01(g / 255) * alpha, clamp01(b / 255) * alpha, alpha]
+}
+
+/** Premultiplied 0..1 to straight 8-bit RGBA (the canvas write bridge). */
+export function premultipliedToRgba8(p: Rgba): [number, number, number, number] {
+  const alpha = clamp01(p[3])
+  if (alpha === 0) return [0, 0, 0, 0]
+  const straight = (v: number) => Math.round(clamp01(v / alpha) * 255)
+  return [straight(p[0]), straight(p[1]), straight(p[2]), Math.round(alpha * 255)]
+}

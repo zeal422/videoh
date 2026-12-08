@@ -22,6 +22,17 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.36.0',
+    date: '2026-12-07',
+    highlights: [
+      'Adjustment layers apply color grade, LUT, opacity, blend, crop, and chroma key to every track below them, in preview and export',
+      'Project files move to format v13; a v13 project cannot be opened by 0.35.0 or older, and there is no downgrade',
+      'Transitions now use one static-neighbor rule: equal starts never transition, a completed pair keeps its terminal picture, and audio switches and restores at the span boundary',
+      'A stored transition that cannot run shows an Inspector note with Remove instead of disappearing silently',
+      'Freeze Frame keeps adjustment transparency through the render and saves an opaque black-backed PNG',
+    ],
+  },
+  {
     version: '0.35.0',
     date: '2026-12-05',
     highlights: [

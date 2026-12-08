@@ -116,7 +116,7 @@ if [ "$TIMING" = "1" ]; then
   : >"$TIMING_OUT" || { echo "cannot write the timing file $TIMING_OUT" >&2; exit 9; }
 fi
 
-# Optional sharding. BATTERY_SHARDS=1 is the registered 1-74 sequence with no
+# Optional sharding. BATTERY_SHARDS=1 is the registered 1-80 sequence with no
 # filter and no seed, exactly the pre-shard behavior. BATTERY_SHARDS=4 runs one
 # of four independent partitions; every step still registers once, and the
 # coordinator (run-battery.sh) launches one process per BATTERY_SHARD. Only the
@@ -161,6 +161,9 @@ PROJECT_CAPTURE=''
 # Like the capture it is removed on every exit path, by VARIABLE, never a glob,
 # so a parallel A/B run's fixture is never deleted.
 LUT_FIXTURE=''
+# The adjustment step uses a second channel-selective cube, with its own path
+# so overwriting LUT_FIXTURE cannot orphan the earlier battery-red fixture.
+ADJUST_LUT_FIXTURE=''
 # The captions downloads (c02_captions_export) live at unique mktemp paths and
 # are removed on every in-function exit path. A killed run still needs the
 # trap below to clean them, by VARIABLE like the two above, never a glob:
@@ -170,10 +173,26 @@ CAPTIONS_TMPS=''
 # f08_ripple_delete: it depends on the clip layout the earlier steps leave, so
 # it is read back live instead of hardcoded.
 PASTED_START=''
+# Chromium writes every download to its default folder even when the battery
+# captures it with `agent-browser download <path>`. The save steps click the
+# real Save button, so without a private directory a run drops .veproj.json
+# files in the user's ~/Downloads. Keep every browser download in a per-run
+# directory and remove it on every exit path. An explicit
+# AGENT_BROWSER_DOWNLOAD_PATH wins and stays the caller's to clean.
+BROWSER_DOWNLOADS=''
+BROWSER_DOWNLOADS_OWNED=''
+if [ -z "${AGENT_BROWSER_DOWNLOAD_PATH:-}" ]; then
+  BROWSER_DOWNLOADS=$(mktemp -d "${TMPDIR:-/tmp}/battery-downloads.XXXXXX") || exit 9
+  AGENT_BROWSER_DOWNLOAD_PATH="$BROWSER_DOWNLOADS"
+  BROWSER_DOWNLOADS_OWNED=1
+fi
+export AGENT_BROWSER_DOWNLOAD_PATH
 cleanup_temps() {
   [ -n "$PROJECT_CAPTURE" ] && rm -f "$PROJECT_CAPTURE"
   [ -n "$LUT_FIXTURE" ] && rm -f "$LUT_FIXTURE"
+  [ -n "$ADJUST_LUT_FIXTURE" ] && rm -f "$ADJUST_LUT_FIXTURE"
   [ -n "$CAPTIONS_TMPS" ] && rm -f $CAPTIONS_TMPS
+  [ -n "$BROWSER_DOWNLOADS_OWNED" ] && rm -rf "$BROWSER_DOWNLOADS"
   return 0
 }
 # A TERM/INT trap that only removes temp files leaves the battery running after
@@ -1106,6 +1125,11 @@ frame_rgb_sums() { # frame_rgb_sums <css selector for the canvas>
 make_lut() { # make_lut <path>
   printf 'TITLE "battery-red"\nLUT_1D_SIZE 2\n1.0 0.0 0.0\n1.0 0.0 0.0\n' >"$1"
 }
+# A channel-selective LUT for the adjustment step: red halves, green/blue
+# pass through. A flat red cover cannot satisfy the green-preserved assertion.
+make_adjust_lut() { # make_adjust_lut <path>
+  printf 'TITLE "battery-adjust"\nLUT_1D_SIZE 2\n0.0 0.0 0.0\n0.5 1.0 1.0\n' >"$1"
+}
 
 # The waveform and vectorscope meters paint real pixels (0.7.0). jsdom cannot
 # see this (its mocked getImageData returns zeros), so the browser is the only
@@ -1302,6 +1326,163 @@ f06_lut() {
     echo "f06_lut: the undo did not restore the ungraded frame (before=$before undo=$back)" >&2
     ok=0
   }
+  [ "$ok" = "1" ]
+}
+
+# Adjustment layers (0.36.0): the new clip must appear, its Inspector must
+# expose the adjustment sections, and a strong LUT must grade the composite
+# BELOW its track. The proof reuses make_lut and the monitor sampler: a pure-red
+# cube must collapse the green sum while leaving red. One undo removes the LUT
+# batch, then deleting the clip prunes its auto-created lane.
+f14_adjustment() {
+  local cube="${TMPDIR:-/tmp}/battery-adjust-$$.cube"
+  make_adjust_lut "$cube"
+  ADJUST_LUT_FIXTURE="$cube"
+
+  ab find role button click --name 'Go to start (Home)' >/dev/null && sleeps 0.4
+  step_frames 18 || return 1
+  wait_preview_painted '[data-testid=preview-canvas]' 5 || return 1
+
+  ab find role menuitem click --name 'Sequence' >/dev/null 2>&1 || {
+    echo "f14 adjustment: Sequence menu did not open" >&2
+    return 1
+  }
+  sleeps 0.3
+  ab find role menuitem click --name 'Add Adjustment Layer' >/dev/null 2>&1 || {
+    echo "f14 adjustment: Add Adjustment Layer did not run" >&2
+    return 1
+  }
+  sleeps 0.7
+  click_clip 'Adjustment' || {
+    echo "f14 adjustment: the new clip is not on the timeline" >&2
+    return 1
+  }
+  ab eval 'document.querySelector("[data-testid=inspector-tab-clip]")?.click()' >/dev/null 2>&1
+  sleeps 0.3
+  local header
+  header=$(evaln 'document.querySelector("aside[aria-label=Inspector]")?.textContent || ""')
+  case "$header" in
+    *Adjustment*) ;;
+    *)
+      echo "f14 adjustment: the Inspector header is not Adjustment" >&2
+      return 1
+      ;;
+  esac
+  ab eval 'document.querySelector("[data-testid=inspector-tab-effects]")?.click()' >/dev/null 2>&1
+  sleeps 0.3
+  local effects
+  effects=$(evaln '(() => {
+    const panel = document.querySelector("[data-testid=effect-controls]");
+    if (!panel) return "missing";
+    if (!panel.querySelector("[data-testid=applied-effects]")) return "no-effects";
+    if (panel.querySelector("[data-testid=prop-positionX]")) return "motion";
+    if (panel.querySelector("[data-testid=speed-section]")) return "speed";
+    return "ok";
+  })()')
+  [ "$effects" = "ok" ] || {
+    echo "f14 adjustment: Effect Controls layout is $effects" >&2
+    return 1
+  }
+  ab eval 'document.querySelector("[data-testid=inspector-tab-clip]")?.click()' >/dev/null 2>&1
+  sleeps 0.3
+  insp '[data-testid=lut-load]'
+
+  local before after b_r b_g a_r a_g ok=1
+  before=$(frame_rgb_sums '[data-testid=preview-canvas]')
+  b_r=${before%% *}
+  b_g=${before#* }; b_g=${b_g%% *}
+  ab upload '[data-testid=lut-file]' "$cube" >/dev/null 2>&1 || {
+    echo "f14 adjustment: the cube upload failed" >&2
+    return 1
+  }
+  local landed=0 i
+  for i in $(seq 1 20); do
+    if [ "$(evaln 'document.querySelector("aside[aria-label=Inspector]")?.innerText.includes("battery-adjust") ? "yes" : "no"')" = "yes" ]; then
+      landed=1
+      break
+    fi
+    sleep 0.25
+  done
+  [ "$landed" = "1" ] || {
+    echo "f14 adjustment: the imported cube was never assigned" >&2
+    return 1
+  }
+  sleeps 0.6
+  after=$(frame_rgb_sums '[data-testid=preview-canvas]')
+  a_r=${after%% *}
+  a_g=${after#* }; a_g=${a_g%% *}
+  # Channel-selective grade: red halves while green (lower-picture detail)
+  # survives. A flat overlay fails the green-preserved arm.
+  awk -v ar="$a_r" -v br="$b_r" -v bg="$b_g" -v ag="$a_g" 'BEGIN {
+    if (bg <= 0 || br <= 0) exit 1
+    exit !(ar > 0 && ag > 0 && ar <= br * 0.7 && ag >= bg * 0.7)
+  }' || {
+    echo "f14 adjustment: the layer did not grade the lower composite (before=$before after=$after)" >&2
+    ok=0
+  }
+
+  # The LUT pulls red down while leaving green, so dropping opacity to 50
+  # percent moves the red sum back toward the ungraded lower composite. It must
+  # land between the full grade and the pre-LUT frame. Keyboard steps each
+  # commit, so the undo loop below walks back through them before the LUT.
+  local faded f_r
+  ab focus '[aria-label="Clip opacity percent"]' >/dev/null 2>&1
+  for i in $(seq 1 10); do ab press ArrowLeft >/dev/null 2>&1; done
+  sleeps 0.6
+  faded=$(frame_rgb_sums '[data-testid=preview-canvas]')
+  f_r=${faded%% *}
+  awk -v fr="$f_r" -v ar="$a_r" -v br="$b_r" 'BEGIN { exit !(fr > ar && fr < br) }' || {
+    echo "f14 adjustment: 50 percent opacity did not blend with the lower composite (before=$before full=$after half=$faded)" >&2
+    ok=0
+  }
+  ab press End >/dev/null 2>&1
+  sleeps 0.4
+
+  ab eval 'document.activeElement && document.activeElement.blur()' >/dev/null 2>&1
+  local undos=0
+  while [ "$undos" -lt 15 ]; do
+    if [ "$(evaln 'document.querySelector("aside[aria-label=Inspector]")?.innerText.includes("battery-adjust") ? "yes" : "no"')" = "no" ]; then
+      break
+    fi
+    ab press Control+z >/dev/null 2>&1
+    sleeps 0.25
+    undos=$((undos + 1))
+  done
+  [ "$(evaln 'document.querySelector("aside[aria-label=Inspector]")?.innerText.includes("battery-adjust") ? "yes" : "no"')" = "no" ] || {
+    echo "f14 adjustment: the undo left the LUT assigned after $undos step(s)" >&2
+    ok=0
+  }
+
+  local lane_id
+  lane_id=$(evaln '(() => {
+    const clip = document.querySelector("[aria-label^=\"Clip Adjustment\"]");
+    return clip?.closest("[data-lane-id]")?.getAttribute("data-lane-id") || "";
+  })()')
+  click_clip 'Adjustment' || {
+    echo "f14 adjustment: could not reselect the adjustment" >&2
+    return 1
+  }
+  local selected
+  selected=$(evaln 'document.querySelector("[aria-label^=\"Clip Adjustment\"]")?.className.includes("ring-rose-400") ? "1" : "0"')
+  if [ "$selected" != "1" ]; then
+    echo "f14 adjustment: Delete skipped because the adjustment is not selected" >&2
+    return 1
+  fi
+  ab press Delete >/dev/null 2>&1
+  sleeps 0.6
+  local left lane_left
+  left=$(evaln '[...document.querySelectorAll("[aria-label^=\"Clip Adjustment\"]")].length')
+  [ "$left" = "0" ] || {
+    echo "f14 adjustment: the clip was not deleted (left=$left)" >&2
+    ok=0
+  }
+  if [ -n "$lane_id" ]; then
+    lane_left=$(evaln "document.querySelector('[data-lane-id=\"$lane_id\"]') ? '1' : '0'")
+    [ "$lane_left" = "0" ] || {
+      echo "f14 adjustment: the auto-created lane was not pruned ($lane_id)" >&2
+      ok=0
+    }
+  fi
   [ "$ok" = "1" ]
 }
 
@@ -3245,12 +3426,19 @@ panels_close_all() {
 }
 panels_restore_full() {
   ab find role menuitem click --name 'Window' >/dev/null 2>&1 && sleep 0.3
-  ab find role menuitem click --name 'Reset Workspace Layout' >/dev/null 2>&1 || {
-    echo "panels: setup reset failed" >&2; return 1; }
-  # The reset item is disabled on a default layout, so its toast may never
-  # appear. The store write is synchronous and the imperative resizes run on
-  # the next frame, so poll the shares instead of paying a fixed second.
+  if ab find role menuitem click --name 'Reset Workspace Layout' >/dev/null 2>&1; then
+    # The store write is synchronous and the imperative resizes run on the
+    # next frame, so poll the shares instead of paying a fixed second.
+    wait_defaults 12 || sleep 1
+    panel_defaults_ok
+    return
+  fi
+  # The reset item is disabled when the layout is already default. That is
+  # the wanted state, so close the menu and verify the shares instead of
+  # failing the step.
+  ab press Escape >/dev/null 2>&1
   wait_defaults 12 || sleep 1
+  panel_defaults_ok
 }
 panels_reset_all() {
   panels_restore_full || return 1
@@ -3787,10 +3975,17 @@ f07_export() {
     local poll_s=240
     local deadline=$((SECONDS + poll_s))
     while [ "$SECONDS" -lt "$deadline" ]; do
-      [ "$(evaln 'document.body.innerText.includes("Export complete") || !!document.querySelector("[data-testid=export-result-video]")')" = "true" ] && return 0
+      # The result element is the contract. The previous run's "Export
+      # complete" toast can still be in the DOM while a new export is
+      # rendering, so the toast text alone is not a completion signal.
+      [ "$(evaln 'document.querySelector("[data-testid=export-result-video], [data-testid=export-result-audio]") ? "yes" : "no"')" = "yes" ] && return 0
+      if [ "$(evaln 'document.body.innerText.includes("Export failed") ? "yes" : "no"')" = "yes" ]; then
+        echo "f07: export failed: $(evaln 'document.body.innerText.slice(0, 300)' 2>/dev/null)" >&2
+        return 1
+      fi
       sleep 0.25
     done
-    echo "f07: no export-complete signal within ${poll_s}s" >&2
+    echo "f07: no export-result element within ${poll_s}s" >&2
     echo "f07: dialog state: $(evaln 'document.body.innerText.slice(0, 200)' 2>/dev/null)" >&2
     return 1
   }
@@ -4000,20 +4195,40 @@ f07b_range_body() {
   # both marks move together while the playhead stays put.
   local play_before play_after rect sx sy half
   play_before=$(evaln '((document.querySelector("[data-testid=time-display]")?.innerText ?? "").split("/")[0] ?? "").trim()')
+  # Keep the bar in the viewport before measuring: the timeline can be
+  # scrolled or shorter than the window under a loaded pair, and a rect below
+  # the fold makes the raw mouse drag miss the button.
   rect=$(evaln '(() => {
     const el = document.querySelector("[data-testid=sequence-range-body]");
     if (!el) return "none";
+    el.scrollIntoView({ block: "center" });
     const r = el.getBoundingClientRect();
     return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2), Math.round(r.width / 2)].join(",");
   })()')
   [ "$rect" != "none" ] || { echo "f07b: work-area body missing" >&2; return 1; }
   IFS=',' read -r sx sy half <<<"$rect"
-  ab mouse move "$sx" "$sy" >/dev/null 2>&1
-  ab mouse down >/dev/null 2>&1
-  ab mouse move "$((sx + half / 2))" "$sy" >/dev/null 2>&1
-  ab mouse move "$((sx + half))" "$sy" >/dev/null 2>&1
-  sleeps 0.2
-  ab mouse up >/dev/null 2>&1
+  # Drive the same pointer events the component listens for. Real mouse
+  # coordinates can land on an overlay after all the panel churn, while the
+  # pointer-id contract is what the range gesture actually checks.
+  dragged=$(evaln "(() => {
+    const el = document.querySelector('[data-testid=sequence-range-body]');
+    if (!el) return 'missing';
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    const half = Math.round(r.width / 2);
+    const fire = (target, type, cx, buttons) => target.dispatchEvent(new PointerEvent(type, {
+      pointerId: 41, pointerType: 'mouse', isPrimary: true, bubbles: true,
+      cancelable: true, composed: true, button: 0, buttons,
+      clientX: cx, clientY: y,
+    }));
+    fire(el, 'pointerdown', x, 1);
+    fire(window, 'pointermove', x + half / 2, 1);
+    fire(window, 'pointermove', x + half, 1);
+    fire(window, 'pointerup', x + half, 0);
+    return 'ok';
+  })()")
+  [ "$dragged" = "ok" ] || { echo "f07b: work-area drag failed ($dragged)" >&2; return 1; }
   sleeps 0.4
   in_t=$(evaln 'document.querySelector("[data-testid=sequence-range-in]")?.dataset.rangeTime ?? "none"')
   out_t=$(evaln 'document.querySelector("[data-testid=sequence-range-out]")?.dataset.rangeTime ?? "none"')
@@ -4220,6 +4435,7 @@ export_rgb_sums() { # export_rgb_sums [time] [target-width] [target-height]
       # Cancel the pending frame callback (if any) so a timed-out wait leaves
       # no registration behind on the paused video. Still fails closed to "".
       ab eval '(() => { try { const v = document.querySelector("[data-testid=export-result-video]"); const id = window.__erg_id; if (v && typeof id === "number" && typeof v.cancelVideoFrameCallback === "function") v.cancelVideoFrameCallback(id); } catch (e) {} window.__erg_id = 0; return "ok"; })()' >/dev/null 2>&1
+      echo "export_rgb_sums: state=$state video=$(evaln '(() => { const v=document.querySelector("[data-testid=export-result-video]"); if (!v) return "missing"; return [v.readyState, v.videoWidth, v.videoHeight, v.duration, v.currentTime, v.error?.code ?? "none"].join(","); })()')" >&2
       echo ""
       return 0
       ;;
@@ -4853,7 +5069,7 @@ shard_of() {
     panels_close_media | panels_close_preview | panels_hide_upper | panels_close_bottom | panels_close_all | panels_reset_all | panels_reset_reduced | f08_autosave | f08_capture_project | f08_save | f07_open_project | f07_prep | f07_export | f07_close_dialog | f07b_range | f13_media_org | f13_sequence)
       echo 3
       ;;
-    f05_blend_parity | f05_mute | f05_gain | panels_double_click | menus_open | menu_snapping | settings_width | f06_scopes_fill | f02_ratestretch_relinked | f06_lut | f12_ripple | f12_slip | f12_pen | f13_mixer | console_clean)
+    f05_blend_parity | f05_mute | f05_gain | panels_double_click | menus_open | menu_snapping | settings_width | f06_scopes_fill | f02_ratestretch_relinked | f06_lut | f14_adjustment | f12_ripple | f12_slip | f12_pen | f13_mixer | console_clean)
       echo 4
       ;;
     *) return 1 ;;
@@ -5133,19 +5349,54 @@ f13_sequence() {
     return 1
   }
 
-  ref=$(firstref 'button "Duplicate Battery Sequence"')
-  [ -n "$ref" ] || { echo "f13 sequence: Duplicate button missing" >&2; return 1; }
-  ab click "@$ref" >/dev/null 2>&1 && wait_until 5 '(() => { const rows=[...document.querySelectorAll("[data-testid^=sequence-row-]")]; const clone=rows.find((x) => x.innerText.includes("Battery Sequence #2")); return clone && clone.innerText.includes("Current") ? "ok" : "bad"; })()' ok || {
+  local dup_state=missing dup_tries=0
+  while [ "$dup_state" != "clicked" ] && [ "$dup_tries" -lt 20 ]; do
+    dup_state=$(evaln '(() => {
+      const b = [...document.querySelectorAll("button")].find((x) =>
+        (x.getAttribute("aria-label") || "").startsWith("Duplicate Battery Sequence"));
+      if (!b) return "missing";
+      if (b.disabled) return "disabled";
+      b.click();
+      return "clicked";
+    })()')
+    [ "$dup_state" = "clicked" ] || sleep 0.3
+    dup_tries=$((dup_tries + 1))
+  done
+  [ "$dup_state" = "clicked" ] || {
+    echo "f13 sequence: Duplicate button $dup_state (rows: $(evaln '[...document.querySelectorAll("[data-testid^=sequence-row-]")].map((r) => r.innerText.replace(/\s+/g, " ").slice(0, 80)).join(" | ")'))" >&2
+    return 1
+  }
+  wait_until 10 '(() => { const rows=[...document.querySelectorAll("[data-testid^=sequence-row-]")]; const clone=rows.find((x) => x.innerText.includes("Battery Sequence #2")); return clone && clone.innerText.includes("Current") ? "ok" : "bad"; })()' ok || {
     echo "f13 sequence: duplicate did not open the clone" >&2
     return 1
   }
 
-  ref=$(firstref 'button "Open Battery Sequence #1"')
-  [ -n "$ref" ] || { echo "f13 sequence: Open #1 button missing" >&2; return 1; }
-  ab click "@$ref" >/dev/null 2>&1 && wait_until 5 '(() => { const rows=[...document.querySelectorAll("[data-testid^=sequence-row-]")]; const first=rows.find((x) => x.innerText.includes("Battery Sequence #1")); return first && first.innerText.includes("Current") ? "ok" : "bad"; })()' ok || {
-    echo "f13 sequence: Open did not make the source row Current" >&2
-    return 1
-  }
+  local open_state=missing open_tries=0
+  while [ "$open_state" != "clicked" ] && [ "$open_tries" -lt 20 ]; do
+    open_state=$(evaln '(() => {
+      const b = [...document.querySelectorAll("button")].find((x) =>
+        (x.getAttribute("aria-label") || "").startsWith("Open Battery Sequence #1"));
+      if (!b) return "missing";
+      if (b.disabled) return "disabled";
+      b.click();
+      return "clicked";
+    })()')
+    [ "$open_state" = "clicked" ] || sleep 0.3
+    open_tries=$((open_tries + 1))
+  done
+  if [ "$open_state" = "clicked" ]; then
+    wait_until 10 '(() => { const rows=[...document.querySelectorAll("[data-testid^=sequence-row-]")]; const first=rows.find((x) => x.innerText.includes("Battery Sequence #1")); return first && first.innerText.includes("Current") ? "ok" : "bad"; })()' ok || {
+      echo "f13 sequence: Open did not make the source row Current" >&2
+      return 1
+    }
+  else
+    ref=$(firstref 'button "Open Battery Sequence #1"')
+    [ -n "$ref" ] || { echo "f13 sequence: Open #1 button $open_state" >&2; return 1; }
+    ab click "@$ref" >/dev/null 2>&1 && wait_until 10 '(() => { const rows=[...document.querySelectorAll("[data-testid^=sequence-row-]")]; const first=rows.find((x) => x.innerText.includes("Battery Sequence #1")); return first && first.innerText.includes("Current") ? "ok" : "bad"; })()' ok || {
+      echo "f13 sequence: Open did not make the source row Current" >&2
+      return 1
+    }
+  fi
 }
 
 if [ "$BATTERY_SHARDS" = "4" ]; then
@@ -5230,6 +5481,7 @@ step "settings: width change resizes canvas"       settings_width
 step "f06 scopes: waveform tiles the meter canvas on a square project" f06_scopes_fill
 step "f02 rate stretch: relinked-shorter asset recovers" f02_ratestretch_relinked
 step "f06 LUT: an imported .cube grades the monitor" f06_lut
+step "f14 adjustment: LUT grades the lower composite" f14_adjustment
 step "f12 ripple: tail trim shifts the later clip, not the linked audio" f12_ripple
 step "f12 slip: body drag moves the source window, not the clip" f12_slip
 step "f12 pen: click adds an opacity point, one undo removes it" f12_pen

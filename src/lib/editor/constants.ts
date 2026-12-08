@@ -66,6 +66,9 @@ export const DEFAULT_TEXT_DURATION = 4
 /** Default timeline duration assigned to new shape clips (seconds). */
 export const DEFAULT_SHAPE_DURATION = 5
 
+/** Default timeline duration assigned to new adjustment layers (seconds). */
+export const DEFAULT_ADJUSTMENT_DURATION = 4
+
 /** Shape bounds (0.25.0). Colors are validated separately as `#rrggbb`. */
 export const SHAPE_STROKE_MAX = 40
 export const SHAPE_RADIUS_MAX = 400

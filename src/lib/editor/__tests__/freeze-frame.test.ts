@@ -112,6 +112,15 @@ describe('freeze plan', () => {
     expect(planFreezeFrame(noAsset, [], 1)).toEqual({ ok: false, reason: 'offline' })
   })
 
+  it('ignores a picture-less bare clip above valid footage', () => {
+    const doc = docWithImage()
+    const video = doc.project.tracks.find((track) => track.kind === 'video')!
+    video.clips.push(createClip({ id: 'bare', start: 0, duration: 4 }))
+    expect(hasVisibleFrame(doc, doc.project.tracks, 1)).toBe(true)
+    expect(hasOfflineVisibleFrame(doc, doc.project.tracks, 1)).toBe(false)
+    expect(planFreezeFrame(doc, [], 1)).toEqual({ ok: true })
+  })
+
   it('ignores an offline clip that draws nothing at the playhead', () => {
     // A fully transparent offline clip contributes no pixels (the compositor
     // skips it), so the visible footage beneath it still freezes.

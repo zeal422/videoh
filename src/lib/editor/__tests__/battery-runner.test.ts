@@ -194,6 +194,12 @@ describe('the battery runner', () => {
     // A TERM trap that only removes temp files lets a signalled battery keep
     // running after the coordinator that owns its session has exited.
     expect(battery).toMatch(/trap 'cleanup_temps; exit 130' INT TERM/)
+    // Chromium writes its own copy to the default download folder even when
+    // `agent-browser download` captures a path. The battery must own a private
+    // folder and remove it, so a run cannot litter the real ~/Downloads.
+    expect(battery).toContain('AGENT_BROWSER_DOWNLOAD_PATH')
+    expect(battery).toMatch(/mktemp -d .*battery-downloads\.XXXXXX/)
+    expect(battery).toMatch(/rm -rf "\$BROWSER_DOWNLOADS"/)
     expect(runner).toMatch(/set -m[\s\S]{0,200}DEV_GROUP="-\$DEV_PID"/)
     expect(pair).toMatch(/set -m[\s\S]{0,200}ART_GROUP="-\$ART_PID"/)
   })
@@ -738,13 +744,13 @@ exit "$rc"
   })
 
   it('assigns every registered step to exactly one shard', () => {
-    // The four shards must partition the 79 `step` lines: a missing function
+    // The four shards must partition the 80 `step` lines: a missing function
     // silently drops a step from a sharded run, and a duplicate puts one step in
     // two browser sessions. The summary counts pin the intended cut points.
     const registered = (battery.match(/^step\s+"[^"]+"\s+([a-z0-9_]+)\s*$/gm) ?? []).map(
       (line) => /([a-z0-9_]+)\s*$/.exec(line)?.[1] ?? '',
     )
-    expect(registered).toHaveLength(79)
+    expect(registered).toHaveLength(80)
     const start = battery.indexOf('shard_of() {')
     const end = battery.indexOf('\n}', start)
     expect(start).toBeGreaterThan(-1)
@@ -772,7 +778,7 @@ exit "$rc"
     expect(names.slice().sort()).toEqual(registered.slice().sort())
     expect(new Set(names).size).toBe(names.length)
     const counts = [1, 2, 3, 4].map((shard) => pairs.filter(([, s]) => s === shard).length)
-    expect(counts).toEqual([32, 15, 17, 15])
+    expect(counts).toEqual([32, 15, 17, 16])
     expect(pairs.find(([name]) => name === 'console_clean')?.[1]).toBe(4)
     // The coordinator collapses the four console rows under the registered
     // name; a drift there would write a row no step registered.

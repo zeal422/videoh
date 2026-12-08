@@ -1543,3 +1543,43 @@ What happened: the past-buffer audio guard in `mp4.ts` used `return`, so one ski
 Would-have-caught: a skip inside a loop or recursive scheduler must use `continue`, and the regression case must place a valid item after the skipped one so the failure is observable.
 
 Action: kept as a note.
+
+## 2026-12-07 - exact float equality at the timeline cap
+
+What happened: the exact-fit placement test asserted the emitted duration equalled `MIN_CLIP_DURATION` exactly, but the command derives it as `MAX_TIMELINE_SECONDS - start` (0.10000000000582). The placement was correct; the assertion was not.
+
+Would-have-caught: assert the invariant (duration at least the minimum, end at most the cap) plus save/reload survival, not exact equality on a value derived by subtraction at a cap boundary.
+
+Action: kept as a note.
+
+## 2026-12-07 - the residual register count moved with new tests
+
+What happened: the new tests covered one old residual arm and added one new guard, so `coverage-final.json` had 120 uncovered arms while the register, the intro sentence, and `RESIDUAL_REGISTER_COUNT` still said 122.
+
+Would-have-caught: after any test that changes branch coverage, regenerate the residual register from `coverage-final.json` and move the register count, the docs intro, the branch-floor sentence, and the hardcoded count together. The exact-set check is the lock; the count is data that must track it.
+
+Action: kept as a note.
+
+## 2026-12-07 - reset-then-apply dropped the last valid transient
+
+What happened: the adjustment trim fix called `resetTransient()` and then a swallowing `applyTransient`. A refused frame left the pre-gesture base installed, not the last valid trim, so an over-cap expansion lost the shortened duration and its curves.
+
+Would-have-caught: a destructive transient frame must apply against the gesture base atomically and install only on success. Test a valid frame followed by a refused frame, not only a valid shorten followed by a valid restore.
+
+Action: kept as a note.
+
+## 2026-12-07 - duration-only validation left transition fields drifting
+
+What happened: `addClip` and `addSequence` validated `transitionOut.duration` but installed unknown `type`, `direction`, and `edge` values and a non-finite `feather`, while hydration rewrote or dropped them.
+
+Would-have-caught: a stored record with several fields needs one shared canonicalizer at every boundary, not a per-field guard on the field the previous finding named. Test the install and its save/reload shape together.
+
+Action: kept as a note.
+
+## 2026-12-07 - command guards did not protect the render path
+
+What happened: a NaN transition duration was refused by commands but still reached `getTransitionSpan` through an in-memory doc, returning a NaN span and NaN alphas in the export plan.
+
+Would-have-caught: a renderer that reads in-memory state directly needs its own finite guard at the math site, even when every command boundary rejects the value. Test the span and the plan, not only the command.
+
+Action: kept as a note.

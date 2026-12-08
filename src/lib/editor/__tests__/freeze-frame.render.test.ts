@@ -235,13 +235,12 @@ describe('renderFreezeFrame', () => {
     expect(file.size).toBeGreaterThan(0)
     // The render pauses and detaches the decoder element when it finishes.
     expect(videos[0].src).toBe('')
-    // The still is composited at project size on an opaque surface: the black
-    // background covers the frame BEFORE the source is drawn, so no lower layer
-    // can show through the still.
+    // The render surface keeps alpha so an adjustment's transparent result is
+    // preserved, then the final PNG surface is opaque and black-backed.
     const main = canvasRecords[0]
     expect(main.width).toBe(320)
     expect(main.height).toBe(180)
-    expect(main.options?.alpha).toBe(false)
+    expect(main.options?.alpha).toBe(true)
     const backgroundAt = main.events.findIndex(
       (event) =>
         event.kind === 'fillRect' &&
@@ -252,6 +251,18 @@ describe('renderFreezeFrame', () => {
     const sourceAt = main.events.findIndex((event) => event.kind === 'drawImage')
     expect(backgroundAt).toBeGreaterThanOrEqual(0)
     expect(sourceAt).toBeGreaterThan(backgroundAt)
+    const png = canvasRecords[1]
+    expect(png.options?.alpha).toBe(false)
+    const pngBackgroundAt = png.events.findIndex(
+      (event) =>
+        event.kind === 'fillRect' &&
+        event.style === '#000000' &&
+        event.width === 320 &&
+        event.height === 180,
+    )
+    const pngDrawAt = png.events.findIndex((event) => event.kind === 'drawImage')
+    expect(pngBackgroundAt).toBeGreaterThanOrEqual(0)
+    expect(pngDrawAt).toBeGreaterThan(pngBackgroundAt)
   })
 
   it('does not wait for a seek when the target is already the current frame', async () => {
@@ -337,7 +348,9 @@ describe('renderFreezeFrame', () => {
     // A shape draws from its own geometry: the compositor never asks for a
     // source frame, so the renderer must not refuse or load a decoder.
     expect(videos).toHaveLength(0)
-    expect(drawImageCalls).toBe(0)
+    // Only the final opaque PNG composite draws; the render pass never asks for
+    // a media source.
+    expect(drawImageCalls).toBe(1)
     expect(toBlobCalls).toBe(1)
     expect(file.type).toBe('image/png')
     const main = canvasRecords[0]
@@ -418,6 +431,17 @@ describe('renderFreezeFrame', () => {
     doc.media = []
     await expect(renderFreezeFrame(doc, [], 2)).rejects.toBeInstanceOf(FreezeFrameError)
     expect(toBlobCalls).toBe(0)
+  })
+
+  it('ignores a picture-less bare clip above valid footage', async () => {
+    const doc = docWithVideo()
+    doc.project.tracks[0].clips.push(createClip({ id: 'bare', start: 0, duration: 4 }))
+    const file = await renderFreezeFrame(doc, [], 2)
+    // The compositor asks for a source frame even for a source-less legacy
+    // clip, but that clip draws nothing. It must not turn the valid footage
+    // beneath it into a missing-source refusal.
+    expect(videos).toHaveLength(1)
+    expect(file.size).toBeGreaterThan(0)
   })
 
   it('reports an encode failure', async () => {

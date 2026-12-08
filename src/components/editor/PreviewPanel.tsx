@@ -348,6 +348,9 @@ export function PreviewPanel() {
   const gizmoClip = (() => {
     if (!selected || selected.track.kind === 'audio') return undefined
     const clip = selected.clip
+    // An adjustment layer has no picture of its own, so it never gets a
+    // transform gizmo even though it sits on a video lane.
+    if (clip.adjustment === true) return undefined
     const visual =
       clip.text !== undefined || clip.sequenceId !== undefined || clip.shape !== undefined
         ? true

@@ -53,6 +53,7 @@ import {
   findSequence,
   findTrack,
   findTrackIn,
+  hasVisualContent,
   laneKindFits,
   maxAnySequenceDepth,
   maxSequenceDepth,
@@ -63,7 +64,11 @@ import {
   createBuiltinTextPresets,
   sanitizePresetStyle,
 } from './factories'
-import { compoundClipViolations, shapeClipViolations } from './clip-invariants'
+import {
+  adjustmentClipViolations,
+  compoundClipViolations,
+  shapeClipViolations,
+} from './clip-invariants'
 import { resolveInsertIndex, type InsertBoundary } from './clip-gesture'
 import { rehomeSegmentShapes } from './ease-segment'
 import {
@@ -74,6 +79,7 @@ import {
   isBlendMode,
   isEffectKeyframable,
   resolveMatteTrack,
+  resolveMatteTrackIn,
   sanitizeEffectKeyframes,
   splitEffectKeyframes,
 } from './effects'
@@ -103,7 +109,12 @@ import {
 } from './project-validation'
 import { sanitizeSequenceRangeField, sequenceRangeError } from './sequence-range'
 import { MAX_SRT_TIME_SECONDS } from './srt'
-import { maxTransitionDuration, TRANSITION_FEATHER_DEFAULT } from './transition'
+import {
+  isMutualTransitionNeighbor,
+  maxTransitionDuration,
+  sanitizeTransitionOut,
+  TRANSITION_FEATHER_DEFAULT,
+} from './transition'
 import {
   fontFaceFamily,
   fontFamilyTokens,
@@ -113,6 +124,11 @@ import {
   sanitizeProjectFont,
 } from './fonts'
 import { sanitizeShape } from './shapes'
+import {
+  clipContentState,
+  clipHasMalformedMaterialKey,
+  clipHasSurvivingContent,
+} from './serialization'
 import { sanitizeBrandColor, sanitizeBrandColorName } from './brand-kit'
 import {
   groupFlagParticipants,
@@ -247,7 +263,12 @@ export type EditorCommand =
   | { type: 'setMediaFolder'; mediaId: string; folderId: string | null }
   | { type: 'setMediaFavorite'; mediaId: string; favorite: boolean }
   // sequences (compound clips, 0.8.1)
-  | { type: 'addSequence'; sequence: Sequence }
+  | {
+      type: 'addSequence'
+      sequence: Sequence
+      /** Duplicate/recovery handoff: keep legacy source-less clips hydration preserves. */
+      allowEmptyClips?: boolean
+    }
   | { type: 'renameSequence'; sequenceId: string; name: string }
   | { type: 'removeSequence'; sequenceId: string }
   | {
@@ -1076,6 +1097,33 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
         sanitizeTrackMix(track)
         for (const clip of track.clips) {
           claim(clip.id, 'Clip')
+          if (clip.adjustment !== undefined && clip.adjustment !== true) {
+            throw new EditorCommandError('Adjustment must be exactly true')
+          }
+          stripBlankLinkId(clip)
+          // Validate the effect container before any helper reads entry.type.
+          // A malformed array would otherwise throw a TypeError instead of a
+          // command refusal.
+          if (clip.effects !== undefined) {
+            if (!Array.isArray(clip.effects)) {
+              throw new EditorCommandError('Clip effects must be an array')
+            }
+            for (const entry of clip.effects) {
+              if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+                throw new EditorCommandError('Clip effect entries must be objects')
+              }
+            }
+          }
+          if (clip.adjustment === true) {
+            clip.inPoint = 0
+            assertAdjustmentClipFields(clip)
+            if (
+              clip.lutId !== undefined &&
+              !(doc.project.luts ?? []).some((lut) => lut.id === clip.lutId)
+            ) {
+              throw new EditorCommandError('Unknown LUT')
+            }
+          }
           // The payload crosses the same boundary `addClip` guards: a shape or
           // compound clip carrying incompatible fields would make the installed
           // project fail to serialize and reload.
@@ -1084,6 +1132,11 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
             throw new EditorCommandError(
               'Compound clips cannot carry media, text or retiming fields',
             )
+          }
+          if (clip.shape) {
+            const shape = sanitizeShape(clip.shape)
+            if (!shape) throw new EditorCommandError('Invalid shape settings')
+            clip.shape = shape
           }
           // A supplied sequence must survive the hydration lane pass. Use the
           // hydration predicate rather than `clipFitsTrack` so a dangling
@@ -1104,6 +1157,30 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
           if (!Number.isFinite(clip.inPoint) || clip.inPoint < 0) clip.inPoint = 0
           assertCompoundCycle(doc, clip, sequence.id)
           assertClipEndWithinTimeline(clip.start, clip.duration)
+          // New commands refuse a payload that would not survive hydration:
+          // a truly empty clip, or a material key hydration would strip.
+          if (clipHasMalformedMaterialKey(clip)) {
+            throw new EditorCommandError('Clip has a malformed material key')
+          }
+          // A stored transition must already have the canonical shape a
+          // reload would install; an invalid duration is refused, not
+          // silently dropped.
+          canonicalizeStoredTransition(clip)
+          // Matte targets resolve only against the sequence being installed.
+          // A clip whose only content is a matte that hydration will drop after
+          // install would become an empty legacy clip on reload, so it must not
+          // count as surviving content here. Install the cleaned copy too, or
+          // the live sequence would keep a matte the next reload removes.
+          const cleaned = stripUnresolvableMattesIn(clip, sequence.tracks)
+          const contentState = clipContentState(doc, cleaned)
+          if (contentState === 'invalid') {
+            throw new EditorCommandError('Clip has malformed attached data')
+          }
+          if (!command.allowEmptyClips && contentState !== 'valid') {
+            throw new EditorCommandError('Clip has no source or attached data')
+          }
+          if (cleaned !== clip) clip.effects = cleaned.effects
+          canonicalizeAdjustmentClip(clip)
         }
       }
       sequences.push(sequence)
@@ -1157,11 +1234,55 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
         }
       }
       const members = [...byId.values()]
+      // The new command refuses anything hydration would strip: a malformed
+      // material key, a truly empty clip, or a forbidden adjustment field.
+      for (const f of members) {
+        const member = f.clip
+        assertAdjustmentClipFields(member)
+        if (clipHasMalformedMaterialKey(member)) {
+          throw new EditorCommandError('Clip has a malformed material key')
+        }
+        if (member.adjustment === true && member.lutId !== undefined) {
+          if (!(doc.project.luts ?? []).some((lut) => lut.id === member.lutId)) {
+            throw new EditorCommandError('Unknown LUT')
+          }
+        }
+      }
       // The whole selection must live in ONE sequence (independent local time
       // origins make a cross-sequence container meaningless).
       const owner = members[0].sequenceId
       if (members.some((f) => f.sequenceId !== owner)) {
         throw new EditorCommandError('Cannot combine clips across sequences')
+      }
+      const ownerTracks = sequenceTracks(doc, owner)
+      const laneIndex = new Map(ownerTracks.map((track, index) => [track.id, index]))
+      const selectedPictures = members.filter(
+        (f) =>
+          f.clip.adjustment !== true && f.track.kind !== 'audio' && hasVisualContent(doc, f.clip),
+      )
+      // A compound owns only the selected lanes. Each adjustment needs a
+      // selected picture on a strictly lower lane whose span overlaps it;
+      // otherwise moving both into the container would silently strip the
+      // grade from the root composite.
+      for (const f of members) {
+        if (f.clip.adjustment !== true) continue
+        const adjustmentLane = laneIndex.get(f.track.id)
+        const adjustmentEnd = f.clip.start + f.clip.duration
+        const hasLowerOverlap = selectedPictures.some((picture) => {
+          const pictureLane = laneIndex.get(picture.track.id)
+          return (
+            adjustmentLane !== undefined &&
+            pictureLane !== undefined &&
+            pictureLane > adjustmentLane &&
+            picture.clip.start < adjustmentEnd - 1e-9 &&
+            picture.clip.start + picture.clip.duration > f.clip.start + 1e-9
+          )
+        })
+        if (!hasLowerOverlap) {
+          throw new EditorCommandError(
+            'An adjustment layer needs selected picture content below it',
+          )
+        }
       }
       const dest = findTrackIn(doc, command.trackId)
       if (!dest) throw new EditorCommandError('Unknown track')
@@ -1188,7 +1309,6 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       }
 
       const selectedIds = new Set(members.map((f) => f.clip.id))
-      const ownerTracks = sequenceTracks(doc, owner)
       // The new sequence mirrors the owner lanes that hold selected clips,
       // rebasing every clip to local 0.
       const freshTrackByOld = new Map<string, string>()
@@ -1208,6 +1328,9 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
           name: track.name,
           clips: clips.map((c) => {
             const copy = { ...structuredClone(c), start: c.start - minStart }
+            if (copy.adjustment === true) copy.inPoint = 0
+            stripBlankLinkId(copy)
+            canonicalizeAdjustmentClip(copy)
             // Matte refs follow their source into the compound; a ref pointing
             // outside the copied set would go cross-sequence (unresolvable),
             // so it drops here like moveClip's orphaned mattes.
@@ -1232,6 +1355,16 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
         if (track.muted === true) fresh.muted = true
         copyTrackMix(track, fresh)
         seqTracks.push(fresh)
+      }
+      // Validate the copies after the matte rewrite: a malformed matte is
+      // dropped by the copy pass (the existing recovery behavior), so it must
+      // not make an otherwise valid clip look content-less.
+      for (const track of seqTracks) {
+        for (const clip of track.clips) {
+          if (clipHasMalformedMaterialKey(clip) || !clipHasSurvivingContent(doc, clip)) {
+            throw new EditorCommandError('Clip has no source or attached data')
+          }
+        }
       }
       const sequenceId = uid('seq')
       const sequences = doc.project.sequences ?? (doc.project.sequences = [])
@@ -1573,6 +1706,22 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       const track = requireTrack(doc, command.trackId)
       const clip = structuredClone(command.clip)
       assertStructuralIdFree(doc, clip.id, 'Clip')
+      if (clip.adjustment !== undefined && clip.adjustment !== true) {
+        throw new EditorCommandError('Adjustment must be exactly true')
+      }
+      stripBlankLinkId(clip)
+      if (clip.adjustment === true) {
+        clip.inPoint = 0
+        assertAdjustmentClipFields(clip)
+        if (
+          clip.lutId !== undefined &&
+          !(doc.project.luts ?? []).some((lut) => lut.id === clip.lutId)
+        ) {
+          throw new EditorCommandError('Unknown LUT')
+        }
+        canonicalizeAdjustmentClip(clip)
+      }
+      canonicalizeStoredTransition(clip)
       if (!Number.isFinite(clip.duration) || clip.duration < MIN_CLIP_DURATION) {
         throw new EditorCommandError('Clip duration is too short')
       }
@@ -1673,6 +1822,9 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'trimClip': {
       const { clip } = requireClip(doc, command.clipId)
+      if (clip.adjustment === true && command.edge === 'span') {
+        throw new EditorCommandError('Adjustment layers cannot be rate-stretched')
+      }
       if (
         command.edge !== undefined &&
         command.edge !== 'head' &&
@@ -1965,6 +2117,20 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
           }
         }
       }
+      if (clip.adjustment === true) {
+        clip.inPoint = 0
+        const startMoved = Math.abs(clip.start - startBefore) > 1e-9
+        if (command.edge === 'tail') {
+          if (clip.duration < durationBefore) trimAdjustmentCurves(clip, 'tail', clip.duration)
+        } else if (command.edge === 'head' || startMoved) {
+          const cut = startMoved ? clip.start - startBefore : durationBefore - clip.duration
+          trimAdjustmentCurves(clip, 'head', cut)
+        } else if (clip.duration < durationBefore) {
+          // An inferred tail edit trims only on a shrink. An extension keeps
+          // points beyond the new end, matching the explicit tail branch.
+          trimAdjustmentCurves(clip, 'tail', clip.duration)
+        }
+      }
       const track = requireTrack(doc, foundTrackId(doc, clip.id))
       assertClipEndWithinTimeline(clip.start, clip.duration)
       track.clips.sort((a, b) => a.start - b.start)
@@ -2126,6 +2292,9 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       }
       const found = command.clipIds.map((id) => requireClip(doc, id))
       const clips = found.map((f) => f.clip)
+      if (clips.some((c) => c.adjustment === true)) {
+        throw new EditorCommandError('Adjustment layers cannot be linked')
+      }
       if (clips.some((c) => c.text !== undefined)) {
         throw new EditorCommandError('Text clips cannot be linked')
       }
@@ -2152,12 +2321,14 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'setClipGain': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'carry audio gain')
       clip.gain = clamp(requireFiniteNumber(command.gain, 'Clip gain'), GAIN_MIN, GAIN_MAX)
       return
     }
 
     case 'setClipMuted': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'be muted')
       clip.muted = requireBoolean(command.muted, 'Clip mute')
       return
     }
@@ -2174,6 +2345,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'setClipRotation': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'rotate')
       // Non-finite values refuse instead of clamping: a NaN would render
       // nothing, and this boundary sees payloads from drags and files alike.
       if (!Number.isFinite(command.rotation)) {
@@ -2187,6 +2359,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'setClipFlip': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'flip')
       if (typeof command.flipX !== 'boolean' || typeof command.flipY !== 'boolean') {
         throw new EditorCommandError('Invalid flip')
       }
@@ -2200,6 +2373,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
     case 'setClipStretch': {
       const found = requireClip(doc, command.clipId)
       const { clip, track } = found
+      assertNotAdjustment(clip, 'stretch')
       // A non-finite payload refuses; finite values clamp to the same bounds
       // the UI and hydration enforce.
       const stretchX = clamp(
@@ -2227,6 +2401,9 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'setClipKeyframes': {
       const { clip } = requireClip(doc, command.clipId)
+      if (clip.adjustment === true && command.property !== 'opacity') {
+        throw new EditorCommandError('Adjustment layers only animate opacity')
+      }
       if (!Array.isArray(command.keyframes)) {
         throw new EditorCommandError('Clip keyframes must be an array')
       }
@@ -2282,6 +2459,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'setClipSpeed': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'change speed')
       if (clip.sequenceId) throw new EditorCommandError('Compound clips cannot change speed')
       if (clip.shape) throw new EditorCommandError('Shape clips cannot change speed')
       if (clip.text !== undefined) throw new EditorCommandError('Text clips cannot change speed')
@@ -2302,6 +2480,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'setClipInPoint': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'slip')
       const asset = findMedia(doc, clip.mediaId)
       if (!asset || asset.kind === 'image' || clip.text !== undefined || clip.sequenceId) {
         throw new EditorCommandError('This clip has no source window to slip')
@@ -2333,6 +2512,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'setClipReverse': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'reverse')
       if (clip.sequenceId) throw new EditorCommandError('Compound clips cannot reverse')
       if (clip.shape) throw new EditorCommandError('Shape clips cannot reverse')
       if (clip.text !== undefined) throw new EditorCommandError('Text clips cannot reverse')
@@ -2342,12 +2522,14 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'setClipPan': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'pan')
       clip.pan = clamp(requireFiniteNumber(command.pan, 'Clip pan'), -1, 1)
       return
     }
 
     case 'setClipEq': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'carry EQ')
       if (command.eq === null) {
         clip.eq = undefined
         return
@@ -2365,12 +2547,14 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'setClipCompressor': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'use the compressor')
       clip.compressor = requireBoolean(command.enabled, 'Compressor enabled')
       return
     }
 
     case 'setClipDenoise': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'use denoise')
       // Same shape as the compressor: a switch that stores its own flag, so an
       // off clip stores `false` and the saved file carries `"denoise": false`
       // (hydration reads only `true`, so absent and false load alike).
@@ -2431,6 +2615,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'setClipAnimStatic': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'carry static animated values')
       if (!isAnimatableProperty(command.property)) {
         throw new EditorCommandError(`Unknown animatable property: ${command.property}`)
       }
@@ -2783,8 +2968,23 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       const { clip: a, track } = requireClip(doc, command.clipId)
       const b = nextClipOnTrack(track, a)
       if (!b) throw new EditorCommandError('No following clip on this track to transition into')
+      if (a.adjustment === true || b.adjustment === true) {
+        throw new EditorCommandError('Adjustment layers cannot carry a transition')
+      }
+      if (!isMutualTransitionNeighbor(track, a, b)) {
+        throw new EditorCommandError('These clips are not adjacent on the track')
+      }
+      if (
+        (track.kind === 'video' || track.kind === 'text') &&
+        (!hasVisualContent(doc, a) || !hasVisualContent(doc, b))
+      ) {
+        throw new EditorCommandError('Both clips need picture content for a transition')
+      }
+      if (!Number.isFinite(command.duration)) {
+        throw new EditorCommandError('Transition duration must be a finite number')
+      }
       const requested = clamp(command.duration, TRANSITION_MIN, TRANSITION_MAX)
-      const maxDur = maxTransitionDuration(a, b, a.start + a.duration)
+      const maxDur = maxTransitionDuration(a, b)
       const duration = Math.min(requested, maxDur)
       if (duration < TRANSITION_MIN) {
         throw new EditorCommandError('Not enough room for a transition between these clips')
@@ -2817,7 +3017,25 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
         throw new EditorCommandError('Transition feather must be a finite number')
       }
       const feather = Math.min(0.5, Math.max(0, rawFeather))
-      if (!a.transitionOut || command.duration !== a.transitionOut.duration) {
+      if (!a.transitionOut || duration !== a.transitionOut.duration) {
+        // Pulling B right to A's tail must not cross another clip: that would
+        // make a third clip the static neighbor and silently retarget the
+        // transition. Equal-start siblings count too, so compare every other
+        // clip that starts at or after B. A type-only re-dispatch moves
+        // nothing, so it must not run this check.
+        const nextStart = a.start + a.duration - duration
+        const obstruction = track.clips
+          .filter((clip) => clip.id !== b.id && clip.start >= b.start - 1e-9)
+          .reduce<number | null>(
+            (best, clip) => (best === null || clip.start < best ? clip.start : best),
+            null,
+          )
+        if (obstruction !== null && nextStart >= obstruction - 1e-9) {
+          throw new EditorCommandError('Not enough room for a transition between these clips')
+        }
+        // A deeper existing overlap can move B right, so its end is not
+        // automatically capped by A's end. Validate the repositioned clip.
+        assertClipEndWithinTimeline(nextStart, b.duration)
         b.start = a.start + a.duration - duration
         a.transitionOut = { type: transitionType, duration, direction, edge, feather }
       } else {
@@ -2851,6 +3069,23 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       ) {
         throw new EditorCommandError(`Unknown effect type: ${String(command.effectType)}`)
       }
+      if (
+        clip.adjustment === true &&
+        command.effectType !== 'crop' &&
+        command.effectType !== 'chromaKey'
+      ) {
+        throw new EditorCommandError('Adjustment layers only support crop and chroma key')
+      }
+      if (
+        clip.adjustment === true &&
+        command.effectId !== undefined &&
+        (typeof command.effectId !== 'string' || command.effectId.trim().length === 0)
+      ) {
+        throw new EditorCommandError('Effect id cannot be empty')
+      }
+      // Ordinary clips keep the old fallback for an empty or non-string id.
+      // The adjustment boundary is stricter because its effect list is a
+      // persisted, user-editable surface.
       const effectId =
         typeof command.effectId === 'string' && command.effectId !== ''
           ? command.effectId
@@ -3027,6 +3262,7 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
 
     case 'addClipMarker': {
       const { clip } = requireClip(doc, command.clipId)
+      assertNotAdjustment(clip, 'carry clip markers')
       const marker = sanitizeMarker(command.marker)
       const list = clip.markers ?? (clip.markers = [])
       if (list.some((m) => m.id === marker.id)) {
@@ -3380,11 +3616,153 @@ function foundTrackId(doc: Doc, clipId: string): string {
 }
 
 function describeClip(doc: Doc, clip: Clip): string {
+  if (clip.adjustment === true) return 'Adjustment'
   if (clip.shape) return 'Shape'
   if (clip.sequenceId) return 'Compound clip'
   if (clip.text !== undefined) return 'Text'
   const asset = findMedia(doc, clip.mediaId)
   return asset ? `“${asset.name}” (${asset.kind})` : 'Clip'
+}
+
+/**
+ * The command-layer wrapper around the pure adjustment invariant. A no-op for
+ * an ordinary clip; a forbidden field, malformed container, or out-of-range
+ * allowed value throws.
+ */
+/**
+ * Re-windows an adjustment's opacity and crop curves after a trim settles.
+ * Head trims keep the right piece (positive cut) or shift the curve right by
+ * the revealed head (negative cut); tail trims keep the left piece, which is
+ * the original curve on an extension.
+ */
+function trimAdjustmentCurves(clip: Clip, mode: 'head' | 'tail', cut: number): void {
+  if (clip.adjustment !== true || Math.abs(cut) < 1e-9) return
+  if (cut < 0) {
+    if (mode === 'tail') return
+    const shift = -cut
+    if (clip.keyframes?.opacity) {
+      clip.keyframes.opacity = clip.keyframes.opacity.map((k) => ({ ...k, time: k.time + shift }))
+    }
+    for (const entry of clip.effects ?? []) {
+      if (entry.type !== 'crop' || !entry.keyframes) continue
+      for (const property of Object.keys(entry.keyframes) as Array<
+        keyof NonNullable<typeof entry.keyframes>
+      >) {
+        const curve = entry.keyframes[property]
+        if (curve) {
+          entry.keyframes[property] = curve.map((k) => ({ ...k, time: k.time + shift }))
+        }
+      }
+    }
+    return
+  }
+  if (clip.keyframes?.opacity) {
+    const [left, right] = splitKeyframeMap({ opacity: clip.keyframes.opacity }, cut)
+    const kept = mode === 'head' ? right?.opacity : left?.opacity
+    if (kept) clip.keyframes.opacity = kept
+    else delete clip.keyframes.opacity
+    if (Object.keys(clip.keyframes).length === 0) clip.keyframes = undefined
+  }
+  for (const entry of clip.effects ?? []) {
+    if (entry.type !== 'crop' || !entry.keyframes) continue
+    const [left, right] = splitEffectKeyframes(entry.keyframes, cut)
+    const kept = mode === 'head' ? right : left
+    if (kept) entry.keyframes = kept
+    else entry.keyframes = undefined
+  }
+}
+
+function assertNotAdjustment(clip: Clip, action: string): void {
+  if (clip.adjustment === true) {
+    throw new EditorCommandError(`Adjustment layers cannot ${action}`)
+  }
+}
+
+function assertAdjustmentClipFields(clip: Clip): void {
+  const violations = adjustmentClipViolations(clip)
+  if (violations) {
+    throw new EditorCommandError(
+      `Adjustment layer carries incompatible fields: ${violations.join(', ')}`,
+    )
+  }
+}
+
+/** Drops empty/whitespace link ids so a blank group is never stored. */
+function stripBlankLinkId(clip: Clip): void {
+  if (typeof clip.linkId === 'string' && clip.linkId.trim().length === 0) {
+    clip.linkId = undefined
+  }
+}
+
+/**
+ * The clip as hydration's matte sweep will leave it: a track matte whose target
+ * is not a picture track above the clip inside `tracks` is removed. Used by
+ * `addSequence` to test content against the sequence being installed, before
+ * that sequence exists in the document.
+ */
+function stripUnresolvableMattesIn(clip: Clip, tracks: readonly Track[]): Clip {
+  if (!clip.effects?.some((entry) => entry.type === 'trackMatte')) return clip
+  const copy = structuredClone(clip)
+  copy.effects = copy.effects?.filter(
+    (entry) =>
+      entry.type !== 'trackMatte' || resolveMatteTrackIn(tracks, clip.id, entry) !== undefined,
+  )
+  if (copy.effects?.length === 0) copy.effects = undefined
+  return copy
+}
+
+/**
+ * Canonicalizes a stored transition payload with hydration's one sanitizer.
+ * A present transition with no positive finite duration is refused rather
+ * than silently dropped, so a command never installs state a reload would
+ * rewrite or remove.
+ */
+function canonicalizeStoredTransition(clip: Clip): void {
+  if (clip.transitionOut === undefined) return
+  if (typeof clip.transitionOut !== 'object' || clip.transitionOut === null) {
+    throw new EditorCommandError('Transition must be an object')
+  }
+  const transition = sanitizeTransitionOut(clip.transitionOut)
+  if (transition === undefined) {
+    throw new EditorCommandError('Transition duration must be a positive finite number')
+  }
+  clip.transitionOut = transition
+}
+
+/** Canonicalizes an adjustment to the same shape `createClip` plus authored non-defaults. */
+function canonicalizeAdjustmentClip(clip: Clip): void {
+  if (clip.adjustment !== true) return
+  clip.inPoint = 0
+  const hasOpacityCurve = (clip.keyframes?.opacity?.length ?? 0) > 0
+  if (clip.opacity === 1 && !hasOpacityCurve) clip.opacity = undefined
+  if (clip.blendMode === 'normal') clip.blendMode = undefined
+  if (clip.temperature === 0) clip.temperature = undefined
+  if (clip.tint === 0) clip.tint = undefined
+  if (clip.effects) {
+    for (const entry of clip.effects) {
+      if (entry.enabled === true) entry.enabled = undefined
+      if (entry.type === 'crop') {
+        if (entry.zoom === false) entry.zoom = undefined
+        if (entry.keyframes) {
+          for (const property of Object.keys(entry.keyframes) as Array<
+            keyof NonNullable<typeof entry.keyframes>
+          >) {
+            if (!entry.keyframes[property]?.length) delete entry.keyframes[property]
+          }
+          if (Object.keys(entry.keyframes).length === 0) entry.keyframes = undefined
+        }
+      }
+      if (entry.type === 'chromaKey') {
+        if (typeof entry.key === 'string') entry.key = entry.key.trim()
+        entry.keyframes = undefined
+      }
+    }
+    if (clip.effects.length === 0) clip.effects = undefined
+  }
+  if (clip.keyframes) {
+    if (!clip.keyframes.opacity?.length) delete clip.keyframes.opacity
+    if (Object.keys(clip.keyframes).length === 0) clip.keyframes = undefined
+  }
 }
 
 /**

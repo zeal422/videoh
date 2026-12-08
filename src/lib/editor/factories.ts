@@ -545,6 +545,9 @@ export function getClip(doc: Doc, clipId: string): Clip | undefined {
  *   `audio` tracks — they carry sound but never picture (links.ts).
  */
 export function clipFitsTrack(doc: Doc, clip: Clip, track: Track): boolean {
+  // An adjustment layer is a video-lane-only clip that draws no picture of its
+  // own. Checked before material: it has no media, text or compound reference.
+  if (clip.adjustment === true) return track.kind === 'video'
   // A compound clip renders picture and nowhere else. Checked FIRST: it has no
   // `mediaId`, so the `!asset` gate below would otherwise refuse it everywhere.
   if (clip.sequenceId) return track.kind === 'video'
@@ -574,6 +577,8 @@ export function clipFitsTrack(doc: Doc, clip: Clip, track: Track): boolean {
  * sequence, so every accepted clip survives `serializeDoc` and reload.
  */
 export function laneKindFits(doc: Doc, clip: Clip, track: Track): boolean {
+  // The adjustment discriminant decides the lane before incidental material.
+  if (clip.adjustment === true) return track.kind === 'video'
   if (clip.sequenceId || clip.shape) return track.kind === 'video'
   if (typeof clip.text === 'string') return track.kind === 'text'
   if (track.kind === 'text') return false
@@ -630,7 +635,8 @@ export function firstTargetedTrack(
 
 /**
  * Next clip on the same track by start position (used for transitions).
- * Returns the clip whose start is the smallest among those strictly after `clip.start`.
+ * Returns the clip whose start is the smallest among those strictly after
+ * `clip.start`; the stable copy makes equal starts keep document order.
  */
 export function nextClipOnTrack(track: Track, clip: Clip): Clip | undefined {
   let best: Clip | undefined
@@ -639,6 +645,55 @@ export function nextClipOnTrack(track: Track, clip: Clip): Clip | undefined {
     if (c.start > clip.start && (!best || c.start < best.start)) best = c
   }
   return best
+}
+
+/**
+ * Previous clip on the same track by start position (the symmetric partner of
+ * `nextClipOnTrack`). Strictly earlier starts only; among equal nearest starts
+ * it returns the last one in stable document order.
+ */
+export function previousClipOnTrack(track: Track, clip: Clip): Clip | undefined {
+  let best: Clip | undefined
+  for (const c of track.clips) {
+    if (c.id === clip.id) continue
+    if (c.start < clip.start && (!best || c.start >= best.start)) best = c
+  }
+  return best
+}
+
+/**
+ * True when a clip has picture material at all: a resolvable compound, a
+ * shape, a text clip with actual text and a style, or any clip naming media.
+ * Offline and URL-less media still count here, so transition eligibility keeps
+ * today's behavior; use `rendersPicture` where a drawable frame is required.
+ */
+export function hasVisualContent(doc: Doc, clip: Clip): boolean {
+  if (clip.adjustment === true) return false
+  // An audio-only occurrence of a video asset has no picture to transition
+  // into or freeze. Offline and URL-less picture media still count.
+  if (clip.audioOnly === true) return false
+  if (clip.sequenceId) return findSequence(doc, clip.sequenceId) !== undefined
+  if (clip.shape) return true
+  if (typeof clip.text === 'string') return clip.text.trim().length > 0 && clip.style !== undefined
+  return typeof clip.mediaId === 'string' && clip.mediaId.trim().length > 0
+}
+
+/**
+ * True when a clip can draw a resolved picture: `hasVisualContent` plus, for a
+ * media clip, an asset that is not missing and has a URL. Monitor picking and
+ * the freeze render use this stricter predicate.
+ */
+export function rendersPicture(doc: Doc, clip: Clip): boolean {
+  if (!hasVisualContent(doc, clip)) return false
+  if (clip.sequenceId || clip.shape || typeof clip.text === 'string') return true
+  const asset = findMedia(doc, clip.mediaId)
+  return (
+    !!asset &&
+    asset.kind !== 'audio' &&
+    asset.missing !== true &&
+    typeof asset.url === 'string' &&
+    asset.url.length > 0
+  )
 }
 
 export function trackIndexOf(doc: Doc, trackId: string): number {

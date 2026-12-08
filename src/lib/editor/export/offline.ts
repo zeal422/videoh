@@ -3,6 +3,9 @@ import {
   docDuration,
   findMedia,
   findSequence,
+  hasVisualContent,
+  nextClipOnTrack,
+  previousClipOnTrack,
   rootReachableSequences,
   sourceTimeAt,
 } from '../factories'
@@ -12,8 +15,11 @@ import { findLut } from '../lut'
 import {
   crossfadeFactor,
   getTransitionSpan,
+  isMutualTransitionNeighbor,
   transitionAlphas,
   transitionGeometry,
+  transitionPairAt,
+  transitionSuppressedIds,
 } from '../transition'
 import type { TransitionGeometry } from '../transition'
 import { animatedValue } from '../keyframes'
@@ -165,35 +171,52 @@ export function planVideoFrame(
     const active = clips.filter((c) => isActive(c, t))
     if (active.length === 0) continue
 
+    const adjustments = active.filter((clip) => clip.adjustment === true)
+    const pictures = active.filter((clip) => clip.adjustment !== true && clip.audioOnly !== true)
+    // Adjustments draw first on their own lane, at transition alpha 1. Their
+    // draw.alpha is the evaluated clip opacity, because the export branch
+    // consumes it exactly once as the adjustment blend opacity.
+    for (const clip of adjustments) {
+      const local = t - clip.start
+      draws.push({
+        clip,
+        asset: undefined,
+        sourceTime: 0,
+        alpha: animatedValue(clip, 'opacity', local),
+        filter: clipFilter(clip, local, findLut(doc.project.luts, clip.lutId)),
+        transform: null,
+        effects: enabledEffects(clip),
+        blendMode: clip.blendMode,
+      })
+    }
+    if (pictures.length === 0) continue
+    const eligible = (a: Clip, b: Clip) =>
+      a.adjustment !== true &&
+      b.adjustment !== true &&
+      hasVisualContent(doc, a) &&
+      hasVisualContent(doc, b)
+    const pair = transitionPairAt(track, t, eligible, true)
+    const suppressed = transitionSuppressedIds(track, t, eligible)
     const alphas = new Map<string, number>()
     let spatialPair: { aId: string; bId: string; geometry: TransitionGeometry } | null = null
-    if (active.length === 1) {
-      alphas.set(active[0].id, 1)
-    } else {
-      const a = active[0]
-      const b = active[1]
-      const span = a.transitionOut ? getTransitionSpan(a, b) : null
-      if (span && t >= span.start) {
-        const { width, height } = doc.project
-        const geometry = transitionGeometry(span, t, width, height)
-        if (geometry) {
-          // Full opacity for the pair: the alpha lerp falls through to the
-          // crossfade ramp for spatial types, which would ghost-blend the
-          // pictures under the geometry.
-          alphas.set(a.id, 1)
-          alphas.set(b.id, 1)
-          spatialPair = { aId: a.id, bId: b.id, geometry }
-        } else {
-          const { aAlpha, bAlpha } = transitionAlphas(span, t)
-          alphas.set(a.id, aAlpha)
-          alphas.set(b.id, bAlpha)
-        }
-        // The pair is always active[0]/active[1]; any third overlap still
-        // draws at full opacity, preserving start order.
-        for (const clip of active.slice(2)) alphas.set(clip.id, 1)
+    if (pair) {
+      const { width, height } = doc.project
+      const geometry = transitionGeometry(pair.span, t, width, height)
+      if (geometry) {
+        // Full opacity for the pair: the alpha lerp falls through to the
+        // crossfade ramp for spatial types, which would ghost-blend the
+        // pictures under the geometry.
+        alphas.set(pair.a.id, 1)
+        alphas.set(pair.b.id, 1)
+        spatialPair = { aId: pair.a.id, bId: pair.b.id, geometry }
       } else {
-        for (const clip of active) alphas.set(clip.id, 1)
+        const { aAlpha, bAlpha } = transitionAlphas(pair.span, t)
+        alphas.set(pair.a.id, aAlpha)
+        alphas.set(pair.b.id, bAlpha)
       }
+    }
+    for (const clip of pictures) {
+      if (!alphas.has(clip.id) && !suppressed.has(clip.id)) alphas.set(clip.id, 1)
     }
 
     const spatialFor = (clipId: string): ClipDraw['spatial'] => {
@@ -203,7 +226,7 @@ export function planVideoFrame(
       return undefined
     }
 
-    for (const clip of active) {
+    for (const clip of pictures) {
       const alpha = alphas.get(clip.id)
       if (alpha === undefined || alpha <= 0) continue
       const local = t - clip.start
@@ -316,19 +339,7 @@ export function planAudioFrame(
         continue
 
       const local = seqT - clip.start
-      let gain = animatedValue(clip, 'volume', local)
-      // Crossfade ramp within the transition span on this track.
-      const clips = [...track.clips].sort((a, b) => a.start - b.start)
-      for (let i = 0; i < clips.length - 1; i++) {
-        const a = clips[i]
-        const b = clips[i + 1]
-        if (!a.transitionOut) continue
-        const span = getTransitionSpan(a, b)
-        if (!span || seqT < span.start || seqT > span.end) continue
-        const p = (seqT - span.start) / Math.max(1e-9, span.duration)
-        if (clip.id === a.id) gain *= 1 - p
-        else if (clip.id === b.id) gain *= p
-      }
+      const gain = animatedValue(clip, 'volume', local) * crossfadeFactor(track, clip, seqT)
       audible.push({
         clip,
         asset,
@@ -357,7 +368,14 @@ export interface GainEvent {
 export function scheduleValueAt(events: readonly GainEvent[], time: number): number {
   if (events.length === 0) return 1
   const first = events[0]
-  if (time <= first.time) return first.value
+  if (time < first.time) return 1
+  if (time === first.time) {
+    let value = first.value
+    for (let j = 1; j < events.length && events[j].time === time; j++) {
+      value = events[j].value
+    }
+    return value
+  }
   for (let i = 1; i < events.length; i++) {
     const prev = events[i - 1]
     const next = events[i]
@@ -369,7 +387,13 @@ export function scheduleValueAt(events: readonly GainEvent[], time: number): num
       if (!(span > 0)) return next.value
       return prev.value + ((next.value - prev.value) * (time - prev.time)) / span
     }
-    if (time === next.time) return next.value
+    if (time === next.time) {
+      let value = next.value
+      for (let j = i + 1; j < events.length && events[j].time === time; j++) {
+        value = events[j].value
+      }
+      return value
+    }
   }
   return events[events.length - 1].value
 }
@@ -437,25 +461,71 @@ export function clipGainSchedule(clip: Clip): GainEvent[] {
  */
 export function clipCrossfadeSchedule(clip: Clip, track: Track): GainEvent[] {
   const clips = [...track.clips].sort((a, b) => a.start - b.start)
-  const index = clips.findIndex((c) => c.id === clip.id)
-  if (index < 0) return []
-  const events: GainEvent[] = []
-
-  const next = clips[index + 1]
-  if (clip.transitionOut && next) {
-    const span = getTransitionSpan(clip, next)
-    if (span) {
-      events.push({ time: span.start, value: 1, kind: 'set' })
-      events.push({ time: span.end, value: 0, kind: 'ramp' })
-    }
+  if (!clips.some((c) => c.id === clip.id)) return []
+  const eligible = (a: Clip, b: Clip) => a.adjustment !== true && b.adjustment !== true
+  const pairs: Array<{ start: number; end: number }> = []
+  for (const a of clips) {
+    if (!a.transitionOut) continue
+    const b = nextClipOnTrack(track, a)
+    if (!b || !isMutualTransitionNeighbor(track, a, b) || !eligible(a, b)) continue
+    const span = getTransitionSpan(a, b)
+    if (span) pairs.push({ start: span.start, end: span.end })
   }
-
-  const prev = clips[index - 1]
-  if (prev?.transitionOut) {
-    const span = getTransitionSpan(prev, clip)
-    if (span) {
-      events.push({ time: span.start, value: 0, kind: 'set' })
-      events.push({ time: span.end, value: 1, kind: 'ramp' })
+  const times = new Set<number>([clip.start, clip.start + clip.duration])
+  for (const pair of pairs) {
+    if (pair.start > clip.start && pair.start < clip.start + clip.duration) {
+      times.add(pair.start)
+    }
+    if (pair.end > clip.start && pair.end < clip.start + clip.duration) times.add(pair.end)
+  }
+  const breakpoints = [...times].sort((a, b) => a - b)
+  const events: GainEvent[] = []
+  const push = (event: GainEvent) => {
+    const last = events[events.length - 1]
+    if (last && last.time === event.time && last.kind === 'set' && event.kind === 'set') {
+      events[events.length - 1] = event
+      return
+    }
+    if (
+      last &&
+      last.time === event.time &&
+      last.kind === event.kind &&
+      last.value === event.value
+    ) {
+      return
+    }
+    events.push(event)
+  }
+  for (let i = 0; i < breakpoints.length - 1; i++) {
+    const t0 = breakpoints[i]
+    const t1 = breakpoints[i + 1]
+    const value0 = crossfadeFactor(track, clip, t0)
+    const winner = transitionPairAt(track, t0, eligible, false)
+    const anchor =
+      winner !== null &&
+      winner.span.start === t0 &&
+      (winner.a.id === clip.id || winner.b.id === clip.id)
+    if (i === 0 && t0 === clip.start && value0 !== 1) {
+      push({ time: t0, value: value0, kind: 'set' })
+    } else if (anchor) {
+      push({ time: t0, value: value0, kind: 'set' })
+    }
+    // The winning pair cannot change between breakpoints. Evaluate this
+    // interval's left-hand limit from the pair live at t0 instead of sampling
+    // t1 - epsilon: a span shorter than epsilon would otherwise read outside
+    // the span and lose its ramp.
+    const live = winner !== null && (winner.a.id === clip.id || winner.b.id === clip.id)
+    const beforeEnd = live
+      ? winner.a.id === clip.id
+        ? transitionAlphas(winner.span, t1).aAlpha
+        : transitionAlphas(winner.span, t1).bAlpha
+      : 1
+    if (Math.abs(beforeEnd - value0) > 1e-9) {
+      push({ time: t1, value: beforeEnd, kind: 'ramp' })
+    }
+    const afterEnd = crossfadeFactor(track, clip, t1)
+    if (t1 < clip.start + clip.duration && Math.abs(afterEnd - beforeEnd) > 1e-9) {
+      push({ time: t1, value: afterEnd, kind: 'set' })
     }
   }
   return events

@@ -45,9 +45,12 @@ import {
   drawContain,
   drawShapeClip,
   drawTextClip,
+  getOrCreateAdjustmentSurfaces,
   motionPivot,
   paintSoftRectMask,
   paintSpatialMask,
+  renderAdjustment,
+  type AdjustmentSurfaces,
 } from '../playback/compositor'
 import { buildAudioChain, buildTrackBus, panAvailableFor } from '../playback/audio-chain'
 import { isSilentTrackPath } from '../audio-mixer'
@@ -63,6 +66,7 @@ import {
   isCropConsumed,
   resolveMatteTrack,
 } from '../effects'
+import { adjustmentIsNeutral } from '../clip-invariants'
 import {
   blendWeight,
   clipCrossfadeSchedule,
@@ -78,7 +82,7 @@ import {
   type ClipDraw,
   type GainEvent,
 } from './offline'
-import type { Clip, Doc, EffectEntry, ProjectLut, Track } from '../types'
+import type { Clip, Doc, EffectEntry, Track } from '../types'
 import type { ClipTransform } from '../transform'
 import {
   containRect,
@@ -252,11 +256,23 @@ export function compositeFrame(
     ctx.clearRect(0, 0, width, height)
   }
   ctx.restore()
+  const state = { opaque: depth === 0 }
 
   for (const draw of drawPlan.draws) {
     const spatial = draw.spatial
     if (spatial?.role === 'incoming' && spatial.geometry.wipeRect && spatial.geometry.featherBand) {
-      paintFeatheredIncoming(ctx, doc, draw, frames, width, height, blends, depth, drawPlan.time)
+      paintFeatheredIncoming(
+        ctx,
+        doc,
+        draw,
+        frames,
+        width,
+        height,
+        blends,
+        depth,
+        drawPlan.time,
+        state,
+      )
       continue
     }
     ctx.save()
@@ -272,7 +288,7 @@ export function compositeFrame(
         ctx.translate(geo.bOffset.x, geo.bOffset.y)
       }
     }
-    paintExportDraw(ctx, doc, draw, frames, width, height, blends, depth, drawPlan.time)
+    paintExportDraw(ctx, doc, draw, frames, width, height, blends, depth, drawPlan.time, state)
     ctx.restore()
   }
 }
@@ -296,6 +312,7 @@ function paintFeatheredIncoming(
   blends: Map<string, BlendSample>,
   depth: number,
   frameTime: number,
+  state: { opaque: boolean },
 ): void {
   const geo = draw.spatial?.geometry
   if (typeof document === 'undefined' || !geo) {
@@ -305,7 +322,7 @@ function paintFeatheredIncoming(
       ctx.rect(geo.wipeRect.x, geo.wipeRect.y, geo.wipeRect.w, geo.wipeRect.h)
       ctx.clip()
     }
-    paintExportDraw(ctx, doc, draw, frames, width, height, blends, depth, frameTime)
+    paintExportDraw(ctx, doc, draw, frames, width, height, blends, depth, frameTime, state)
     ctx.restore()
     return
   }
@@ -322,14 +339,16 @@ function paintFeatheredIncoming(
       ctx.rect(geo.wipeRect.x, geo.wipeRect.y, geo.wipeRect.w, geo.wipeRect.h)
       ctx.clip()
     }
-    paintExportDraw(ctx, doc, draw, frames, width, height, blends, depth, frameTime)
+    paintExportDraw(ctx, doc, draw, frames, width, height, blends, depth, frameTime, state)
     ctx.restore()
     return
   }
   sctx.save()
   sctx.globalAlpha = 1
   sctx.clearRect(0, 0, width, height)
-  paintExportDraw(sctx, doc, draw, frames, width, height, blends, depth, frameTime)
+  paintExportDraw(sctx, doc, draw, frames, width, height, blends, depth, frameTime, {
+    opaque: false,
+  })
   paintSpatialMask(sctx, geo, width, height)
   sctx.restore()
   // The incoming draw's blend mode travels with the reveal (both
@@ -382,6 +401,47 @@ export function collectMatteDraws(
   }
 }
 
+let exportAdjustmentPool: AdjustmentSurfaces | null = null
+
+/**
+ * One adjustment draw in the exporter. `draw.alpha` already carries the
+ * evaluated clip opacity, so it is consumed exactly once; the neutral helper
+ * may evaluate the curve for the skip decision only. The shared renderer owns
+ * the blend rules and the read-free canvas paths.
+ */
+function paintExportAdjustment(
+  ctx: CanvasRenderingContext2D,
+  doc: Doc,
+  draw: ClipDraw,
+  width: number,
+  height: number,
+  frameTime: number,
+  state: { opaque: boolean },
+): void {
+  const clip = draw.clip
+  const local = frameTime - clip.start
+  if (adjustmentIsNeutral(clip, local)) return
+  const opacity = Math.min(1, Math.max(0, draw.alpha))
+  if (opacity <= 0) return
+  const pool = getOrCreateAdjustmentSurfaces(exportAdjustmentPool, width, height)
+  if (!pool) return
+  exportAdjustmentPool = pool
+  const lut = findLut(doc.project.luts, clip.lutId)
+  const rendered = renderAdjustment({
+    ctx,
+    surfaces: pool,
+    clip,
+    local,
+    opacity,
+    filter: draw.filter,
+    width,
+    height,
+    lut,
+    state,
+  })
+  if (!rendered) exportAdjustmentPool = null
+}
+
 /** One plan entry onto the target context (extracted body of the draw loop). */
 function paintExportDraw(
   ctx: CanvasRenderingContext2D,
@@ -393,7 +453,12 @@ function paintExportDraw(
   blends: Map<string, BlendSample>,
   depth: number,
   frameTime: number,
+  state: { opaque: boolean },
 ): void {
+  if (draw.clip.adjustment === true) {
+    paintExportAdjustment(ctx, doc, draw, width, height, frameTime, state)
+    return
+  }
   const gco = blendCompositeOperation(draw.blendMode)
   const frameLocal = frameTime - draw.clip.start
   // Fast path: no stack, no blend. A stack of only zero-sample blurs is
@@ -1487,17 +1552,15 @@ export async function exportTimeline(
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('Canvas 2D context unavailable')
 
-    // A delivery size that differs from the project is a contain fit into a
-    // second canvas, never a stretch: clips keep their absolute geometry.
-    let videoCanvas = canvas
-    let outputCtx: CanvasRenderingContext2D | null = null
-    if (outputSize.width !== width || outputSize.height !== height) {
-      videoCanvas = document.createElement('canvas')
-      videoCanvas.width = outputSize.width
-      videoCanvas.height = outputSize.height
-      outputCtx = videoCanvas.getContext('2d')
-      if (!outputCtx) throw new Error('Canvas 2D context unavailable')
-    }
+    // Every delivery frame goes through an opaque black matte, even when the
+    // delivery size equals the project: an adjustment can leave transparency,
+    // and the encoder must never receive an alpha canvas.
+    const videoCanvas = document.createElement('canvas')
+    videoCanvas.width = outputSize.width
+    videoCanvas.height = outputSize.height
+    const outputCtx = videoCanvas.getContext('2d')
+    if (!outputCtx) throw new Error('Canvas 2D context unavailable')
+    exportAdjustmentPool = null
 
     const totalFrames = exportFrameCount(duration, fps)
 
@@ -1640,16 +1703,15 @@ export async function exportTimeline(
       }
 
       compositeFrame(ctx, doc, plan, frames, width, height, blends)
-      if (outputCtx) {
-        // Black bars are written explicitly; the fit never crops or stretches.
-        outputCtx.save()
-        outputCtx.globalAlpha = 1
-        outputCtx.fillStyle = '#000000'
-        outputCtx.fillRect(0, 0, outputSize.width, outputSize.height)
-        const rect = containRect(width, height, outputSize.width, outputSize.height)
-        outputCtx.drawImage(canvas, rect.x, rect.y, rect.width, rect.height)
-        outputCtx.restore()
-      }
+      // Black bars are written explicitly; the fit never crops or stretches.
+      outputCtx.save()
+      outputCtx.globalAlpha = 1
+      outputCtx.filter = 'none'
+      outputCtx.fillStyle = '#000000'
+      outputCtx.fillRect(0, 0, outputSize.width, outputSize.height)
+      const rect = containRect(width, height, outputSize.width, outputSize.height)
+      outputCtx.drawImage(canvas, rect.x, rect.y, rect.width, rect.height)
+      outputCtx.restore()
       await videoSource.add(elapsed, 1 / fps)
       opts.onProgress?.(elapsed + 1 / fps, duration)
     }
@@ -1677,6 +1739,7 @@ export async function exportTimeline(
     if (streamed) await safeAbort(opts.fileStream)
     throw error
   } finally {
+    exportAdjustmentPool = null
     for (const input of inputs) {
       try {
         input.dispose()

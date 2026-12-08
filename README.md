@@ -22,7 +22,7 @@ Built with Next.js 16, React 19, TypeScript, zustand 5, Tailwind CSS 4, shadcn/u
   original.
 - **Media organization and sequences.** Flat project folders, Favorites, trimmed search, kind, usage,
   duration and folder filters, and fixed Date added, Name and Duration sorts. Folder and favorite
-  state persists in project format v12. The Project tab lists compound sequences with path labels,
+  state persists in project format v13. The Project tab lists compound sequences with path labels,
   Current and Unused states, and Open, Rename, Duplicate, New from selection, and delete-unused
   actions.
 - **Timeline and tracks.** Move a selection across compatible lanes, trim, split, duplicate, delete,
@@ -192,8 +192,8 @@ Sequence Settings offers 16:9, 9:16, 1:1, 4:5, 4:3, and 21:9 canvas presets that
 clips. Export needs WebCodecs; HEVC and ProRes are deliberately not offered, and `Download` buffers
 the file while `Export to file` streams it to disk.
 
-Project files use `.veproj.json` (version 12; versions 1 to 11 still load, and a v12 file needs this
-build). Object URLs are stripped. Imported bytes live in OPFS under `<project-id>/<content-hash>`, and
+Project files use `.veproj.json` (version 13; versions 1 to 12 still load, and a v13 file needs this
+build; 0.35.0 or older cannot open it and there is no downgrade). Object URLs are stripped. Imported bytes live in OPFS under `<project-id>/<content-hash>`, and
 custom font bytes live under `<project-id>/fonts/<content-hash>`; the project file stores metadata and
 content hashes, never the bytes. Each asset persists its own hash, so an open restores file handles
 and preview URLs before the project installs. An asset without a hash, or one whose bytes are gone,
@@ -223,15 +223,15 @@ are in [docs/flows.md](docs/flows.md#export) and
 bun run check          # full gate: format:check → lint → typecheck → test → build
 bun run test           # vitest run (single pass)
 bun run test:coverage  # v8 coverage + thresholds
-bun run battery        # 79-step UI battery (needs agent-browser; reuses :3000 or starts a server)
-SHARDS=4 bun run battery # dev-only four-shard run, same 79 steps
+bun run battery        # 80-step UI battery (needs agent-browser; reuses :3000 or starts a server)
+SHARDS=4 bun run battery # dev-only four-shard run, same 80 steps
 bun run battery:pair   # dev + artifact concurrently (needs a current build and free :3000/:3100)
 PAIR_SHARDS=1 bun run battery:pair # sequential rollback, one session per leg
 ```
 
-Current state: **4534 tests across 155 files, all passing**. The enforced coverage floor is
+Current state: **4692 tests across 156 files, all passing**. The enforced coverage floor is
 98.5/98.5/98.5/98.5 over the Node-testable state modules; the current measured coverage is
-98.95/98.55/98.90/99.40. [docs/testing.md](docs/testing.md) has the inventory, the mocked
+98.95/98.52/98.96/99.41. [docs/testing.md](docs/testing.md) has the inventory, the mocked
 browser harness, and the battery details.
 
 ## Workspace, site, and license
@@ -264,7 +264,7 @@ src/lib/editor/            # state core (commands, store, serialization) + brows
 src/components/editor/     # editor UI, including timeline/
 src/components/site/       # public header, footer, landing sections, legal shell
 src/hooks/editor/          # keyboard map and gesture state
-src/lib/editor/__tests__/  # 155 test files (4534 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
+src/lib/editor/__tests__/  # 156 test files (4692 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
 ```
 
 ## Known limitations

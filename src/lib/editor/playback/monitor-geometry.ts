@@ -1,7 +1,14 @@
-import { activeTracks, findMedia } from '../factories'
+import { activeTracks, findMedia, hasVisualContent, rendersPicture } from '../factories'
 import { clipTransform } from '../export/offline'
 import { animatedValue } from '../keyframes'
-import { getTransitionSpan, transitionAlphas, transitionGeometry } from '../transition'
+import {
+  transitionAlphas,
+  transitionGeometry,
+  transitionPairAt,
+  transitionSuppressedIds,
+  type TransitionGeometry,
+  type TransitionPair,
+} from '../transition'
 import { shapeBounds } from '../shapes'
 import {
   gizmoQuad,
@@ -13,7 +20,7 @@ import {
 } from '../transform'
 import { containRect } from './compositor'
 import type { NormalizedBox } from './text-box'
-import type { Clip, Doc, MediaAsset } from '../types'
+import type { Clip, Doc, MediaAsset, Track } from '../types'
 
 /**
  * Monitor geometry (0.29.5): the ONE source of the box a clip occupies in
@@ -61,6 +68,7 @@ export function baseRectForClip(
   height: number,
   measureText: TextMeasure,
 ): Rect | null {
+  if (clip.adjustment === true) return null
   if (clip.audioOnly === true) return null
   if (clip.shape) return shapeBounds(clip.shape, width, height)
   if (clip.text !== undefined) {
@@ -106,19 +114,6 @@ export function quadBounds(quad: readonly Point[]): Rect {
   return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }
 }
 
-/**
- * True when a clip needs a media asset it cannot render: the id is dangling,
- * the asset is flagged `missing` (a reloaded project has no object URL), or
- * its URL is empty. Text, shape, and compound clips carry no media
- * requirement and stay eligible.
- */
-function mediaMissing(doc: Doc, clip: Clip): boolean {
-  if (clip.mediaId === undefined) return false
-  const asset = findMedia(doc, clip.mediaId)
-  if (!asset) return true
-  return asset.missing === true || asset.url.length === 0
-}
-
 /** Effective opacity at the playhead, keyframed opacity included. */
 export function clipOpacityAt(clip: Clip, playhead: number): number {
   const local = playhead - clip.start
@@ -129,9 +124,10 @@ export function clipOpacityAt(clip: Clip, playhead: number): number {
 /** Clips that can be picked or snapped to: visual, live, visible, and opaque. */
 function eligibleAt(doc: Doc, clip: Clip, playhead: number): boolean {
   // Both callers pass only clips active at the playhead; this answers the
-  // media and visibility questions they do not.
+  // picture and visibility questions they do not.
+  if (clip.adjustment === true) return false
   if (clip.audioOnly === true) return false
-  if (mediaMissing(doc, clip)) return false
+  if (!rendersPicture(doc, clip)) return false
   if (clipOpacityAt(clip, playhead) <= 0) return false
   return true
 }
@@ -157,11 +153,18 @@ export function pickVisualClipAt(
     const active = clips.filter(
       (clip) => playhead >= clip.start && playhead < clip.start + clip.duration,
     )
+    const transition = transitionContextAt(
+      doc,
+      track,
+      playhead,
+      doc.project.width,
+      doc.project.height,
+    )
     for (let index = active.length - 1; index >= 0; index--) {
       const clip = active[index]
       if (track.kind === 'text' && clip.text === undefined) continue
       if (!eligibleAt(doc, clip, playhead)) continue
-      const role = transitionRoleAt(active, index, playhead, doc.project.width, doc.project.height)
+      const role = transitionRoleAt(transition, clip)
       if (role?.hidden) continue
       if (role?.wipeRect) {
         const r = role.wipeRect
@@ -191,32 +194,61 @@ interface TransitionRole {
   wipeRect: Rect | null
 }
 
-/**
- * How the compositor draws the transition pair at this playhead: an alpha
- * head/tail can hide one side, a wipe limits the incoming to its reveal rect,
- * and slide/push translate a draw. Plain overlap returns null.
- */
-function transitionRoleAt(
-  active: Clip[],
-  index: number,
+interface TransitionContext {
+  pair: TransitionPair | null
+  suppressed: Set<string>
+  geometry: TransitionGeometry | null
+  playhead: number
+}
+
+/** The one pair, suppression set, and geometry each clip on this track shares. */
+function transitionContextAt(
+  doc: Doc,
+  track: Track,
   playhead: number,
   width: number,
   height: number,
-): TransitionRole | null {
-  if (active.length < 2 || index > 1) return null
-  const span = getTransitionSpan(active[0]!, active[1]!)
-  if (!span || playhead < span.start) return null
-  const geo = transitionGeometry(span, playhead, width, height)
-  if (geo) {
+): TransitionContext {
+  const eligible = (a: Clip, b: Clip) =>
+    a.adjustment !== true &&
+    b.adjustment !== true &&
+    hasVisualContent(doc, a) &&
+    hasVisualContent(doc, b)
+  const pair = transitionPairAt(track, playhead, eligible, true)
+  return {
+    pair,
+    suppressed: transitionSuppressedIds(track, playhead, eligible),
+    geometry: pair ? transitionGeometry(pair.span, playhead, width, height) : null,
+    playhead,
+  }
+}
+
+/**
+ * How the compositor draws one clip at this playhead: an alpha head/tail can
+ * hide one side, a wipe limits the incoming to its reveal rect, and slide/push
+ * translate a draw. A selected pair member always keeps its role; suppression
+ * only hides a clip outside the selected pair. Plain overlap returns null.
+ */
+function transitionRoleAt(context: TransitionContext, clip: Clip): TransitionRole | null {
+  const { pair, suppressed, geometry, playhead } = context
+  if (!pair) {
+    return suppressed.has(clip.id) ? { hidden: true, offset: { x: 0, y: 0 }, wipeRect: null } : null
+  }
+  const outgoing = pair.a.id === clip.id
+  const incoming = pair.b.id === clip.id
+  if (!outgoing && !incoming) {
+    return suppressed.has(clip.id) ? { hidden: true, offset: { x: 0, y: 0 }, wipeRect: null } : null
+  }
+  if (geometry) {
     return {
       hidden: false,
-      offset: index === 0 ? geo.aOffset : geo.bOffset,
-      wipeRect: index === 1 && geo.wipeRect ? rectFromFrame(geo.wipeRect) : null,
+      offset: outgoing ? geometry.aOffset : geometry.bOffset,
+      wipeRect: !outgoing && geometry.wipeRect ? rectFromFrame(geometry.wipeRect) : null,
     }
   }
-  const { aAlpha, bAlpha } = transitionAlphas(span, playhead)
+  const { aAlpha, bAlpha } = transitionAlphas(pair.span, playhead)
   return {
-    hidden: (index === 0 ? aAlpha : bAlpha) <= 0,
+    hidden: (outgoing ? aAlpha : bAlpha) <= 0,
     offset: { x: 0, y: 0 },
     wipeRect: null,
   }
@@ -249,12 +281,13 @@ export function canvasSnapTargets(
     const active = clips.filter(
       (clip) => playhead >= clip.start && playhead < clip.start + clip.duration,
     )
+    const transition = transitionContextAt(doc, track, playhead, width, height)
     for (let index = 0; index < active.length; index++) {
       const clip = active[index]
       if (exclude.has(clip.id)) continue
       if (track.kind === 'text' && clip.text === undefined) continue
       if (!eligibleAt(doc, clip, playhead)) continue
-      const role = transitionRoleAt(active, index, playhead, width, height)
+      const role = transitionRoleAt(transition, clip)
       if (role?.hidden) continue
       const asset = findMedia(doc, clip.mediaId)
       const base = baseRectForClip(clip, asset, width, height, measureText)

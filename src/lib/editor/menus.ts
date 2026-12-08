@@ -50,6 +50,7 @@ export type MenuActionId =
   | 'sequence.addVideoTrack'
   | 'sequence.addAudioTrack'
   | 'sequence.addTextTrack'
+  | 'sequence.addAdjustmentLayer'
   | 'sequence.createCompound'
   | 'sequence.groupTracks'
   | 'sequence.generateCaptions'
@@ -435,6 +436,12 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Add Text Track',
         action: 'sequence.addTextTrack',
+      },
+      {
+        id: 'sequence.addAdjustmentLayer',
+        kind: 'item',
+        label: 'Add Adjustment Layer',
+        action: 'sequence.addAdjustmentLayer',
       },
       { id: 'sequence.sep1', kind: 'separator' },
       {

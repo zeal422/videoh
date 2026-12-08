@@ -182,7 +182,7 @@ them:
   `border-white/40`, 80 percent title at `border-white/25`) and is toggled from the scopes header as
   a view option, never saved and never burned into an export.
 - **The clip palette is intentionally colour-coded by kind**, mirroring Premiere-style track colours:
-  - video → emerald, audio → amber, text → violet, shape → sky
+  - video → emerald, audio → amber, text → violet, shape → sky, adjustment → slate
   - selection ring and playhead → rose; snap guide → amber-300
   - drop indicators take the dragged media's kind colour (`+ V2` emerald, `+ A2` amber)
 - **Filmstrip layer.** Video and image clips paint a `Filmstrip` layer at the bottom of the clip
@@ -212,7 +212,7 @@ them:
   fill in the first row, an outline checkbox plus stroke color, then stroke width, corner radius
   (rectangle), or point count (star/polygon). Controls reuse `NumberField`, `Input type=color`, and
   the standard Select, so focus, locked-lane notices, and undo behavior match every other Inspector
-  section. Shape clips use the sky palette on the timeline with their kind as the label.
+  section. Shape clips use the sky palette on the timeline with their kind as the label. Adjustment layers use the fixed slate palette with an `ADJUSTMENT` label; the colour is fixed chrome and does not follow the appearance palette.
 - **Sticker picker (0.25.0).** A compact dialog with a 3-column grid of bundled SVGs on the muted
   surface, a per-tile spinner while the import runs, and one ghost Close. The tiles are real buttons
   with descriptive accessible names; the dialog never links out or loads a remote image.

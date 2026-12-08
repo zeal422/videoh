@@ -1,10 +1,23 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { drawFrame, type MediaResolver } from '../playback/compositor'
+import {
+  applyLut3d,
+  drawFrame,
+  getOrCreateAdjustmentSurfaces,
+  type MediaResolver,
+} from '../playback/compositor'
 import { parseCubeLut } from '../lut'
 import { createFake2DContext, installBrowserMocks, type MockHarness } from './mocks/browser-mocks'
-import { createClip, createDoc, createMediaAsset, createTextClip, createTrack } from '../factories'
+import {
+  createClip,
+  createDoc,
+  createMediaAsset,
+  createTextClip,
+  createTrack,
+  hasVisualContent,
+} from '../factories'
+import { planVideoFrame } from '../export/offline'
 import type { Clip, Doc, MediaAsset } from '../types'
 
 /** An identity cube of the given size, in `.cube` row order (red fastest). */
@@ -1145,5 +1158,407 @@ describe('hidden matte sources (0.8.6, mocked 2D context)', () => {
     }
     expect(masked).toHaveLength(2)
     expect(masked[0]).not.toBe(masked[1])
+  })
+})
+
+describe('adjustment layers (0.36.0, mocked 2D context)', () => {
+  it('a neutral adjustment draws nothing and never samples the target', () => {
+    const { doc, asset } = makeDoc()
+    const lower = createTrack('video', 2, { id: 'lower' })
+    lower.clips.push(createClip({ id: 'picture', mediaId: asset.id, start: 0, duration: 4 }))
+    const upper = createTrack('video', 1, { id: 'upper' })
+    upper.clips.push(createClip({ id: 'adj', adjustment: true, start: 0, duration: 4 }))
+    doc.project.tracks = [upper, lower]
+    const el = videoEl()
+    const ctx = createFake2DContext()
+    drawFrame({ ctx, doc, time: 1, resolve: () => ({ asset, el }) })
+    expect(drawOps(ctx, 'getImageData')).toEqual([])
+    expect(drawOps(ctx, 'drawImage')).toHaveLength(1)
+  })
+
+  it('a non-neutral adjustment copies the lower composite without a full read', () => {
+    const { doc, asset } = makeDoc()
+    const lower = createTrack('video', 2, { id: 'lower' })
+    lower.clips.push(createClip({ id: 'picture', mediaId: asset.id, start: 0, duration: 4 }))
+    const upper = createTrack('video', 1, { id: 'upper' })
+    upper.clips.push(
+      createClip({ id: 'adj', adjustment: true, start: 0, duration: 4, temperature: 20 }),
+    )
+    doc.project.tracks = [upper, lower]
+    const el = videoEl()
+    const ctx = createFake2DContext()
+    drawFrame({ ctx, doc, time: 1, resolve: () => ({ asset, el }) })
+    expect(
+      drawOps(ctx, 'getImageData').filter(
+        (c) => c.args[2] === doc.project.width && c.args[3] === doc.project.height,
+      ),
+    ).toEqual([])
+    const copy = drawOps(ctx, 'set:globalCompositeOperation').filter((c) => c.args[0] === 'copy')
+    expect(copy.length).toBeGreaterThan(0)
+    expect(drawOps(ctx, 'drawImage').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('draws a keyframed 0.5 adjustment without reading the target', () => {
+    const { doc, asset } = makeDoc()
+    const lower = createTrack('video', 2, { id: 'lower' })
+    lower.clips.push(createClip({ id: 'picture', mediaId: asset.id, start: 0, duration: 4 }))
+    const upper = createTrack('video', 1, { id: 'upper' })
+    upper.clips.push(
+      createClip({
+        id: 'adj',
+        adjustment: true,
+        start: 0,
+        duration: 4,
+        keyframes: { opacity: [{ time: 0, value: 0.5 }] },
+      }),
+    )
+    doc.project.tracks = [upper, lower]
+    const el = videoEl()
+    const ctx = createFake2DContext()
+    drawFrame({ ctx, doc, time: 1, resolve: () => ({ asset, el }) })
+    expect(
+      drawOps(ctx, 'getImageData').filter(
+        (c) => c.args[2] === doc.project.width && c.args[3] === doc.project.height,
+      ),
+    ).toEqual([])
+    expect(drawOps(ctx, 'set:globalAlpha').map((call) => call.args[0])).toContain(0.5)
+  })
+
+  it('reads the target only when the adjustment needs original pixels', () => {
+    const { doc, asset } = makeDoc()
+    const lower = createTrack('video', 2, { id: 'lower' })
+    lower.clips.push(createClip({ id: 'picture', mediaId: asset.id, start: 0, duration: 4 }))
+    const upper = createTrack('video', 1, { id: 'upper' })
+    upper.clips.push(
+      createClip({
+        id: 'adj',
+        adjustment: true,
+        start: 0,
+        duration: 4,
+        opacity: 0.5,
+        effects: [{ id: 'c', type: 'crop', left: 10, right: 10 }],
+      }),
+    )
+    doc.project.tracks = [upper, lower]
+    const el = videoEl()
+    const ctx = createFake2DContext()
+    drawFrame({ ctx, doc, time: 1, resolve: () => ({ asset, el }) })
+    expect(drawOps(ctx, 'getImageData').length).toBeGreaterThan(0)
+  })
+
+  it('skips a tainted target and discards the adjustment pool', () => {
+    const { doc, asset } = makeDoc()
+    const lower = createTrack('video', 2, { id: 'tainted_lower' })
+    lower.clips.push(createClip({ id: 'picture', mediaId: asset.id, start: 0, duration: 4 }))
+    const upper = createTrack('video', 1, { id: 'tainted_upper' })
+    upper.clips.push(
+      createClip({ id: 'adj', adjustment: true, start: 0, duration: 4, temperature: 20 }),
+    )
+    doc.project.tracks = [upper, lower]
+    const el = videoEl()
+    const base = createFake2DContext()
+    const tainted = new Proxy(base, {
+      get(target, prop, receiver) {
+        if (prop === 'getImageData') {
+          return () => {
+            throw new Error('tainted canvas')
+          }
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    }) as unknown as CanvasRenderingContext2D
+    drawFrame({ ctx: tainted, doc, time: 1, resolve: () => ({ asset, el }) })
+    expect(
+      drawOps(base, 'set:globalCompositeOperation').filter((c) => c.args[0] === 'copy'),
+    ).toHaveLength(0)
+    // A fresh clean target allocates a new pool and applies the adjustment.
+    const clean = createFake2DContext()
+    drawFrame({ ctx: clean, doc, time: 1, resolve: () => ({ asset, el }) })
+    expect(
+      drawOps(clean, 'set:globalCompositeOperation').filter((c) => c.args[0] === 'copy').length,
+    ).toBeGreaterThan(0)
+  })
+
+  it('clears the shared LUT scratch before drawing a transparent source', () => {
+    const lut = parseCubeLut(identityCubeText(2), { id: 'cube', name: 'Cube' })
+    const source = document.createElement('canvas')
+    source.width = 640
+    source.height = 360
+    const out = applyLut3d(source, 640, 360, lut) as HTMLCanvasElement
+    const calls = (out as unknown as { __fakeCtx: { calls: { op: string; args: unknown[] }[] } })
+      .__fakeCtx.calls
+    const clear = calls.map((call) => call.op).lastIndexOf('clearRect')
+    const draw = calls.map((call) => call.op).lastIndexOf('drawImage')
+    expect(clear).toBeGreaterThan(-1)
+    expect(draw).toBeGreaterThan(clear)
+    expect(calls[clear]?.args).toEqual([0, 0, 640, 360])
+  })
+
+  it('reuses and resizes one adjustment pool for a nested compound', () => {
+    const { doc, asset } = makeDoc()
+    const childLower = createTrack('video', 2, { id: 'child_lower' })
+    childLower.clips.push(
+      createClip({ id: 'child_picture', mediaId: asset.id, start: 0, duration: 4 }),
+    )
+    const childUpper = createTrack('video', 1, { id: 'child_upper' })
+    childUpper.clips.push(
+      createClip({
+        id: 'child_adjustment',
+        adjustment: true,
+        start: 0,
+        duration: 4,
+        temperature: 20,
+      }),
+    )
+    doc.project.sequences = [{ id: 'seq_child', name: 'Child', tracks: [childUpper, childLower] }]
+    const root = createTrack('video', 1, { id: 'root' })
+    root.clips.push(createClip({ id: 'compound', sequenceId: 'seq_child', start: 0, duration: 4 }))
+    doc.project.tracks = [root]
+    const el = videoEl()
+    const resolve = () => ({ asset, el })
+    const ctx = createFake2DContext()
+    resetScratchCalls()
+    drawFrame({ ctx, doc, time: 1, resolve })
+    const minted = mintedCanvases.length
+    // Follow the adjustment's snapshot -> processed -> replacement chain: the
+    // target's copy draw names the processed surface, and that surface's draw
+    // names the snapshot. This fails if adjustment rendering disappears.
+    const copySources: unknown[] = []
+    for (const ops of scratchOps()) {
+      let composite = 'source-over'
+      const saved: string[] = []
+      for (const call of ops) {
+        if (call.op === 'save') saved.push(composite)
+        else if (call.op === 'restore') composite = saved.pop() ?? 'source-over'
+        else if (call.op === 'set:globalCompositeOperation') composite = String(call.args[0])
+        else if (call.op === 'drawImage' && composite === 'copy') copySources.push(call.args[0])
+      }
+    }
+    const processed = copySources.find((source) =>
+      mintedCanvases.includes(source as HTMLCanvasElement),
+    ) as HTMLCanvasElement | undefined
+    expect(processed).toBeDefined()
+    const processedOps = scratchOps()[mintedCanvases.indexOf(processed!)]
+    const snapshot = processedOps
+      .filter((call) => call.op === 'drawImage')
+      .map((call) => call.args[0])
+      .find((source) => mintedCanvases.includes(source as HTMLCanvasElement)) as
+      HTMLCanvasElement | undefined
+    expect(snapshot).toBeDefined()
+    expect(snapshot).not.toBe(processed)
+    const adjustmentCanvases = [snapshot!, processed!]
+    resetScratchCalls()
+    drawFrame({ ctx: createFake2DContext(), doc, time: 1.1, resolve })
+    expect(mintedCanvases.length).toBe(minted)
+    for (const canvas of adjustmentCanvases) {
+      expect(scratchOps()[mintedCanvases.indexOf(canvas)].length).toBeGreaterThan(0)
+    }
+    doc.project.width = 960
+    doc.project.height = 540
+    resetScratchCalls()
+    drawFrame({ ctx: createFake2DContext(), doc, time: 1.2, resolve })
+    expect(mintedCanvases.length).toBe(minted)
+    for (const canvas of adjustmentCanvases) {
+      expect([canvas.width, canvas.height]).toEqual([960, 540])
+    }
+  })
+
+  it('shares the pool guard and keeps a supplied pool without creating', () => {
+    const pristine = document.createElement
+    const pool = {
+      original: pristine.call(document, 'canvas') as HTMLCanvasElement,
+      processed: pristine.call(document, 'canvas') as HTMLCanvasElement,
+      result: pristine.call(document, 'canvas') as HTMLCanvasElement,
+    }
+    document.createElement = ((tag: string, options?: ElementCreationOptions) => {
+      if (tag === 'canvas') throw new Error('canvas creation blocked')
+      return pristine.call(document, tag, options)
+    }) as typeof document.createElement
+    try {
+      expect(getOrCreateAdjustmentSurfaces(null, 10, 10)).toBeNull()
+      expect(getOrCreateAdjustmentSurfaces(pool, 10, 10)).toBe(pool)
+      expect([pool.original.width, pool.original.height]).toEqual([10, 10])
+    } finally {
+      document.createElement = pristine
+    }
+  })
+
+  it('does not draw an audioOnly clip on a video lane and treats it as no picture', () => {
+    const { doc, asset } = makeDoc()
+    const track = createTrack('video', 1, { id: 'v_audio_only' })
+    const clip = createClip({
+      id: 'audio_only',
+      mediaId: asset.id,
+      audioOnly: true,
+      start: 0,
+      duration: 4,
+      inPoint: 0,
+    })
+    track.clips = [clip]
+    doc.project.tracks = [track]
+    const el = videoEl()
+    const ctx = createFake2DContext()
+    drawFrame({ ctx, doc, time: 1, resolve: () => ({ asset, el }) })
+    expect(drawOps(ctx, 'drawImage')).toHaveLength(0)
+    expect(hasVisualContent(doc, clip)).toBe(false)
+    expect(planVideoFrame(doc, 1).draws).toHaveLength(0)
+  })
+
+  it('suppresses a completed pair outgoing clip under a newer live pair', () => {
+    const { doc, asset } = makeDoc()
+    const track = createTrack('video', 1, { id: 'v' })
+    track.clips.push(
+      createClip({
+        id: 'a',
+        mediaId: asset.id,
+        start: 0,
+        duration: 10,
+        transitionOut: { type: 'crossfade', duration: 2 },
+      }),
+      createClip({
+        id: 'b',
+        mediaId: asset.id,
+        start: 1,
+        duration: 11,
+        transitionOut: { type: 'crossfade', duration: 2 },
+      }),
+      createClip({ id: 'c', mediaId: asset.id, start: 2, duration: 9 }),
+    )
+    doc.project.tracks = [track]
+    const ea = videoEl()
+    const eb = videoEl()
+    const ec = videoEl()
+    const ctx = createFake2DContext()
+    drawFrame({
+      ctx,
+      doc,
+      time: 3.5,
+      resolve: (clip) => ({ asset, el: clip.id === 'a' ? ea : clip.id === 'b' ? eb : ec }),
+    })
+    const draws = drawOps(ctx, 'drawImage')
+    const sources = draws.map((call) => call.args[0])
+    expect(sources).not.toContain(ea)
+    expect(sources).toContain(eb)
+    expect(sources).toContain(ec)
+  })
+
+  it('keeps offline media transition-eligible but rejects an empty-text pair', () => {
+    const { doc, asset } = makeDoc()
+    asset.url = ''
+    const track = createTrack('video', 1, { id: 'v' })
+    track.clips.push(
+      createClip({
+        id: 'a',
+        mediaId: asset.id,
+        start: 0,
+        duration: 4,
+        transitionOut: { type: 'crossfade', duration: 1 },
+      }),
+      createClip({ id: 'b', mediaId: asset.id, start: 3, duration: 4 }),
+    )
+    doc.project.tracks = [track]
+    const el = videoEl()
+    const ctx = createFake2DContext()
+    drawFrame({ ctx, doc, time: 3.25, resolve: () => ({ asset, el }) })
+    expect(drawOps(ctx, 'set:globalAlpha').map((c) => c.args[0])).toContain(0.75)
+
+    // A valid outgoing text clip must not pair with an empty incoming one:
+    // the outgoing draw keeps full alpha instead of fading against nothing.
+    const textTrack = createTrack('text', 1, { id: 'text' })
+    textTrack.clips.push(
+      createTextClip({
+        id: 'text-out',
+        text: 'Out',
+        start: 0,
+        duration: 4,
+        transitionOut: { type: 'crossfade', duration: 1 },
+      }),
+      createTextClip({ id: 'text-empty', text: '   ', start: 3, duration: 4 }),
+    )
+    doc.project.tracks = [textTrack]
+    const textCtx = createFake2DContext()
+    drawFrame({ ctx: textCtx, doc, time: 3.25, resolve: () => undefined })
+    const textCalls = (textCtx as unknown as { calls: { op: string; args: unknown[] }[] }).calls
+    const fillIndex = textCalls.findIndex(
+      (call) => call.op === 'fillText' && call.args[0] === 'Out',
+    )
+    expect(fillIndex).toBeGreaterThan(-1)
+    const outgoingAlpha = textCalls
+      .slice(0, fillIndex)
+      .reverse()
+      .find((call) => call.op === 'set:globalAlpha')?.args[0]
+    expect(outgoingAlpha).toBe(1)
+  })
+
+  it('equal-start clips never transition', () => {
+    const { doc, asset } = makeDoc()
+    const track = createTrack('video', 1, { id: 'v' })
+    track.clips.push(
+      createClip({
+        id: 'a',
+        mediaId: asset.id,
+        start: 0,
+        duration: 4,
+        transitionOut: { type: 'crossfade', duration: 1 },
+      }),
+      createClip({ id: 'b', mediaId: asset.id, start: 0, duration: 4 }),
+    )
+    doc.project.tracks = [track]
+    const el = videoEl()
+    const ctx = createFake2DContext()
+    // A wrong pair would be halfway through its 0..1 span here, so the
+    // intermediate alpha is only observable away from the span endpoint.
+    drawFrame({ ctx, doc, time: 0.5, resolve: () => ({ asset, el }) })
+    const alphas = drawOps(ctx, 'set:globalAlpha').map((c) => c.args[0])
+    expect(alphas).not.toContain(0.5)
+  })
+})
+
+describe('transition draw order with an earlier long clip', () => {
+  it('draws an earlier long clip before a later wipe pair', () => {
+    const { doc, asset } = makeDoc()
+    const track = createTrack('video', 1, { id: 'v' })
+    track.clips.push(
+      createClip({ id: 'a', mediaId: asset.id, start: 0, duration: 10 }),
+      createClip({
+        id: 'b',
+        mediaId: asset.id,
+        start: 2,
+        duration: 6,
+        transitionOut: { type: 'wipe', duration: 2, direction: 'left', edge: 'hard' },
+      }),
+      createClip({ id: 'c', mediaId: asset.id, start: 4, duration: 5 }),
+    )
+    doc.project.tracks = [track]
+    const ea = videoEl()
+    const eb = videoEl()
+    const ec = videoEl()
+    const ctx = createFake2DContext()
+    drawFrame({
+      ctx,
+      doc,
+      time: 4.5,
+      resolve: (clip) => ({ asset, el: clip.id === 'a' ? ea : clip.id === 'b' ? eb : ec }),
+    })
+    const sources = drawOps(ctx, 'drawImage').map((call) => call.args[0])
+    expect(sources).toContain(ea)
+    expect(sources.indexOf(ea)).toBeLessThan(sources.indexOf(eb))
+    expect(sources.indexOf(ec)).toBeGreaterThan(sources.indexOf(eb))
+    expect(sources[sources.length - 1]).toBe(ec)
+    // The incoming wipe is clipped to the revealed region; without the hard
+    // wipe operation c lands full-frame instead.
+    const calls = (ctx as unknown as { calls: { op: string; args: unknown[] }[] }).calls
+    const ecDraw = calls.findIndex((call) => call.op === 'drawImage' && call.args[0] === ec)
+    const clip = calls
+      .slice(0, ecDraw)
+      .map((call, index) => ({ call, index }))
+      .filter((entry) => entry.call.op === 'clip')
+      .at(-1)
+    expect(clip).toBeDefined()
+    const rect = calls
+      .slice(0, clip!.index)
+      .reverse()
+      .find((call) => call.op === 'rect')
+    expect(rect?.args).toEqual([0, 0, 480, 1080])
   })
 })

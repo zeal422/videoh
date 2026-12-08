@@ -1,16 +1,18 @@
 import { clipFilter } from '../color'
-import { findSequence, sequenceTracks } from '../factories'
+import { findSequence, hasVisualContent, sequenceTracks } from '../factories'
 import { applyLut3dToRgba, decodeLutGrid, findLut } from '../lut'
 import {
   featherGradient,
-  getTransitionSpan,
   transitionAlphas,
   transitionGeometry,
+  transitionPairAt,
+  transitionSuppressedIds,
 } from '../transition'
 import type { TransitionGeometry } from '../transition'
 import { animatedValue } from '../keyframes'
 import { clipTransform } from '../export/offline'
 import {
+  adjustmentPixel,
   areBlurSamplesIdentical,
   blendCompositeOperation,
   blurSampleTimes,
@@ -20,8 +22,11 @@ import {
   effectSamples,
   enabledEffects,
   isCropConsumed,
+  premultipliedToRgba8,
   resolveMatteTrack,
+  rgba8ToPremultiplied,
 } from '../effects'
+import { adjustmentIsNeutral, adjustmentStackEntries } from '../clip-invariants'
 import { applyChromaKeyToRgba, buildMatteMask, parseKeyColor } from '../chroma-key'
 import { shapePathData, type ShapePath } from '../shapes'
 import { textLayoutBox } from './text-box'
@@ -88,6 +93,11 @@ export type MediaResolver = (
     }
   | undefined
 
+/** Destination-alpha knowledge, shared by every track drawing into one target. */
+interface RenderState {
+  opaque: boolean
+}
+
 export interface DrawFrameInput {
   ctx: CanvasRenderingContext2D
   doc: Doc
@@ -131,8 +141,9 @@ export function drawFrame({ ctx, doc, time, resolve, tracks }: DrawFrameInput): 
   ctx.fillRect(0, 0, width, height)
 
   const list = tracks ?? doc.project.tracks
+  const state: RenderState = { opaque: true }
   for (let i = list.length - 1; i >= 0; i--) {
-    drawTrack(ctx, list[i], time, resolve, width, height, doc, 0)
+    drawTrack(ctx, list[i], time, resolve, width, height, doc, 0, state)
   }
   ctx.restore()
 }
@@ -146,6 +157,7 @@ function drawTrack(
   height: number,
   doc: Doc,
   depth: number,
+  state: RenderState,
   ignoreVisibility = false,
 ): void {
   if (track.kind === 'audio') return // audio tracks have no visual
@@ -157,36 +169,63 @@ function drawTrack(
   const active = clips.filter((c) => t >= c.start && t < c.start + c.duration)
   if (active.length === 0) return
 
-  if (active.length === 1) {
-    drawClip(ctx, active[0], t, resolve, 1, width, height, doc, depth)
-    return
+  // Adjustments draw first on their own lane and snapshot the lower composite.
+  const adjustments = active.filter((c) => c.adjustment === true)
+  for (const clip of adjustments) {
+    drawClip(ctx, clip, t, resolve, 1, width, height, doc, depth, state)
   }
+  const pictures = active.filter((c) => c.adjustment !== true && c.audioOnly !== true)
+  if (pictures.length === 0) return
 
-  // Two overlapping clips: transition when the earlier one has a transitionOut.
-  const a = active[0]
-  const b = active[1]
-  const span = a.transitionOut ? getTransitionSpan(a, b) : null
-  if (span && t >= span.start) {
-    const geo = transitionGeometry(span, t, width, height)
-    if (geo) {
-      drawSpatialTransition(ctx, span, geo, t, resolve, width, height, doc, depth)
-      for (const clip of active.slice(2)) {
-        drawClip(ctx, clip, t, resolve, 1, width, height, doc, depth)
+  const eligible = (a: Clip, b: Clip) =>
+    a.adjustment !== true &&
+    b.adjustment !== true &&
+    hasVisualContent(doc, a) &&
+    hasVisualContent(doc, b)
+  const pair = transitionPairAt(track, t, eligible, true)
+  const suppressed = transitionSuppressedIds(track, t, eligible)
+  if (pair) {
+    const geo = transitionGeometry(pair.span, t, width, height)
+    let pairDrawn = false
+    // Draw in stable start order and substitute the pair at the outgoing
+    // clip's position. Drawing the pair first would let an earlier long clip
+    // cover its later incoming picture.
+    for (const clip of pictures) {
+      if (clip.id === pair.a.id) {
+        if (geo) {
+          drawSpatialTransition(ctx, pair.span, geo, t, resolve, width, height, doc, depth, state)
+        } else {
+          const { aAlpha, bAlpha } = transitionAlphas(pair.span, t)
+          drawClip(ctx, pair.a, t, resolve, aAlpha, width, height, doc, depth, state)
+          drawClip(ctx, pair.b, t, resolve, bAlpha, width, height, doc, depth, state)
+        }
+        pairDrawn = true
+        continue
       }
-      return
-    }
-    const { aAlpha, bAlpha } = transitionAlphas(span, t)
-    drawClip(ctx, a, t, resolve, aAlpha, width, height, doc, depth)
-    drawClip(ctx, b, t, resolve, bAlpha, width, height, doc, depth)
-    // The transition pair is always the first two active clips; any further
-    // overlap must still draw, at full opacity, in start order.
-    for (const clip of active.slice(2)) {
-      drawClip(ctx, clip, t, resolve, 1, width, height, doc, depth)
+      if (clip.id === pair.b.id) {
+        if (!pairDrawn) {
+          if (geo) {
+            drawSpatialTransition(ctx, pair.span, geo, t, resolve, width, height, doc, depth, state)
+          } else {
+            const { aAlpha, bAlpha } = transitionAlphas(pair.span, t)
+            drawClip(ctx, pair.a, t, resolve, aAlpha, width, height, doc, depth, state)
+            drawClip(ctx, pair.b, t, resolve, bAlpha, width, height, doc, depth, state)
+          }
+          pairDrawn = true
+        }
+        continue
+      }
+      if (suppressed.has(clip.id)) continue
+      drawClip(ctx, clip, t, resolve, 1, width, height, doc, depth, state)
     }
     return
   }
-  // Plain overlap: the later clip wins.
-  for (const clip of active) drawClip(ctx, clip, t, resolve, 1, width, height, doc, depth)
+  // Plain overlap: draw every picture in stable start order, skipping an
+  // outgoing clip that a completed pair already hid at its terminal state.
+  for (const clip of pictures) {
+    if (suppressed.has(clip.id)) continue
+    drawClip(ctx, clip, t, resolve, 1, width, height, doc, depth, state)
+  }
 }
 
 /** Reused scratch surfaces for feathered-wipe masking, one per nesting depth. */
@@ -225,14 +264,15 @@ function drawSpatialTransition(
   height: number,
   doc: Doc,
   depth: number,
+  state: RenderState,
 ): void {
   const { a, b } = span
   if (geo.aOffset.x === 0 && geo.aOffset.y === 0) {
-    drawClip(ctx, a, t, resolve, 1, width, height, doc, depth)
+    drawClip(ctx, a, t, resolve, 1, width, height, doc, depth, state)
   } else {
     ctx.save()
     ctx.translate(geo.aOffset.x, geo.aOffset.y)
-    drawClip(ctx, a, t, resolve, 1, width, height, doc, depth)
+    drawClip(ctx, a, t, resolve, 1, width, height, doc, depth, state)
     ctx.restore()
   }
   if (geo.wipeRect && !geo.featherBand) {
@@ -241,7 +281,7 @@ function drawSpatialTransition(
     ctx.beginPath()
     ctx.rect(r.x, r.y, r.w, r.h)
     ctx.clip()
-    drawClip(ctx, b, t, resolve, 1, width, height, doc, depth)
+    drawClip(ctx, b, t, resolve, 1, width, height, doc, depth, state)
     ctx.restore()
     return
   }
@@ -257,7 +297,7 @@ function drawSpatialTransition(
       ctx.beginPath()
       ctx.rect(r.x, r.y, r.w, r.h)
       ctx.clip()
-      drawClip(ctx, b, t, resolve, 1, width, height, doc, depth)
+      drawClip(ctx, b, t, resolve, 1, width, height, doc, depth, state)
       ctx.restore()
       return
     }
@@ -265,7 +305,7 @@ function drawSpatialTransition(
     sctx.save()
     sctx.globalAlpha = 1
     sctx.clearRect(0, 0, width, height)
-    drawClip(sctx, b, t, resolve, 1, width, height, doc, depth)
+    drawClip(sctx, b, t, resolve, 1, width, height, doc, depth, { opaque: false })
     paintSpatialMask(sctx, geo, width, height)
     sctx.restore()
     // The incoming clip's blend mode travels with the reveal (both
@@ -280,7 +320,7 @@ function drawSpatialTransition(
   }
   ctx.save()
   ctx.translate(geo.bOffset.x, geo.bOffset.y)
-  drawClip(ctx, b, t, resolve, 1, width, height, doc, depth)
+  drawClip(ctx, b, t, resolve, 1, width, height, doc, depth, state)
   ctx.restore()
 }
 
@@ -439,6 +479,276 @@ export function blitTransformed(
   ctx.restore()
 }
 
+export interface AdjustmentSurfaces {
+  original: HTMLCanvasElement
+  processed: HTMLCanvasElement
+  result: HTMLCanvasElement
+}
+
+let adjustmentSurfacesPool: AdjustmentSurfaces | null = null
+
+/**
+ * Shared three-surface pool acquisition for preview and export. The caller
+ * owns the module slot, so the two pools keep separate lifetimes while the
+ * lazy allocation, document guard, resize, and creation-failure handling stay
+ * in one place.
+ */
+export function getOrCreateAdjustmentSurfaces(
+  current: AdjustmentSurfaces | null,
+  width: number,
+  height: number,
+): AdjustmentSurfaces | null {
+  if (typeof document === 'undefined') return null
+  let pool = current
+  if (!pool) {
+    try {
+      pool = {
+        original: document.createElement('canvas'),
+        processed: document.createElement('canvas'),
+        result: document.createElement('canvas'),
+      }
+    } catch {
+      return null
+    }
+  }
+  for (const canvas of [pool.original, pool.processed, pool.result]) {
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width
+      canvas.height = height
+    }
+  }
+  return pool
+}
+
+function getAdjustmentSurfaces(width: number, height: number): AdjustmentSurfaces | null {
+  const pool = getOrCreateAdjustmentSurfaces(adjustmentSurfacesPool, width, height)
+  if (pool) adjustmentSurfacesPool = pool
+  return pool
+}
+
+/** Applies the permitted crop/chroma stack to the processed surface in order. */
+function applyAdjustmentStack(
+  pctx: CanvasRenderingContext2D,
+  zoom: CanvasRenderingContext2D,
+  clip: Clip,
+  local: number,
+  width: number,
+  height: number,
+): void {
+  for (const entry of adjustmentStackEntries(clip)) {
+    if (entry.type === 'crop') {
+      if (isCropConsumed(entry, local)) {
+        pctx.save()
+        pctx.globalAlpha = 1
+        pctx.clearRect(0, 0, width, height)
+        pctx.restore()
+        continue
+      }
+      const rect = cropRect(entry, local, width, height)
+      paintSoftRectMask(pctx, rect, cropFeatherPx(entry, local, width, height))
+      if (entry.zoom === true && rect.w > 0 && rect.h > 0) {
+        zoom.save()
+        zoom.globalAlpha = 1
+        zoom.clearRect(0, 0, width, height)
+        zoom.drawImage(pctx.canvas, rect.x, rect.y, rect.w, rect.h, 0, 0, width, height)
+        zoom.restore()
+        pctx.save()
+        pctx.globalAlpha = 1
+        pctx.clearRect(0, 0, width, height)
+        pctx.drawImage(zoom.canvas, 0, 0)
+        pctx.restore()
+      }
+      continue
+    }
+    if (entry.type !== 'chromaKey') continue
+    const rgb = parseKeyColor(entry.key ?? '#00ff00')
+    if (!rgb) continue
+    try {
+      const img = pctx.getImageData(0, 0, width, height)
+      applyChromaKeyToRgba(img.data, {
+        key: [rgb[0], rgb[1], rgb[2]],
+        similarity: entry.similarity ?? 0,
+        blend: entry.blend ?? 0,
+        clipBlack: entry.clipBlack ?? 0,
+        clipWhite: entry.clipWhite ?? 1,
+        despill: entry.despill ?? 0,
+      })
+      pctx.putImageData(img, 0, 0)
+    } catch {
+      // Tainted canvas: leave the processed pixels, matching the other paths.
+    }
+  }
+}
+
+export interface AdjustmentRenderInput {
+  ctx: CanvasRenderingContext2D
+  surfaces: AdjustmentSurfaces
+  clip: Clip
+  local: number
+  opacity: number
+  filter: string
+  width: number
+  height: number
+  lut: ProjectLut | undefined
+  state: { opaque: boolean }
+}
+
+/**
+ * The one adjustment compositor shared by preview and export. The caller owns
+ * the evaluated filter, opacity, destination state, and scratch surfaces, so
+ * the two pools keep their own lifetimes while the blend rules stay identical.
+ *
+ * The canvas-only paths are chosen before any pixel read: they copy the target
+ * into the snapshot surface with drawImage. Only the per-pixel path, which
+ * needs the original pixels for `adjustmentPixel`, reads the full frame.
+ * Returns false when a surface or a read fails; the caller drops its pool.
+ */
+export function renderAdjustment(input: AdjustmentRenderInput): boolean {
+  const { ctx, surfaces, clip, local, opacity, filter, width, height, lut, state } = input
+  const originalCtx = surfaces.original.getContext('2d')
+  const processedCtx = surfaces.processed.getContext('2d')
+  const resultCtx = surfaces.result.getContext('2d')
+  if (!originalCtx || !processedCtx || !resultCtx) return false
+
+  const mode = clip.blendMode ?? 'normal'
+  const effects = adjustmentStackEntries(clip)
+  const canCanvasBlend =
+    state.opaque && effects.length === 0 && !(mode === 'linearDodge' && opacity > 0 && opacity < 1)
+  const pixelPath = !((opacity === 1 && mode === 'normal') || canCanvasBlend)
+
+  let snapshot: ImageData | undefined
+  if (pixelPath) {
+    try {
+      snapshot = ctx.getImageData(0, 0, width, height)
+      originalCtx.putImageData(snapshot, 0, 0)
+    } catch {
+      return false
+    }
+  } else {
+    // A one-pixel probe keeps the old tainted-canvas skip without paying for
+    // a full-frame read. A tainted target still drops the adjustment and the
+    // caller's pool, matching the per-pixel path.
+    try {
+      ctx.getImageData(0, 0, 1, 1)
+    } catch {
+      return false
+    }
+    originalCtx.save()
+    originalCtx.globalAlpha = 1
+    originalCtx.filter = 'none'
+    originalCtx.globalCompositeOperation = 'source-over'
+    originalCtx.clearRect(0, 0, width, height)
+    try {
+      originalCtx.drawImage(ctx.canvas, 0, 0, width, height)
+    } catch {
+      originalCtx.restore()
+      return false
+    }
+    originalCtx.restore()
+  }
+
+  processedCtx.save()
+  processedCtx.globalAlpha = 1
+  processedCtx.clearRect(0, 0, width, height)
+  processedCtx.restore()
+  const lutSource =
+    lut?.kind === '3d' ? applyLut3d(surfaces.original, width, height, lut) : surfaces.original
+  processedCtx.save()
+  processedCtx.globalAlpha = 1
+  processedCtx.filter = filter
+  processedCtx.drawImage(lutSource, 0, 0, width, height)
+  processedCtx.restore()
+  applyAdjustmentStack(processedCtx, resultCtx, clip, local, width, height)
+
+  if (opacity === 1 && mode === 'normal') {
+    ctx.save()
+    ctx.globalAlpha = 1
+    ctx.filter = 'none'
+    ctx.globalCompositeOperation = 'copy'
+    ctx.drawImage(surfaces.processed, 0, 0)
+    ctx.restore()
+    if (effects.length > 0) state.opaque = false
+    return true
+  }
+  if (canCanvasBlend) {
+    ctx.save()
+    ctx.globalAlpha = opacity
+    ctx.filter = 'none'
+    ctx.globalCompositeOperation = blendCompositeOperation(mode)
+    ctx.drawImage(surfaces.processed, 0, 0)
+    ctx.restore()
+    return true
+  }
+  if (!snapshot) return false
+  try {
+    // O is the initial target snapshot; P is the processed surface. Reuse
+    // P's ImageData for the result instead of reading the untouched result
+    // canvas and the original surface again.
+    const processed = processedCtx.getImageData(0, 0, width, height)
+    const out = processed
+    const o = snapshot.data
+    const p = processed.data
+    const r = out.data
+    for (let i = 0; i < o.length; i += 4) {
+      const O = rgba8ToPremultiplied(o[i], o[i + 1], o[i + 2], o[i + 3])
+      const P = rgba8ToPremultiplied(p[i], p[i + 1], p[i + 2], p[i + 3])
+      const blended = adjustmentPixel(O, P, opacity, mode)
+      const [cr, cg, cb, ca] = premultipliedToRgba8(blended)
+      r[i] = cr
+      r[i + 1] = cg
+      r[i + 2] = cb
+      r[i + 3] = ca
+    }
+    resultCtx.putImageData(out, 0, 0)
+  } catch {
+    return false
+  }
+  ctx.save()
+  ctx.globalAlpha = 1
+  ctx.filter = 'none'
+  ctx.globalCompositeOperation = 'copy'
+  ctx.drawImage(surfaces.result, 0, 0)
+  ctx.restore()
+  if (effects.length > 0) state.opaque = false
+  return true
+}
+
+/**
+ * Draws one adjustment layer: build the shared renderer input from the preview
+ * state and discard the pool when a read or surface fails.
+ */
+function drawAdjustment(
+  ctx: CanvasRenderingContext2D,
+  clip: Clip,
+  t: number,
+  alpha: number,
+  width: number,
+  height: number,
+  doc: Doc,
+  state: RenderState,
+): void {
+  const local = t - clip.start
+  if (adjustmentIsNeutral(clip, local)) return
+  const opacity = Math.min(1, Math.max(0, alpha * animatedValue(clip, 'opacity', local)))
+  if (opacity <= 0) return
+  const pool = getAdjustmentSurfaces(width, height)
+  if (!pool) return
+  const lut = findLut(doc.project.luts, clip.lutId)
+  const rendered = renderAdjustment({
+    ctx,
+    surfaces: pool,
+    clip,
+    local,
+    opacity,
+    filter: clipFilter(clip, local, lut),
+    width,
+    height,
+    lut,
+    state,
+  })
+  if (!rendered) adjustmentSurfacesPool = null
+}
+
 function drawClip(
   ctx: CanvasRenderingContext2D,
   clip: Clip,
@@ -449,9 +759,14 @@ function drawClip(
   height: number,
   doc: Doc,
   depth: number,
+  state: RenderState,
 ): void {
   // Clip-local time for keyframe evaluation (0 = clip start).
   const local = t - clip.start
+  if (clip.adjustment === true) {
+    drawAdjustment(ctx, clip, t, alpha, width, height, doc, state)
+    return
+  }
   const stack = enabledEffects(clip)
   const gco = blendCompositeOperation(clip.blendMode)
   // Fast path: no stack, no blend. A stack of only zero-sample blurs is
@@ -571,8 +886,19 @@ function drawClipCore(
     sctx.globalAlpha = 1
     sctx.clearRect(0, 0, width, height)
     const childTracks = sequence.tracks
+    const nestedState: RenderState = { opaque: false }
     for (let i = childTracks.length - 1; i >= 0; i--) {
-      drawTrack(sctx, childTracks[i], resolveLocal, resolve, width, height, doc, depth + 1)
+      drawTrack(
+        sctx,
+        childTracks[i],
+        resolveLocal,
+        resolve,
+        width,
+        height,
+        doc,
+        depth + 1,
+        nestedState,
+      )
     }
     sctx.restore()
     drawContain(ctx, sequenceSurfaces[depth], width, height, alpha, filter, transform, lut)
@@ -730,7 +1056,18 @@ function buildMatteSurface(
   render.sctx.save()
   render.sctx.globalAlpha = 1
   render.sctx.clearRect(0, 0, width, height)
-  drawTrack(render.sctx, source, timelineT, resolve, width, height, doc, depth + 1, true)
+  drawTrack(
+    render.sctx,
+    source,
+    timelineT,
+    resolve,
+    width,
+    height,
+    doc,
+    depth + 1,
+    { opaque: false },
+    true,
+  )
   render.sctx.restore()
   try {
     build.sctx.save()
@@ -1097,6 +1434,7 @@ export function applyLut3d(
   const scratchCtx = canvas.getContext('2d')
   if (!scratchCtx) return source
   try {
+    scratchCtx.clearRect(0, 0, width, height)
     scratchCtx.drawImage(source, 0, 0, width, height)
     const image = scratchCtx.getImageData(0, 0, width, height)
     applyLut3dToRgba(image.data, grid, lut.size)

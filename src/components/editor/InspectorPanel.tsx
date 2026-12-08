@@ -37,9 +37,16 @@ import {
   createBuiltinTextPresets,
   findClip,
   findMedia,
+  hasVisualContent,
   nextClipOnTrack,
   uid,
 } from '@/lib/editor/factories'
+import {
+  getTransitionSpan,
+  isMutualTransitionNeighbor,
+  maxTransitionDuration,
+  transitionPairAt,
+} from '@/lib/editor/transition'
 import { linkedAudioTwin } from '@/lib/editor/links'
 import { parseCubeLut } from '@/lib/editor/lut'
 import { animatedValue, clampPropertyValue, keyframeDefaultEasing } from '@/lib/editor/keyframes'
@@ -210,6 +217,7 @@ function ClipInspector({ clip, trackKind }: { clip: Clip; trackKind: string }) {
   // compound clip renders its nested sequence, so it counts as visual too,
   // matching the monitor gizmo's own visual rule.
   const isVisual =
+    clip.adjustment === true ||
     isText ||
     clip.shape !== undefined ||
     clip.sequenceId !== undefined ||
@@ -226,6 +234,46 @@ function ClipInspector({ clip, trackKind }: { clip: Clip; trackKind: string }) {
 
   const track = findClip(doc, clip.id)?.track
   const nextClip = track ? nextClipOnTrack(track, clip) : undefined
+  const transitionVisualLane = track?.kind === 'video' || track?.kind === 'text'
+  const transitionMutual =
+    track && nextClip ? isMutualTransitionNeighbor(track, clip, nextClip) : false
+  const transitionContent =
+    !nextClip ||
+    !transitionVisualLane ||
+    (hasVisualContent(doc, clip) && hasVisualContent(doc, nextClip))
+  const showTransitionControl =
+    !!nextClip &&
+    clip.adjustment !== true &&
+    nextClip.adjustment !== true &&
+    transitionMutual &&
+    transitionContent &&
+    maxTransitionDuration(clip, nextClip) >= TRANSITION_MIN
+  const runtimeTransition = track
+    ? transitionPairAt(
+        track,
+        playhead,
+        (a, b) =>
+          a.adjustment !== true &&
+          b.adjustment !== true &&
+          hasVisualContent(doc, a) &&
+          hasVisualContent(doc, b),
+        true,
+      )
+    : null
+  // The shadowed note explains a STORED transition that is live right now but
+  // loses the single-pair race. A stored transition whose span has already
+  // ended is simply inactive at this playhead, not shadowed by another pair.
+  const selectedTransitionSpan =
+    nextClip && showTransitionControl ? getTransitionSpan(clip, nextClip) : null
+  const selectedTransitionLive =
+    selectedTransitionSpan !== null &&
+    playhead >= selectedTransitionSpan.start &&
+    playhead < selectedTransitionSpan.end
+  const transitionShadowed =
+    clip.transitionOut !== undefined &&
+    selectedTransitionLive &&
+    runtimeTransition !== null &&
+    runtimeTransition.a.id !== clip.id
   const luts = doc.project.luts ?? []
   const lutFileRef = useRef<HTMLInputElement>(null)
 
@@ -272,7 +320,17 @@ function ClipInspector({ clip, trackKind }: { clip: Clip; trackKind: string }) {
 
   return (
     <div className="pb-6">
-      <Section title={isText ? 'Text clip' : asset ? asset.name : 'Clip'}>
+      <Section
+        title={
+          clip.adjustment === true
+            ? 'Adjustment'
+            : isText
+              ? 'Text clip'
+              : asset
+                ? asset.name
+                : 'Clip'
+        }
+      >
         <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
           {asset && (
             <>
@@ -404,157 +462,163 @@ function ClipInspector({ clip, trackKind }: { clip: Clip; trackKind: string }) {
             </div>
           </Section>
           <Separator />
-          <Section title="Transform">
-            <div className="grid grid-cols-2 gap-2">
-              <NumberField
-                label="Rotation (°)"
-                value={rotationValue}
-                min={ROTATION_MIN}
-                max={ROTATION_MAX}
-                step={1}
-                onCommit={(v) => {
-                  if (rotationAnimated) {
-                    const at = rotationLocal
-                    const next = rotationCurve.filter((k) => Math.abs(k.time - at) > 1e-6)
-                    next.push(
-                      withEasing(
-                        { time: at, value: clampPropertyValue('rotation', v) },
-                        keyframeDefaultEasing(doc.project.keyframeDefaults, 'rotation'),
-                      ),
-                    )
+          {clip.adjustment !== true && (
+            <>
+              <Section title="Transform">
+                <div className="grid grid-cols-2 gap-2">
+                  <NumberField
+                    label="Rotation (°)"
+                    value={rotationValue}
+                    min={ROTATION_MIN}
+                    max={ROTATION_MAX}
+                    step={1}
+                    onCommit={(v) => {
+                      if (rotationAnimated) {
+                        const at = rotationLocal
+                        const next = rotationCurve.filter((k) => Math.abs(k.time - at) > 1e-6)
+                        next.push(
+                          withEasing(
+                            { time: at, value: clampPropertyValue('rotation', v) },
+                            keyframeDefaultEasing(doc.project.keyframeDefaults, 'rotation'),
+                          ),
+                        )
+                        tryApply(() =>
+                          apply({
+                            type: 'setClipKeyframes',
+                            clipId: clip.id,
+                            property: 'rotation',
+                            keyframes: next,
+                          }),
+                        )
+                      } else {
+                        tryApply(() =>
+                          apply({ type: 'setClipRotation', clipId: clip.id, rotation: v }),
+                        )
+                      }
+                    }}
+                  />
+                  <div className="space-y-1.5 pt-5">
+                    <label className="flex items-center gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        aria-label="Flip horizontally"
+                        checked={clip.flipX === true}
+                        onChange={(e) =>
+                          tryApply(() =>
+                            apply({
+                              type: 'setClipFlip',
+                              clipId: clip.id,
+                              flipX: e.target.checked,
+                              flipY: clip.flipY === true,
+                            }),
+                          )
+                        }
+                        className="accent-foreground"
+                      />
+                      Flip H
+                    </label>
+                    <label className="flex items-center gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        aria-label="Flip vertically"
+                        checked={clip.flipY === true}
+                        onChange={(e) =>
+                          tryApply(() =>
+                            apply({
+                              type: 'setClipFlip',
+                              clipId: clip.id,
+                              flipX: clip.flipX === true,
+                              flipY: e.target.checked,
+                            }),
+                          )
+                        }
+                        className="accent-foreground"
+                      />
+                      Flip V
+                    </label>
+                  </div>
+                </div>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <NumberField
+                    label="Stretch X (×)"
+                    value={clip.stretchX ?? 1}
+                    min={SCALE_MIN}
+                    max={SCALE_MAX}
+                    step={0.01}
+                    onCommit={(v) =>
+                      tryApply(() =>
+                        apply({
+                          type: 'setClipStretch',
+                          clipId: clip.id,
+                          stretchX: v,
+                          stretchY: clip.stretchY ?? 1,
+                        }),
+                      )
+                    }
+                  />
+                  <NumberField
+                    label="Stretch Y (×)"
+                    value={clip.stretchY ?? 1}
+                    min={SCALE_MIN}
+                    max={SCALE_MAX}
+                    step={0.01}
+                    onCommit={(v) =>
+                      tryApply(() =>
+                        apply({
+                          type: 'setClipStretch',
+                          clipId: clip.id,
+                          stretchX: clip.stretchX ?? 1,
+                          stretchY: v,
+                        }),
+                      )
+                    }
+                  />
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-2 h-7 w-full text-xs"
+                  disabled={(clip.stretchX ?? 1) === 1 && (clip.stretchY ?? 1) === 1}
+                  onClick={() =>
                     tryApply(() =>
                       apply({
-                        type: 'setClipKeyframes',
+                        type: 'setClipStretch',
                         clipId: clip.id,
-                        property: 'rotation',
-                        keyframes: next,
+                        stretchX: 1,
+                        stretchY: 1,
                       }),
                     )
-                  } else {
-                    tryApply(() => apply({ type: 'setClipRotation', clipId: clip.id, rotation: v }))
                   }
-                }}
-              />
-              <div className="space-y-1.5 pt-5">
-                <label className="flex items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    aria-label="Flip horizontally"
-                    checked={clip.flipX === true}
-                    onChange={(e) =>
-                      tryApply(() =>
-                        apply({
-                          type: 'setClipFlip',
-                          clipId: clip.id,
-                          flipX: e.target.checked,
-                          flipY: clip.flipY === true,
-                        }),
-                      )
-                    }
-                    className="accent-foreground"
+                >
+                  Reset stretch
+                </Button>
+                <div className="mt-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <Label htmlFor={`snapping-${clip.id}`} className="text-xs">
+                      Snapping
+                    </Label>
+                    <p className="text-[10px] leading-relaxed text-muted-foreground">
+                      <Kbd>S</Kbd> toggles timeline and monitor snapping.
+                    </p>
+                  </div>
+                  <Switch
+                    id={`snapping-${clip.id}`}
+                    aria-label="Snapping"
+                    checked={snapEnabled}
+                    onCheckedChange={() => toggleSnap()}
                   />
-                  Flip H
-                </label>
-                <label className="flex items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    aria-label="Flip vertically"
-                    checked={clip.flipY === true}
-                    onChange={(e) =>
-                      tryApply(() =>
-                        apply({
-                          type: 'setClipFlip',
-                          clipId: clip.id,
-                          flipX: clip.flipX === true,
-                          flipY: e.target.checked,
-                        }),
-                      )
-                    }
-                    className="accent-foreground"
-                  />
-                  Flip V
-                </label>
-              </div>
-            </div>
-            <div className="mt-2 grid grid-cols-2 gap-2">
-              <NumberField
-                label="Stretch X (×)"
-                value={clip.stretchX ?? 1}
-                min={SCALE_MIN}
-                max={SCALE_MAX}
-                step={0.01}
-                onCommit={(v) =>
-                  tryApply(() =>
-                    apply({
-                      type: 'setClipStretch',
-                      clipId: clip.id,
-                      stretchX: v,
-                      stretchY: clip.stretchY ?? 1,
-                    }),
-                  )
-                }
-              />
-              <NumberField
-                label="Stretch Y (×)"
-                value={clip.stretchY ?? 1}
-                min={SCALE_MIN}
-                max={SCALE_MAX}
-                step={0.01}
-                onCommit={(v) =>
-                  tryApply(() =>
-                    apply({
-                      type: 'setClipStretch',
-                      clipId: clip.id,
-                      stretchX: clip.stretchX ?? 1,
-                      stretchY: v,
-                    }),
-                  )
-                }
-              />
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className="mt-2 h-7 w-full text-xs"
-              disabled={(clip.stretchX ?? 1) === 1 && (clip.stretchY ?? 1) === 1}
-              onClick={() =>
-                tryApply(() =>
-                  apply({
-                    type: 'setClipStretch',
-                    clipId: clip.id,
-                    stretchX: 1,
-                    stretchY: 1,
-                  }),
-                )
-              }
-            >
-              Reset stretch
-            </Button>
-            <div className="mt-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <Label htmlFor={`snapping-${clip.id}`} className="text-xs">
-                  Snapping
-                </Label>
-                <p className="text-[10px] leading-relaxed text-muted-foreground">
-                  <Kbd>S</Kbd> toggles timeline and monitor snapping.
+                </div>
+                <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+                  Select a clip in the timeline or monitor, then drag it in the monitor to move it.
+                  Use a corner handle to scale, the top handle to rotate, and hold Shift on a corner
+                  to stretch one axis. Rotation is in degrees and keeps its authored turns.
+                  {rotationAnimated &&
+                    ' Rotation is animated: this edits the keyframe at the playhead.'}
                 </p>
-              </div>
-              <Switch
-                id={`snapping-${clip.id}`}
-                aria-label="Snapping"
-                checked={snapEnabled}
-                onCheckedChange={() => toggleSnap()}
-              />
-            </div>
-            <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-              Select a clip in the timeline or monitor, then drag it in the monitor to move it. Use
-              a corner handle to scale, the top handle to rotate, and hold Shift on a corner to
-              stretch one axis. Rotation is in degrees and keeps its authored turns.
-              {rotationAnimated &&
-                ' Rotation is animated: this edits the keyframe at the playhead.'}
-            </p>
-          </Section>
-          <Separator />
+              </Section>
+              <Separator />
+            </>
+          )}
         </>
       )}
 
@@ -694,78 +758,41 @@ function ClipInspector({ clip, trackKind }: { clip: Clip; trackKind: string }) {
       {isText && <TextFields clip={clip} />}
       {clip.shape && <ShapeFields clip={clip} />}
 
-      <Section title="Transition out">
-        {nextClip ? (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="transition" className="text-xs">
-                Transition to next clip
-              </Label>
-              <Switch
-                id="transition"
-                aria-label="Enable transition"
-                checked={!!clip.transitionOut}
-                onCheckedChange={(checked) => {
-                  tryApply(() => {
-                    if (checked) {
-                      apply({
-                        type: 'addTransition',
-                        clipId: clip.id,
-                        duration: 0.5,
-                      })
-                    } else {
-                      apply({ type: 'removeTransition', clipId: clip.id })
-                    }
-                  })
-                }}
-              />
-            </div>
-            {clip.transitionOut && (
-              <div>
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <Label htmlFor="transition-type" className="text-xs">
-                    Type
-                  </Label>
-                  <Select
-                    value={clip.transitionOut.type}
-                    onValueChange={(v) => {
-                      const current = clip.transitionOut
-                      if (!current) return
-                      tryApply(() =>
+      {clip.adjustment !== true && (
+        <Section title="Transition out">
+          {showTransitionControl && nextClip ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="transition" className="text-xs">
+                  Transition to next clip
+                </Label>
+                <Switch
+                  id="transition"
+                  aria-label="Enable transition"
+                  checked={!!clip.transitionOut}
+                  onCheckedChange={(checked) => {
+                    tryApply(() => {
+                      if (checked) {
                         apply({
                           type: 'addTransition',
                           clipId: clip.id,
-                          duration: current.duration,
-                          transitionType: v as Transition['type'],
-                        }),
-                      )
-                    }}
-                  >
-                    <SelectTrigger
-                      id="transition-type"
-                      className="h-8 w-36"
-                      aria-label="Transition type"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="crossfade">Cross dissolve</SelectItem>
-                      <SelectItem value="dipToBlack">Dip to black</SelectItem>
-                      <SelectItem value="wipe">Wipe</SelectItem>
-                      <SelectItem value="slide">Slide</SelectItem>
-                      <SelectItem value="push">Push</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                {(clip.transitionOut.type === 'wipe' ||
-                  clip.transitionOut.type === 'slide' ||
-                  clip.transitionOut.type === 'push') && (
+                          duration: 0.5,
+                        })
+                      } else {
+                        apply({ type: 'removeTransition', clipId: clip.id })
+                      }
+                    })
+                  }}
+                />
+              </div>
+              {clip.transitionOut && (
+                <div>
                   <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <Label htmlFor="transition-direction" className="text-xs">
-                      Direction
+                    <Label htmlFor="transition-type" className="text-xs">
+                      Type
                     </Label>
                     <Select
-                      value={clip.transitionOut.direction ?? 'left'}
+                      value={clip.transitionOut.type}
                       onValueChange={(v) => {
                         const current = clip.transitionOut
                         if (!current) return
@@ -774,97 +801,123 @@ function ClipInspector({ clip, trackKind }: { clip: Clip; trackKind: string }) {
                             type: 'addTransition',
                             clipId: clip.id,
                             duration: current.duration,
-                            transitionType: current.type,
-                            direction: v as Transition['direction'],
+                            transitionType: v as Transition['type'],
                           }),
                         )
                       }}
                     >
                       <SelectTrigger
-                        id="transition-direction"
+                        id="transition-type"
                         className="h-8 w-36"
-                        aria-label="Transition direction"
+                        aria-label="Transition type"
                       >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="left">From left</SelectItem>
-                        <SelectItem value="right">From right</SelectItem>
-                        <SelectItem value="up">From top</SelectItem>
-                        <SelectItem value="down">From bottom</SelectItem>
+                        <SelectItem value="crossfade">Cross dissolve</SelectItem>
+                        <SelectItem value="dipToBlack">Dip to black</SelectItem>
+                        <SelectItem value="wipe">Wipe</SelectItem>
+                        <SelectItem value="slide">Slide</SelectItem>
+                        <SelectItem value="push">Push</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
-                )}
-                {clip.transitionOut.type === 'wipe' && (
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <Label htmlFor="transition-edge" className="text-xs">
-                      Edge
-                    </Label>
-                    <Select
-                      value={clip.transitionOut.edge ?? 'hard'}
-                      onValueChange={(v) => {
-                        const current = clip.transitionOut
-                        if (!current) return
-                        tryApply(() =>
-                          apply({
-                            type: 'addTransition',
-                            clipId: clip.id,
-                            duration: current.duration,
-                            transitionType: current.type,
-                            direction: current.direction ?? 'left',
-                            edge: v as Transition['edge'],
-                          }),
-                        )
-                      }}
-                    >
-                      <SelectTrigger
-                        id="transition-edge"
-                        className="h-8 w-36"
-                        aria-label="Wipe edge"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="hard">Hard</SelectItem>
-                        <SelectItem value="feathered">Feathered</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-                {clip.transitionOut.type === 'wipe' &&
-                  (clip.transitionOut.edge ?? 'hard') === 'feathered' && (
-                    <div>
-                      <div className="mb-1.5 flex items-center justify-between">
-                        <Label htmlFor="transition-feather" className="text-xs">
-                          Feather
-                        </Label>
-                        <span className="text-xs tabular-nums text-muted-foreground">
-                          {((clip.transitionOut.feather ?? 0.1) * 100).toFixed(0)}%
-                        </span>
-                      </div>
-                      <NamedSlider
-                        id="transition-feather"
-                        aria-label="Wipe feather width"
-                        value={[clip.transitionOut.feather ?? 0.1]}
-                        min={0}
-                        max={0.5}
-                        step={0.01}
-                        onValueChange={([v]) => {
-                          if (!isTransientActive()) useEditorStore.getState().beginTransient()
-                          useEditorStore.getState().applyTransient({
-                            type: 'addTransition',
-                            clipId: clip.id,
-                            duration: clip.transitionOut?.duration ?? 0.5,
-                            transitionType: clip.transitionOut?.type ?? 'wipe',
-                            direction: clip.transitionOut?.direction ?? 'left',
-                            edge: 'feathered',
-                            feather: v,
-                          })
-                        }}
-                        onValueCommit={([v]) =>
+                  {(clip.transitionOut.type === 'wipe' ||
+                    clip.transitionOut.type === 'slide' ||
+                    clip.transitionOut.type === 'push') && (
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <Label htmlFor="transition-direction" className="text-xs">
+                        Direction
+                      </Label>
+                      <Select
+                        value={clip.transitionOut.direction ?? 'left'}
+                        onValueChange={(v) => {
+                          const current = clip.transitionOut
+                          if (!current) return
                           tryApply(() =>
                             apply({
+                              type: 'addTransition',
+                              clipId: clip.id,
+                              duration: current.duration,
+                              transitionType: current.type,
+                              direction: v as Transition['direction'],
+                            }),
+                          )
+                        }}
+                      >
+                        <SelectTrigger
+                          id="transition-direction"
+                          className="h-8 w-36"
+                          aria-label="Transition direction"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="left">From left</SelectItem>
+                          <SelectItem value="right">From right</SelectItem>
+                          <SelectItem value="up">From top</SelectItem>
+                          <SelectItem value="down">From bottom</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                  {clip.transitionOut.type === 'wipe' && (
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <Label htmlFor="transition-edge" className="text-xs">
+                        Edge
+                      </Label>
+                      <Select
+                        value={clip.transitionOut.edge ?? 'hard'}
+                        onValueChange={(v) => {
+                          const current = clip.transitionOut
+                          if (!current) return
+                          tryApply(() =>
+                            apply({
+                              type: 'addTransition',
+                              clipId: clip.id,
+                              duration: current.duration,
+                              transitionType: current.type,
+                              direction: current.direction ?? 'left',
+                              edge: v as Transition['edge'],
+                            }),
+                          )
+                        }}
+                      >
+                        <SelectTrigger
+                          id="transition-edge"
+                          className="h-8 w-36"
+                          aria-label="Wipe edge"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="hard">Hard</SelectItem>
+                          <SelectItem value="feathered">Feathered</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                  {clip.transitionOut.type === 'wipe' &&
+                    (clip.transitionOut.edge ?? 'hard') === 'feathered' && (
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <Label htmlFor="transition-feather" className="text-xs">
+                            Feather
+                          </Label>
+                          <span className="text-xs tabular-nums text-muted-foreground">
+                            {((clip.transitionOut.feather ?? 0.1) * 100).toFixed(0)}%
+                          </span>
+                        </div>
+                        <NamedSlider
+                          id="transition-feather"
+                          aria-label="Wipe feather width"
+                          value={[clip.transitionOut.feather ?? 0.1]}
+                          min={0}
+                          max={0.5}
+                          step={0.01}
+                          onValueChange={([v]) => {
+                            if (!isTransientActive()) useEditorStore.getState().beginTransient()
+                            useEditorStore.getState().applyTransient({
                               type: 'addTransition',
                               clipId: clip.id,
                               duration: clip.transitionOut?.duration ?? 0.5,
@@ -872,61 +925,101 @@ function ClipInspector({ clip, trackKind }: { clip: Clip; trackKind: string }) {
                               direction: clip.transitionOut?.direction ?? 'left',
                               edge: 'feathered',
                               feather: v,
-                            }),
-                          )
-                        }
-                      />
-                    </div>
-                  )}
-                <div className="mb-1.5 flex items-center justify-between">
-                  <Label htmlFor="transition-duration" className="text-xs">
-                    Duration
-                  </Label>
-                  <span className="text-xs tabular-nums text-muted-foreground">
-                    {clip.transitionOut.duration.toFixed(2)}s
-                  </span>
-                </div>
-                <NamedSlider
-                  id="transition-duration"
-                  aria-label="Transition duration seconds"
-                  value={[clip.transitionOut.duration]}
-                  min={TRANSITION_MIN}
-                  max={Math.min(TRANSITION_MAX, clip.duration, nextClip.duration)}
-                  step={0.05}
-                  onValueChange={([v]) => {
-                    if (!isTransientActive()) useEditorStore.getState().beginTransient()
-                    useEditorStore.getState().applyTransient({
-                      type: 'addTransition',
-                      clipId: clip.id,
-                      duration: v,
-                    })
-                  }}
-                  onValueCommit={([v]) =>
-                    tryApply(() =>
-                      apply({
+                            })
+                          }}
+                          onValueCommit={([v]) =>
+                            tryApply(() =>
+                              apply({
+                                type: 'addTransition',
+                                clipId: clip.id,
+                                duration: clip.transitionOut?.duration ?? 0.5,
+                                transitionType: clip.transitionOut?.type ?? 'wipe',
+                                direction: clip.transitionOut?.direction ?? 'left',
+                                edge: 'feathered',
+                                feather: v,
+                              }),
+                            )
+                          }
+                        />
+                      </div>
+                    )}
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <Label htmlFor="transition-duration" className="text-xs">
+                      Duration
+                    </Label>
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {clip.transitionOut.duration.toFixed(2)}s
+                    </span>
+                  </div>
+                  <NamedSlider
+                    id="transition-duration"
+                    aria-label="Transition duration seconds"
+                    value={[clip.transitionOut.duration]}
+                    min={TRANSITION_MIN}
+                    max={Math.min(TRANSITION_MAX, maxTransitionDuration(clip, nextClip))}
+                    step={0.05}
+                    onValueChange={([v]) => {
+                      if (!isTransientActive()) useEditorStore.getState().beginTransient()
+                      useEditorStore.getState().applyTransient({
                         type: 'addTransition',
                         clipId: clip.id,
                         duration: v,
-                      }),
-                    )
-                  }
-                />
-                <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-                  The next clip is pulled left to create the transition overlap. Cross dissolve
-                  blends the pictures; dip to black fades the pair through black while lower tracks
-                  stay visible. A wipe reveals the next picture from one edge, a slide moves it over
-                  the current one, and a push moves both pictures together. Video/audio ramp
-                  automatically during the fade.
-                </p>
-              </div>
-            )}
-          </div>
-        ) : (
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            Add another clip after this one on the same track to create a cross-dissolve.
-          </p>
-        )}
-      </Section>
+                      })
+                    }}
+                    onValueCommit={([v]) =>
+                      tryApply(() =>
+                        apply({
+                          type: 'addTransition',
+                          clipId: clip.id,
+                          duration: v,
+                        }),
+                      )
+                    }
+                  />
+                  {transitionShadowed && (
+                    <p
+                      data-testid="transition-shadowed-note"
+                      className="mt-2 text-[11px] leading-relaxed text-muted-foreground"
+                    >
+                      This transition is stored but another eligible pair wins at the playhead, so
+                      it does not drive the current frame. It stays available and can still be
+                      edited.
+                    </p>
+                  )}
+                  <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+                    The next clip is pulled left to create the transition overlap. Cross dissolve
+                    blends the pictures; dip to black fades the pair through black while lower
+                    tracks stay visible. A wipe reveals the next picture from one edge, a slide
+                    moves it over the current one, and a push moves both pictures together.
+                    Video/audio ramp automatically during the fade.
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : clip.transitionOut ? (
+            <div className="space-y-2">
+              <p
+                data-testid="transition-inactive-note"
+                className="text-[11px] leading-relaxed text-muted-foreground"
+              >
+                This stored transition is inactive because the following clip is missing, is an
+                adjustment, is not the mutual neighbor (including equal starts), has no picture
+                content, or leaves too little overlap.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
+                data-testid="transition-remove-inactive"
+                onClick={() => tryApply(() => apply({ type: 'removeTransition', clipId: clip.id }))}
+              >
+                Remove transition
+              </Button>
+            </div>
+          ) : null}
+        </Section>
+      )}
     </div>
   )
 }

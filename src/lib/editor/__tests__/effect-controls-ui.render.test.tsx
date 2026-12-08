@@ -77,6 +77,94 @@ describe('InspectorPanel tabs', () => {
     expect(screen.getByTestId('inspector-tab-clip')).toHaveAttribute('aria-selected', 'true')
   })
 
+  it('hides the shadowed transition note when no pair wins at the playhead', () => {
+    const asset = createMediaAsset({ kind: 'video', duration: 30, name: 'demo.mp4' })
+    const outgoing = createClip({
+      id: 'transition_out',
+      mediaId: asset.id,
+      start: 0,
+      duration: 4,
+      transitionOut: { type: 'crossfade', duration: 1 },
+    })
+    const incoming = createClip({
+      id: 'transition_in',
+      mediaId: asset.id,
+      start: 3,
+      duration: 4,
+    })
+    const track = createTrack('video', 1, { clips: [outgoing, incoming] })
+    const doc: Doc = {
+      project: { tracks: [track], id: 'p_test', name: 'test', width: 1920, height: 1080, fps: 30 },
+      media: [asset],
+    }
+    // The control is available, but the playhead is before the pair's span,
+    // so no transition pair wins and there is nothing to shadow.
+    useEditorStore.setState({
+      doc,
+      selection: outgoing.id,
+      selections: [outgoing.id],
+      playhead: 0.5,
+    })
+    render(<InspectorPanel />)
+    expect(screen.getByRole('slider', { name: 'Transition duration seconds' })).toBeInTheDocument()
+    expect(screen.queryByTestId('transition-shadowed-note')).not.toBeInTheDocument()
+  })
+
+  // Two static pairs whose spans overlap: A(0..22)->B(8..38) is live 8..10,
+  // C(9..11)->D(9.5..39.5) is live 9.5..11.5. At 9.75 the earlier A pair wins.
+  function docWithOverlappingTransitions(): { doc: Doc; liveOutgoingId: string } {
+    const asset = createMediaAsset({ kind: 'video', duration: 60, name: 'demo.mp4' })
+    const a = createClip({
+      id: 'transition_a',
+      mediaId: asset.id,
+      start: 0,
+      duration: 22,
+      transitionOut: { type: 'crossfade', duration: 2 },
+    })
+    const b = createClip({ id: 'transition_b', mediaId: asset.id, start: 8, duration: 30 })
+    const c = createClip({
+      id: 'transition_c',
+      mediaId: asset.id,
+      start: 9,
+      duration: 2,
+      transitionOut: { type: 'crossfade', duration: 2 },
+    })
+    const d = createClip({ id: 'transition_d', mediaId: asset.id, start: 9.5, duration: 30 })
+    const track = createTrack('video', 1, { clips: [a, b, c, d] })
+    const doc: Doc = {
+      project: { tracks: [track], id: 'p_test', name: 'test', width: 1920, height: 1080, fps: 30 },
+      media: [asset],
+    }
+    return { doc, liveOutgoingId: c.id }
+  }
+
+  it('shows the shadowed note when the selected pair is live but loses the race', () => {
+    const { doc, liveOutgoingId } = docWithOverlappingTransitions()
+    useEditorStore.setState({
+      doc,
+      selection: liveOutgoingId,
+      selections: [liveOutgoingId],
+      playhead: 9.75,
+    })
+    render(<InspectorPanel />)
+    expect(screen.getByTestId('transition-shadowed-note')).toBeInTheDocument()
+  })
+
+  it('hides the shadowed note when the selected pair has already ended', () => {
+    const { doc } = docWithOverlappingTransitions()
+    // A's span ended at 10; C/D is the live pair at 10.5. A stored transition
+    // that is simply past its span is inactive, not shadowed by another pair.
+    useEditorStore.setState({
+      doc,
+      selection: 'transition_a',
+      selections: ['transition_a'],
+      playhead: 10.5,
+    })
+    render(<InspectorPanel />)
+    expect(screen.getByRole('slider', { name: 'Transition duration seconds' })).toBeInTheDocument()
+    expect(screen.queryByTestId('transition-shadowed-note')).not.toBeInTheDocument()
+  })
+
   it('the color grade sliders commit a setClipColorParams for the selected clip', async () => {
     docWithSelectedVideoClip()
     render(<InspectorPanel />)
@@ -2280,5 +2368,100 @@ describe('shape clip Effect Controls (0.28.2)', () => {
     await userEvent.click(screen.getByTestId('inspector-tab-effects'))
     expect(screen.getByTestId('effect-controls')).toBeInTheDocument()
     expect(screen.queryByTestId('speed-section')).not.toBeInTheDocument()
+  })
+})
+
+function docWithSelectedAdjustment(): { doc: Doc; clipId: string } {
+  const clip = createClip({
+    id: 'clip_adj',
+    adjustment: true,
+    start: 0,
+    duration: 4,
+    temperature: 12,
+  })
+  const track = createTrack('video', 1, { clips: [clip] })
+  const doc: Doc = {
+    project: { tracks: [track], id: 'p_adj', name: 'adj', width: 1920, height: 1080, fps: 30 },
+    media: [],
+  }
+  useEditorStore.setState({ doc, selection: clip.id, selections: [clip.id], playhead: 1 })
+  return { doc, clipId: clip.id }
+}
+
+describe('adjustment layer UI (0.36.0)', () => {
+  it('shows the adjustment header, opacity and grade, and hides transform', () => {
+    docWithSelectedAdjustment()
+    render(<InspectorPanel />)
+    expect(screen.getByText('Adjustment')).toBeInTheDocument()
+    expect(screen.getByRole('slider', { name: 'Clip opacity percent' })).toBeInTheDocument()
+    expect(screen.getByRole('slider', { name: 'Temperature' })).toBeInTheDocument()
+    expect(screen.queryByText('Transform')).not.toBeInTheDocument()
+    expect(screen.queryByText('Speed')).not.toBeInTheDocument()
+    expect(screen.queryByText('Transition out')).not.toBeInTheDocument()
+  })
+
+  it('effect controls show opacity and applied effects only', async () => {
+    docWithSelectedAdjustment()
+    render(<InspectorPanel />)
+    await userEvent.click(screen.getByTestId('inspector-tab-effects'))
+    expect(screen.getByTestId('applied-effects')).toBeInTheDocument()
+    expect(screen.getByTestId('prop-opacity')).toBeInTheDocument()
+    expect(screen.queryByText('Motion & opacity')).not.toBeInTheDocument()
+    expect(screen.queryByText('Color')).not.toBeInTheDocument()
+  })
+
+  it('the add-effect menu offers only crop and chroma key', async () => {
+    docWithSelectedAdjustment()
+    render(<InspectorPanel />)
+    await userEvent.click(screen.getByTestId('inspector-tab-effects'))
+    await userEvent.click(screen.getByRole('button', { name: 'Add effect' }))
+    expect(await screen.findByRole('menuitem', { name: 'Crop' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Chroma key' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Motion blur' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Track matte')).not.toBeInTheDocument()
+  })
+
+  it('shows the inactive note and remove button for a stored transition with no next clip', async () => {
+    const { doc, clipId } = docWithSelectedVideoClip()
+    doc.project.tracks[0].clips[0].transitionOut = { type: 'crossfade', duration: 0.5 }
+    useEditorStore.setState({ doc })
+    render(<InspectorPanel />)
+    expect(screen.getByTestId('transition-inactive-note')).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('transition-remove-inactive'))
+    const clip = useEditorStore.getState().doc.project.tracks[0].clips[0]
+    expect(clip.transitionOut).toBeUndefined()
+    expect(clipId).toBe('clip_ec')
+  })
+
+  it('gates Transform, Speed, and Transition out by the adjustment flag', () => {
+    const inspector = readFileSync(
+      join(process.cwd(), 'src/components/editor/InspectorPanel.tsx'),
+      'utf8',
+    )
+    const effects = readFileSync(
+      join(process.cwd(), 'src/components/editor/effect-controls/EffectControlsPanel.tsx'),
+      'utf8',
+    )
+    expect(inspector).toMatch(/clip\.adjustment !== true && \(\s*<>\s*<Section title="Transform">/)
+    expect(inspector).toMatch(/clip\.adjustment !== true && \(\s*<Section title="Transition out">/)
+    expect(effects).toMatch(
+      /!isText && !clip\.sequenceId && !clip\.shape && !isAdjustment && <SpeedSection/,
+    )
+  })
+
+  it('the transition control is available for a mutual pair with no stored transition', () => {
+    const { doc } = docWithSelectedVideoClip()
+    const asset = doc.media[0]
+    const next = createClip({
+      id: 'clip_next',
+      mediaId: asset.id,
+      start: 3,
+      duration: 4,
+    })
+    doc.project.tracks[0].clips.push(next)
+    useEditorStore.setState({ doc })
+    render(<InspectorPanel />)
+    expect(screen.getByRole('switch', { name: 'Enable transition' })).toBeInTheDocument()
+    expect(screen.queryByTestId('transition-inactive-note')).not.toBeInTheDocument()
   })
 })

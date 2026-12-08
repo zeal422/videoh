@@ -23,6 +23,8 @@ import {
   MEDIA_FOLDER_NAME_MAX,
   MEDIA_FOLDERS_MAX,
   MIN_CLIP_DURATION,
+  OPACITY_MAX,
+  OPACITY_MIN,
   PROJECT_MAX_H,
   PROJECT_MAX_W,
   PROJECT_MIN_H,
@@ -40,7 +42,11 @@ import {
   TRACK_GROUPS_MAX,
 } from './constants'
 import { parseKeyColor } from './chroma-key'
-import { compoundClipViolations, shapeClipViolations } from './clip-invariants'
+import {
+  adjustmentClipViolations,
+  compoundClipViolations,
+  shapeClipViolations,
+} from './clip-invariants'
 import {
   isBlendMode,
   isEffectKeyframable,
@@ -79,6 +85,7 @@ import {
   createBuiltinTextPresets,
   createDefaultTextStyle,
   findMedia,
+  findSequence,
   laneKindFits,
   sanitizePresetStyle,
   uid,
@@ -86,6 +93,7 @@ import {
 import { sanitizeFontFamily, sanitizeProjectFont } from './fonts'
 import { sanitizeShape } from './shapes'
 import { sanitizeBrandKit } from './brand-kit'
+import { sanitizeTransitionOut } from './transition'
 import { normalizeProjectTrackGroups, sanitizeTrackGroup } from './track-groups'
 import { clamp } from './time'
 import type {
@@ -127,11 +135,12 @@ import type {
  * project font library and shape clips (0.25.0); v8 added track groups and the
  * brand kit (0.26.0); v9 added the static stretch pair (0.29.5); v10 added the
  * root sequence In/Out range (0.33.0); v11 added flat media folders and pinned
- * assets (0.34.0); v12 added audio-track gain and pan (0.35.0). The loader
- * accepts every version from 1 up to the current one, so older files load with
- * the newer features absent; only files from a NEWER app version are refused.
+ * assets (0.34.0); v12 added audio-track gain and pan (0.35.0); v13 added
+ * adjustment layers (0.36.0). The loader accepts every version from 1 up to the
+ * current one, so older files load with the newer features absent; only files
+ * from a NEWER app version are refused.
  */
-export const SERIALIZATION_VERSION = 12
+export const SERIALIZATION_VERSION = 13
 export const PROJECT_FILE_EXTENSION = '.veproj.json'
 
 export interface SerializedMedia {
@@ -220,7 +229,17 @@ interface HydrationStats {
   droppedMarkers: number
   droppedInvalidClips: number
   droppedLaneClips: number
+  droppedSourceLessClips: number
+  droppedAdjustmentFlags: number
+  droppedAdjustmentEffects: number
   droppedMediaFolders: number
+}
+
+interface HydrationSideMaps {
+  /** Raw material-key validity, before the sweeps can clear a dangling id. */
+  rawMaterial: WeakMap<Clip, 'valid' | 'malformed' | 'none'>
+  /** A raw `adjustment` field that was present but not exactly `true`. */
+  nonTrueAdjustment: WeakSet<Clip>
 }
 
 function hydrationWarnings(stats: HydrationStats): string[] {
@@ -255,6 +274,21 @@ function hydrationWarnings(stats: HydrationStats): string[] {
       `Dropped ${stats.droppedLaneClips} clip${stats.droppedLaneClips === 1 ? '' : 's'} that ${stats.droppedLaneClips === 1 ? 'does not fit its' : 'do not fit their'} track kind.`,
     )
   }
+  if (stats.droppedSourceLessClips > 0) {
+    warnings.push(
+      `Dropped ${stats.droppedSourceLessClips} clip${stats.droppedSourceLessClips === 1 ? '' : 's'} with no valid source or attached data.`,
+    )
+  }
+  if (stats.droppedAdjustmentFlags > 0) {
+    warnings.push(
+      `Removed ${stats.droppedAdjustmentFlags} invalid adjustment flag${stats.droppedAdjustmentFlags === 1 ? '' : 's'}.`,
+    )
+  }
+  if (stats.droppedAdjustmentEffects > 0) {
+    warnings.push(
+      `Removed ${stats.droppedAdjustmentEffects} effect${stats.droppedAdjustmentEffects === 1 ? '' : 's'} that an adjustment layer cannot use.`,
+    )
+  }
   if (stats.droppedMediaFolders > 0) {
     warnings.push(
       `Dropped ${stats.droppedMediaFolders} media folder${stats.droppedMediaFolders === 1 ? '' : 's'} that could not be loaded.`,
@@ -273,13 +307,14 @@ export function deserializeDoc(data: unknown): {
     throw new SerializationError('Invalid project file: root is not an object')
   }
   const obj = data as Record<string, unknown>
-  if (
-    typeof obj.version !== 'number' ||
-    !Number.isInteger(obj.version) ||
-    obj.version < 1 ||
-    obj.version > SERIALIZATION_VERSION
-  ) {
-    throw new SerializationError(`Unsupported project version: ${String(obj.version)}`)
+  const version = obj.version
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
+    throw new SerializationError(`Unsupported project version: ${String(version)}`)
+  }
+  if (version > SERIALIZATION_VERSION) {
+    throw new SerializationError(
+      `Unsupported project version: ${String(version)}. This project was made by a newer version of videoh; update the app to open it.`,
+    )
   }
   const projectRaw = obj.project as Record<string, unknown> | undefined
   if (!projectRaw || !Array.isArray(projectRaw.tracks)) {
@@ -293,9 +328,16 @@ export function deserializeDoc(data: unknown): {
     droppedMarkers: 0,
     droppedInvalidClips: 0,
     droppedLaneClips: 0,
+    droppedSourceLessClips: 0,
+    droppedAdjustmentFlags: 0,
+    droppedAdjustmentEffects: 0,
     droppedMediaFolders: 0,
   }
-  const supportsMediaOrganization = obj.version >= 11
+  const side: HydrationSideMaps = {
+    rawMaterial: new WeakMap(),
+    nonTrueAdjustment: new WeakSet(),
+  }
+  const supportsMediaOrganization = version >= 11
   const projectFolders = supportsMediaOrganization
     ? hydrateMediaFolders(projectRaw.mediaFolders, stats)
     : undefined
@@ -307,7 +349,7 @@ export function deserializeDoc(data: unknown): {
   const projectMarkers = hydrateMarkers(projectRaw.markers, stats)
   const projectDefaults = hydrateKeyframeDefaults(projectRaw.keyframeDefaults)
   const projectLuts = hydrateLuts(projectRaw.luts)
-  const projectSequences = hydrateSequences(projectRaw.sequences, media, stats, obj.version)
+  const projectSequences = hydrateSequences(projectRaw.sequences, media, stats, version, side)
   const projectPresets = hydrateTextPresets(projectRaw.textPresets)
   const projectFonts = hydrateProjectFonts(projectRaw.fonts)
   const projectGroups = hydrateTrackGroups(projectRaw.trackGroups)
@@ -350,7 +392,7 @@ export function deserializeDoc(data: unknown): {
     ...(projectGroups ? { trackGroups: projectGroups } : {}),
     ...(projectBrandKit ? { brandKit: projectBrandKit } : {}),
     ...(projectFolders ? { mediaFolders: projectFolders } : {}),
-    tracks: hydrateTracks(projectRaw.tracks, media, stats, obj.version),
+    tracks: hydrateTracks(projectRaw.tracks, media, stats, version, side),
   }
 
   // Group membership is resolved only once every owner track list exists:
@@ -406,11 +448,42 @@ export function deserializeDoc(data: unknown): {
   if (droppedCompound) {
     console.warn('[serialization] dropped a compound clip whose referenced sequence is missing')
   }
+  const doc: Doc = { project, media }
+  // Lane-kind compatibility needs the assembled doc. The shared `laneKindFits`
+  // predicate is deliberately narrower than `clipFitsTrack`: hydration's
+  // existing contract keeps a clip whose media did not survive (the sweep
+  // clears the dangling mediaId) and keeps an empty text clip on its text lane.
+  // Only a material/lane disagreement is dropped, and the command layer uses
+  // the same predicate for a supplied sequence so accepted clips round-trip.
+  const dropLaneClips = (tracks: Track[]) => {
+    for (const track of tracks) {
+      const before = track.clips.length
+      track.clips = track.clips.filter((clip) => laneKindFits(doc, clip, track))
+      stats.droppedLaneClips += before - track.clips.length
+    }
+  }
+  dropLaneClips(project.tracks)
+  for (const sequence of project.sequences ?? []) dropLaneClips(sequence.tracks)
+  // Adjustment layers may keep only crop and chroma key. Filter before the
+  // silent matte sweep so a track matte on an adjustment is counted, not
+  // quietly swallowed.
+  const trimAdjustmentEffects = (tracks: Track[]) => {
+    for (const track of tracks) {
+      for (const clip of track.clips) {
+        if (clip.adjustment !== true || !clip.effects) continue
+        const before = clip.effects.length
+        clip.effects = clip.effects.filter((e) => e.type === 'crop' || e.type === 'chromaKey')
+        stats.droppedAdjustmentEffects += before - clip.effects.length
+        if (clip.effects.length === 0) clip.effects = undefined
+      }
+    }
+  }
+  trimAdjustmentEffects(project.tracks)
+  for (const sequence of project.sequences ?? []) trimAdjustmentEffects(sequence.tracks)
   // Matte references need the ASSEMBLED track lists (a clip hydrates before
   // any complete list exists, and sequences hydrate before root tracks), so
   // unresolvable entries drop here, not in hydrateClip: unknown track, a
   // track in another sequence, or one no longer above the clip's track.
-  const doc: Doc = { project, media }
   const dropBadMattes = (tracks: Track[]) => {
     for (const track of tracks) {
       for (const clip of track.clips) {
@@ -427,21 +500,40 @@ export function deserializeDoc(data: unknown): {
   }
   dropBadMattes(project.tracks)
   for (const sequence of project.sequences ?? []) dropBadMattes(sequence.tracks)
-  // Lane-kind compatibility needs the assembled doc. The shared `laneKindFits`
-  // predicate is deliberately narrower than `clipFitsTrack`: hydration's
-  // existing contract keeps a clip whose media did not survive (the sweep
-  // clears the dangling mediaId) and keeps an empty text clip on its text lane.
-  // Only a material/lane disagreement is dropped, and the command layer uses
-  // the same predicate for a supplied sequence so accepted clips round-trip.
-  const dropLaneClips = (tracks: Track[]) => {
+  // A surviving adjustment may contain only the allowed fields. Hydration has
+  // installed everything it could, so a remaining violation is fatal: no
+  // warning, no repair, the file did not come from this build.
+  const assertAdjustmentFields = (tracks: Track[]) => {
     for (const track of tracks) {
-      const before = track.clips.length
-      track.clips = track.clips.filter((clip) => laneKindFits(doc, clip, track))
-      stats.droppedLaneClips += before - track.clips.length
+      for (const clip of track.clips) {
+        if (adjustmentClipViolations(clip)) {
+          throw new SerializationError('Adjustment clip carries incompatible fields')
+        }
+      }
     }
   }
-  dropLaneClips(project.tracks)
-  for (const sequence of project.sequences ?? []) dropLaneClips(sequence.tracks)
+  assertAdjustmentFields(project.tracks)
+  for (const sequence of project.sequences ?? []) assertAdjustmentFields(sequence.tracks)
+  // Legacy bare clips are preserved; only a clip with neither surviving
+  // content nor a valid raw material key is a malformed ghost worth dropping.
+  // The raw side map keeps a dangling media id as recovery content after the
+  // media sweep clears it.
+  const applySurvivingContent = (tracks: Track[]) => {
+    for (const track of tracks) {
+      track.clips = track.clips.filter((clip) => {
+        const rawKind = side.rawMaterial.get(clip) ?? 'none'
+        const content = rawKind === 'valid' || clipHasSurvivingContent(doc, clip)
+        if (!content && rawKind === 'malformed') {
+          stats.droppedSourceLessClips += 1
+          return false
+        }
+        if (side.nonTrueAdjustment.has(clip)) stats.droppedAdjustmentFlags += 1
+        return true
+      })
+    }
+  }
+  applySurvivingContent(project.tracks)
+  for (const sequence of project.sequences ?? []) applySurvivingContent(sequence.tracks)
 
   return { doc, missingMediaIds, warnings: hydrationWarnings(stats) }
 }
@@ -476,6 +568,7 @@ function hydrateTracks(
   media: MediaAsset[],
   stats: HydrationStats,
   version: number,
+  side: HydrationSideMaps,
 ): Track[] {
   return (Array.isArray(rawTracks) ? (rawTracks as Record<string, unknown>[]) : []).map((t) => {
     const kind = (t.kind === 'audio' || t.kind === 'text' ? t.kind : 'video') as TrackKind
@@ -506,7 +599,7 @@ function hydrateTracks(
       ...(t.locked === true ? { locked: true as const } : {}),
       ...(typeof t.groupId === 'string' && t.groupId ? { groupId: t.groupId } : {}),
       clips: (Array.isArray(t.clips) ? (t.clips as Record<string, unknown>[]) : []).flatMap((c) => {
-        const clip = hydrateClip(c, media, stats)
+        const clip = hydrateClip(c, media, stats, side)
         // Shapes render picture and live on video lanes only, the same rule
         // `addClip` enforces: a foreign file that parks one elsewhere drops
         // it with a warning instead of leaving an inert clip on the lane.
@@ -545,6 +638,7 @@ function hydrateSequences(
   media: MediaAsset[],
   stats: HydrationStats,
   version: number,
+  side: HydrationSideMaps,
 ): Sequence[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const sequences: Sequence[] = []
@@ -556,7 +650,7 @@ function hydrateSequences(
       // empty or blank one; a missing id still regenerates.
       id: typeof s.id === 'string' ? s.id : `seq_${Math.random().toString(36).slice(2)}`,
       name: hydrateSequenceName(s.name),
-      tracks: hydrateTracks(s.tracks, media, stats, version),
+      tracks: hydrateTracks(s.tracks, media, stats, version, side),
     })
   }
   return sequences.length > 0 ? sequences : undefined
@@ -786,10 +880,287 @@ function clampFiniteStretch(raw: unknown): number | undefined {
   return clamp(raw, SCALE_MIN, SCALE_MAX)
 }
 
+/** True when a present raw material key cannot be installed or would be dropped. */
+export function clipHasMalformedMaterialKey(raw: unknown): boolean {
+  if (typeof raw !== 'object' || raw === null) return false
+  const rec = raw as Record<string, unknown>
+  // An own undefined value serializes away, so it is absent for an in-memory
+  // recovered clip. Null, blank, and non-string defined values still fail.
+  const present = (key: string) =>
+    Object.prototype.hasOwnProperty.call(rec, key) && rec[key] !== undefined
+  if (present('mediaId') && !(typeof rec.mediaId === 'string' && rec.mediaId.trim().length > 0)) {
+    return true
+  }
+  if (present('text') && typeof rec.text !== 'string') return true
+  if (present('style')) {
+    // A style without a string text has nothing to describe. A present style
+    // must also be an object; hydration would replace a scalar with defaults,
+    // so a command must not install one.
+    if (typeof rec.text !== 'string') return true
+    if (typeof rec.style !== 'object' || rec.style === null || Array.isArray(rec.style)) {
+      return true
+    }
+  }
+  if (present('sequenceId') && (typeof rec.sequenceId !== 'string' || rec.sequenceId === '')) {
+    return true
+  }
+  return false
+}
+
+function validMarkerArray(raw: unknown): boolean {
+  if (!Array.isArray(raw)) return false
+  const ids = new Set<string>()
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) return false
+    const rec = entry as Record<string, unknown>
+    if (typeof rec.time !== 'number' || !Number.isFinite(rec.time) || rec.time < 0) return false
+    if (rec.time > MAX_TIMELINE_SECONDS) return false
+    // Hydration generates a missing id and drops a duplicate in the same
+    // scope. Both would make the reload differ from the installed sequence,
+    // so a command requires a non-empty unique id.
+    if (typeof rec.id !== 'string' || rec.id === '') return false
+    if (ids.has(rec.id)) return false
+    ids.add(rec.id)
+  }
+  return true
+}
+
+function validEaseOut(raw: unknown): boolean {
+  if (!Array.isArray(raw) || raw.length !== 4) return false
+  for (let index = 0; index < 4; index += 1) {
+    const value = raw[index]
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
+      return false
+    }
+  }
+  return true
+}
+
+function validEffectKeyframesForContent(type: EffectEntry['type'], raw: unknown): boolean {
+  if (raw === undefined) return true
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false
+  for (const [property, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isEffectKeyframable(type, property)) return false
+    if (!Array.isArray(value)) return false
+    for (const keyframe of value) {
+      if (typeof keyframe !== 'object' || keyframe === null) return false
+      const rec = keyframe as Record<string, unknown>
+      if (typeof rec.time !== 'number' || !Number.isFinite(rec.time) || rec.time < 0) return false
+      if (typeof rec.value !== 'number' || !Number.isFinite(rec.value)) return false
+      if (rec.interpolation !== undefined && !isKeyframeInterpolation(rec.interpolation)) {
+        return false
+      }
+      if (rec.easeOut !== undefined && !validEaseOut(rec.easeOut)) return false
+    }
+  }
+  return true
+}
+
+function validEffectForContent(raw: unknown): boolean {
+  if (typeof raw !== 'object' || raw === null) return false
+  const rec = raw as Record<string, unknown>
+  if (
+    rec.type !== 'crop' &&
+    rec.type !== 'chromaKey' &&
+    rec.type !== 'trackMatte' &&
+    rec.type !== 'motionBlur'
+  ) {
+    return false
+  }
+  if (typeof rec.id !== 'string' || rec.id === '') return false
+  if (rec.enabled !== undefined && typeof rec.enabled !== 'boolean') return false
+  if (!validEffectKeyframesForContent(rec.type, rec.keyframes)) return false
+  if (rec.type === 'chromaKey') {
+    if (typeof rec.key !== 'string' || !parseKeyColor(rec.key)) return false
+    if (
+      typeof rec.clipBlack === 'number' &&
+      typeof rec.clipWhite === 'number' &&
+      rec.clipBlack > rec.clipWhite
+    ) {
+      return false
+    }
+  }
+  if (rec.type === 'trackMatte') {
+    if (typeof rec.trackId !== 'string' || rec.trackId === '') return false
+  }
+  return true
+}
+
+function validKeyframeMapForContent(raw: unknown): boolean {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false
+  for (const [property, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isAnimatableProperty(property) || !Array.isArray(value)) return false
+    for (const keyframe of value) {
+      if (typeof keyframe !== 'object' || keyframe === null) return false
+      const rec = keyframe as Record<string, unknown>
+      if (typeof rec.time !== 'number' || !Number.isFinite(rec.time) || rec.time < 0) return false
+      if (typeof rec.value !== 'number' || !Number.isFinite(rec.value)) return false
+      if (rec.interpolation !== undefined && !isKeyframeInterpolation(rec.interpolation)) {
+        return false
+      }
+      if (rec.easeOut !== undefined && !validEaseOut(rec.easeOut)) return false
+    }
+  }
+  return true
+}
+
+export type ClipContentState = 'valid' | 'empty' | 'invalid'
+
+/**
+ * Three-way content state for command boundaries. `valid` means the clip has
+ * material or attached data hydration keeps, `empty` means it has neither but
+ * is a legal legacy recovery clip, and `invalid` means a field hydration would
+ * drop or repair, so a new command must not install it.
+ *
+ * Side-effect free: it never calls a sanitizer that generates ids, consumes
+ * randomness, or mutates hydration stats. Clampable values count after the
+ * same clamp hydration applies; a field hydration would drop makes the whole
+ * predicate invalid so one valid field cannot mask a malformed one. A track
+ * matte with an unreachable target is structurally counted here; its target
+ * can only be resolved after the whole track list exists.
+ */
+export function clipContentState(doc: Doc, clip: Clip): ClipContentState {
+  if (clip.adjustment === true) return 'valid'
+  if (clip.adjustment !== undefined) return 'invalid'
+  let content = false
+  if (clip.shape !== undefined) {
+    if (!sanitizeShape(clip.shape)) return 'invalid'
+    content = true
+  } else if (clip.sequenceId !== undefined) {
+    if (typeof clip.sequenceId !== 'string' || clip.sequenceId === '') return 'invalid'
+    if (findSequence(doc, clip.sequenceId) === undefined) return 'invalid'
+    content = true
+  } else if (clip.text !== undefined) {
+    if (typeof clip.text !== 'string') return 'invalid'
+    content = true
+  } else if (clip.style !== undefined) {
+    return 'invalid'
+  }
+  if (clip.mediaId !== undefined) {
+    if (typeof clip.mediaId !== 'string' || clip.mediaId.trim().length === 0) return 'invalid'
+    content = true
+  }
+  if (clip.linkId !== undefined) {
+    if (typeof clip.linkId !== 'string') return 'invalid'
+    if (clip.linkId.trim().length > 0) content = true
+  }
+  if (clip.markers !== undefined) {
+    if (!validMarkerArray(clip.markers)) return 'invalid'
+    if (clip.markers.length > 0) content = true
+  }
+  if (clip.effects !== undefined) {
+    if (!Array.isArray(clip.effects)) return 'invalid'
+    const ids = new Set<string>()
+    for (const entry of clip.effects) {
+      if (!validEffectForContent(entry)) return 'invalid'
+      const id = (entry as unknown as Record<string, unknown>).id
+      if (typeof id === 'string' && id !== '') {
+        if (ids.has(id)) return 'invalid'
+        ids.add(id)
+      }
+    }
+    if (clip.effects.length > 0) content = true
+  }
+  if (clip.lutId !== undefined) {
+    if (
+      typeof clip.lutId !== 'string' ||
+      clip.lutId.length === 0 ||
+      !(doc.project.luts ?? []).some((lut) => lut.id === clip.lutId)
+    ) {
+      return 'invalid'
+    }
+    content = true
+  }
+  if (clip.transitionOut !== undefined) {
+    if (
+      typeof clip.transitionOut !== 'object' ||
+      clip.transitionOut === null ||
+      sanitizeTransitionDuration(
+        (clip.transitionOut as unknown as Record<string, unknown>).duration,
+      ) === undefined
+    ) {
+      return 'invalid'
+    }
+    content = true
+  }
+  if (clip.keyframes !== undefined) {
+    if (!validKeyframeMapForContent(clip.keyframes)) return 'invalid'
+    // Hydration drops an empty curve, so a map holding only empty arrays is
+    // not surviving content. A real animatable curve still counts.
+    if (Object.values(clip.keyframes).some((curve) => Array.isArray(curve) && curve.length > 0)) {
+      content = true
+    }
+  }
+  if (clip.animStatics !== undefined) {
+    if (typeof clip.animStatics !== 'object' || clip.animStatics === null) return 'invalid'
+    for (const [property, value] of Object.entries(clip.animStatics)) {
+      if (!isAnimStaticProperty(property)) return 'invalid'
+      if (typeof value !== 'number' || !Number.isFinite(value)) return 'invalid'
+    }
+    if (Object.keys(clip.animStatics).length > 0) content = true
+  }
+  const finite = (value: unknown) => typeof value === 'number' && Number.isFinite(value)
+  if (clip.opacity !== undefined) {
+    if (!finite(clip.opacity)) return 'invalid'
+    if (clamp(clip.opacity, OPACITY_MIN, OPACITY_MAX) !== 1) content = true
+  }
+  if (clip.blendMode !== undefined) {
+    if (!isBlendMode(clip.blendMode)) return 'invalid'
+    if (clip.blendMode !== 'normal') content = true
+  }
+  for (const field of ['temperature', 'tint', 'rotation'] as const) {
+    const value = clip[field]
+    if (value !== undefined) {
+      if (!finite(value)) return 'invalid'
+      if (value !== 0) content = true
+    }
+  }
+  for (const field of ['stretchX', 'stretchY', 'speed'] as const) {
+    const value = clip[field]
+    if (value !== undefined) {
+      if (!finite(value)) return 'invalid'
+      if (value !== 1) content = true
+    }
+  }
+  if (clip.gain !== undefined) {
+    if (!finite(clip.gain)) return 'invalid'
+    if (clip.gain !== 1) content = true
+  }
+  if (clip.pan !== undefined) {
+    if (!finite(clip.pan)) return 'invalid'
+    if (clip.pan !== 0) content = true
+  }
+  if (clip.eq !== undefined) {
+    if (typeof clip.eq !== 'object' || clip.eq === null) return 'invalid'
+    const eq = clip.eq as Record<string, unknown>
+    for (const band of ['low', 'mid', 'high']) {
+      if (eq[band] !== undefined) {
+        if (typeof eq[band] !== 'number' || !Number.isFinite(eq[band])) return 'invalid'
+        if (eq[band] !== 0) content = true
+      }
+    }
+  }
+  if (clip.reverse === true) content = true
+  if (clip.flipX === true) content = true
+  if (clip.flipY === true) content = true
+  if (clip.audioOnly === true) content = true
+  if (clip.isCaption === true) content = true
+  if (clip.muted === true) content = true
+  if (clip.compressor === true) content = true
+  if (clip.denoise === true) content = true
+  return content ? 'valid' : 'empty'
+}
+
+/** True when the clip has valid material or attached data hydration keeps. */
+export function clipHasSurvivingContent(doc: Doc, clip: Clip): boolean {
+  return clipContentState(doc, clip) === 'valid'
+}
+
 function hydrateClip(
   raw: Record<string, unknown>,
   media: MediaAsset[],
   stats: HydrationStats,
+  side: HydrationSideMaps,
 ): Clip | undefined {
   const start = Math.max(0, numOr(raw.start, 0))
   let duration = Math.max(0.05, numOr(raw.duration, 1))
@@ -833,7 +1204,24 @@ function hydrateClip(
     inPoint,
   }
   if (typeof raw.mediaId === 'string') clip.mediaId = raw.mediaId
-  if (typeof raw.linkId === 'string') clip.linkId = raw.linkId
+  if (raw.adjustment === true) {
+    clip.adjustment = true
+  } else if (raw.adjustment !== undefined) {
+    side.nonTrueAdjustment.add(clip)
+  }
+  const rawMaterialValid =
+    raw.adjustment === true ||
+    typeof raw.text === 'string' ||
+    raw.shape !== undefined ||
+    (typeof raw.sequenceId === 'string' && raw.sequenceId !== '') ||
+    (typeof raw.mediaId === 'string' && raw.mediaId.trim().length > 0)
+  side.rawMaterial.set(
+    clip,
+    clipHasMalformedMaterialKey(raw) ? 'malformed' : rawMaterialValid ? 'valid' : 'none',
+  )
+  if (typeof raw.linkId === 'string' && raw.linkId.trim().length > 0) {
+    clip.linkId = raw.linkId
+  }
   if (raw.audioOnly === true) clip.audioOnly = true
   // Caption flag (0.8.5): true stays true, anything else stays absent.
   if (raw.isCaption === true) clip.isCaption = true
@@ -971,46 +1359,8 @@ function hydrateClip(
     }
     clip.shape = shape
   }
-  if (typeof raw.transitionOut === 'object' && raw.transitionOut !== null) {
-    const rawTransition = raw.transitionOut as Record<string, unknown>
-    const duration = sanitizeTransitionDuration(rawTransition.duration)
-    if (duration !== undefined) {
-      const rawType = rawTransition.type
-      const rawDirection = rawTransition.direction
-      const rawEdge = rawTransition.edge
-      clip.transitionOut = {
-        type:
-          rawType === 'dipToBlack' ||
-          rawType === 'wipe' ||
-          rawType === 'slide' ||
-          rawType === 'push'
-            ? rawType
-            : 'crossfade',
-        duration,
-      }
-      // Spatial fields stay absent when absent: readers default direction to
-      // left, edge to hard and feather to 0.1. Present-but-unknown values
-      // are dropped so they degrade the same way.
-      if (
-        rawDirection === 'left' ||
-        rawDirection === 'right' ||
-        rawDirection === 'up' ||
-        rawDirection === 'down'
-      ) {
-        clip.transitionOut.direction = rawDirection
-      }
-      if (rawEdge === 'hard' || rawEdge === 'feathered') {
-        clip.transitionOut.edge = rawEdge
-      }
-      if ('feather' in rawTransition) {
-        const rawFeather = rawTransition.feather
-        clip.transitionOut.feather =
-          typeof rawFeather === 'number' && Number.isFinite(rawFeather)
-            ? Math.min(0.5, Math.max(0, rawFeather))
-            : 0.1
-      }
-    }
-  }
+  const transitionOut = sanitizeTransitionOut(raw.transitionOut)
+  if (transitionOut) clip.transitionOut = transitionOut
   const markers = hydrateMarkers(raw.markers, stats)
   if (markers) clip.markers = markers
   if (Array.isArray(raw.effects)) {
@@ -1035,6 +1385,7 @@ function hydrateClip(
   ) {
     clip.blendMode = raw.blendMode
   }
+  if (clip.adjustment === true) clip.inPoint = 0
   return clip
 }
 

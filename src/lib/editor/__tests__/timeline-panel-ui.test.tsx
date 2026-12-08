@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 
 import { TimelinePanel, TRACK_HEADER_WIDTH } from '@/components/editor/timeline/TimelinePanel'
 import { Ruler } from '@/components/editor/timeline/Ruler'
@@ -12,7 +12,7 @@ import * as commandsModule from '@/lib/editor/commands'
 import { installBrowserMocks, type MockHarness } from './mocks/browser-mocks'
 import { currentTransientToken, editorStore, isTransientActive, useEditorStore } from '../store'
 import { playbackRef } from '@/lib/editor/playback/engine-ref'
-import { PPS_DEFAULT } from '@/lib/editor/constants'
+import { MAX_TIMELINE_SECONDS, PPS_DEFAULT } from '@/lib/editor/constants'
 import { createClip, createDoc, createMediaAsset, createTrack, sourceTimeAt } from '../factories'
 import { toast } from '@/hooks/use-toast'
 import type { Clip, Doc, MediaAsset, Track } from '../types'
@@ -515,6 +515,254 @@ describe('reversed clip edges', () => {
       expect(sourceTimeAt(after, local + 1)).toBeCloseTo(sourceTimeAt(before, local), 6)
     }
     expect(sourceTimeAt(after, 0)).toBeCloseTo(3, 6)
+  })
+})
+
+describe('adjustment trim drag', () => {
+  const RULER_HEIGHT = 28
+
+  it('keeps the last valid trim when the next frame is refused', () => {
+    const start = MAX_TIMELINE_SECONDS - 4
+    const clip = createClip({
+      id: 'adj_cap',
+      adjustment: true,
+      start,
+      duration: 4,
+      inPoint: 0,
+      keyframes: {
+        opacity: [
+          { time: 0, value: 0 },
+          { time: 3, value: 0.8 },
+          { time: 4, value: 1 },
+        ],
+      },
+      effects: [
+        {
+          id: 'crop_cap',
+          type: 'crop',
+          keyframes: {
+            left: [
+              { time: 0, value: 0 },
+              { time: 4, value: 100 },
+            ],
+          },
+        },
+      ],
+    })
+    const track = createTrack('video', 1, { id: 'v_adj_cap', clips: [clip] })
+    const doc: Doc = {
+      project: {
+        tracks: [track],
+        id: 'p_adj_cap',
+        name: 'adj cap',
+        width: 1920,
+        height: 1080,
+        fps: 30,
+      },
+      media: [],
+    }
+    useEditorStore.setState({ doc, snapEnabled: false })
+    render(<TimelinePanel />)
+
+    fireEvent.pointerDown(screen.getByLabelText('Trim clip end'), {
+      button: 0,
+      pointerId: 41,
+      clientX: 320,
+      clientY: RULER_HEIGHT + 10,
+    })
+    // Valid shorten to 2s.
+    fireEvent.pointerMove(window, {
+      pointerId: 41,
+      clientX: 160,
+      clientY: RULER_HEIGHT + 10,
+    })
+    const shortened = useEditorStore.getState().doc.project.tracks[0].clips[0]
+    expect(shortened.duration).toBe(2)
+    // 5s would end past the cap. The atomic from-base apply must leave the
+    // last valid 2s frame and its windowed curves installed, not fall back
+    // to the 4s pre-gesture base.
+    fireEvent.pointerMove(window, {
+      pointerId: 41,
+      clientX: 400,
+      clientY: RULER_HEIGHT + 10,
+    })
+    const afterReject = useEditorStore.getState().doc.project.tracks[0].clips[0]
+    expect(afterReject.duration).toBe(2)
+    expect(afterReject.keyframes?.opacity?.at(-1)?.time).toBeCloseTo(2, 6)
+    // Returning to the original edge still restores the full curves.
+    fireEvent.pointerMove(window, {
+      pointerId: 41,
+      clientX: 320,
+      clientY: RULER_HEIGHT + 10,
+    })
+    const restored = useEditorStore.getState().doc.project.tracks[0].clips[0]
+    expect(restored.duration).toBe(4)
+    expect(restored.keyframes?.opacity?.at(-1)).toMatchObject({ time: 4, value: 1 })
+    // A key strictly inside the lost span must also return from the base, not
+    // only the tail endpoint.
+    expect(restored.keyframes?.opacity?.find((key) => key.time === 3)).toMatchObject({
+      time: 3,
+      value: 0.8,
+    })
+    const crop = restored.effects?.find((entry) => entry.id === 'crop_cap')
+    const left = crop?.type === 'crop' ? crop.keyframes?.left : undefined
+    expect(left?.at(-1)).toMatchObject({ time: 4, value: 100 })
+    fireEvent.pointerUp(window, { pointerId: 41 })
+  })
+
+  it('restores opacity and crop curves when a tail drag returns to its origin', () => {
+    const clip = createClip({
+      id: 'adj_drag',
+      adjustment: true,
+      start: 0,
+      duration: 4,
+      inPoint: 0,
+      keyframes: {
+        opacity: [
+          { time: 0, value: 0 },
+          { time: 4, value: 1 },
+        ],
+      },
+      effects: [
+        {
+          id: 'crop_drag',
+          type: 'crop',
+          keyframes: {
+            left: [
+              { time: 0, value: 0 },
+              { time: 4, value: 100 },
+            ],
+          },
+        },
+      ],
+    })
+    const track = createTrack('video', 1, { id: 'v_adj_drag', clips: [clip] })
+    const doc: Doc = {
+      project: {
+        tracks: [track],
+        id: 'p_adj_drag',
+        name: 'adj',
+        width: 1920,
+        height: 1080,
+        fps: 30,
+      },
+      media: [],
+    }
+    useEditorStore.setState({ doc, snapEnabled: false })
+    render(<TimelinePanel />)
+
+    fireEvent.pointerDown(screen.getByLabelText('Trim clip end'), {
+      button: 0,
+      pointerId: 31,
+      clientX: 320,
+      clientY: RULER_HEIGHT + 10,
+    })
+    // Two seconds shorter: both curves window destructively on this frame.
+    fireEvent.pointerMove(window, {
+      pointerId: 31,
+      clientX: 160,
+      clientY: RULER_HEIGHT + 10,
+    })
+    const shortened = useEditorStore.getState().doc.project.tracks[0].clips[0]
+    expect(shortened.duration).toBe(2)
+    expect(shortened.keyframes?.opacity?.at(-1)?.time).toBeLessThan(4)
+    // Back to the original edge within the SAME gesture: the full curves must
+    // return. Without a base reset the second frame windows the shortened key
+    // set and the original tail values are gone for the rest of the drag.
+    fireEvent.pointerMove(window, {
+      pointerId: 31,
+      clientX: 320,
+      clientY: RULER_HEIGHT + 10,
+    })
+    const restored = useEditorStore.getState().doc.project.tracks[0].clips[0]
+    expect(restored.duration).toBe(4)
+    expect(restored.keyframes?.opacity?.at(-1)).toMatchObject({ time: 4, value: 1 })
+    expect(restored.keyframes?.opacity).toHaveLength(2)
+    const crop = restored.effects?.find((entry) => entry.id === 'crop_drag')
+    const left = crop?.type === 'crop' ? crop.keyframes?.left : undefined
+    expect(left?.at(-1)).toMatchObject({ time: 4, value: 100 })
+    expect(left).toHaveLength(2)
+    fireEvent.pointerUp(window, { pointerId: 31 })
+  })
+
+  it('restores an interior key on a ripple adjustment trim before release', () => {
+    const asset = createMediaAsset({ kind: 'video', duration: 30, name: 'ripple.mp4' })
+    const clip = createClip({
+      id: 'adj_ripple',
+      adjustment: true,
+      start: 0,
+      duration: 4,
+      inPoint: 0,
+      keyframes: {
+        opacity: [
+          { time: 0, value: 0 },
+          { time: 3, value: 0.8 },
+          { time: 4, value: 1 },
+        ],
+      },
+    })
+    const after = createClip({
+      id: 'after_ripple',
+      mediaId: asset.id,
+      start: 5,
+      duration: 2,
+      inPoint: 0,
+    })
+    const track = createTrack('video', 1, {
+      id: 'v_adj_ripple',
+      clips: [clip, after],
+    })
+    const doc: Doc = {
+      project: {
+        tracks: [track],
+        id: 'p_adj_ripple',
+        name: 'adj ripple',
+        width: 1920,
+        height: 1080,
+        fps: 30,
+      },
+      media: [asset],
+    }
+    useEditorStore.setState({ doc, snapEnabled: false })
+    useEditorStore.getState().setActiveTool('ripple')
+    render(<TimelinePanel />)
+
+    fireEvent.pointerDown(
+      within(screen.getByTestId('clip-adj_ripple')).getByLabelText('Trim clip end'),
+      {
+        button: 0,
+        pointerId: 51,
+        clientX: 4 * PPS_DEFAULT,
+        clientY: RULER_HEIGHT + 10,
+      },
+    )
+    fireEvent.pointerMove(window, {
+      pointerId: 51,
+      clientX: 2 * PPS_DEFAULT,
+      clientY: RULER_HEIGHT + 10,
+    })
+    const shortened = useEditorStore.getState().doc.project.tracks[0].clips
+    expect(shortened.find((entry) => entry.id === 'adj_ripple')?.duration).toBe(2)
+    expect(
+      shortened
+        .find((entry) => entry.id === 'adj_ripple')
+        ?.keyframes?.opacity?.some((key) => key.time === 3),
+    ).toBe(false)
+    expect(shortened.find((entry) => entry.id === 'after_ripple')?.start).toBe(3)
+    fireEvent.pointerMove(window, {
+      pointerId: 51,
+      clientX: 4 * PPS_DEFAULT,
+      clientY: RULER_HEIGHT + 10,
+    })
+    const restored = useEditorStore.getState().doc.project.tracks[0].clips
+    const adjustment = restored.find((entry) => entry.id === 'adj_ripple')
+    expect(adjustment?.duration).toBe(4)
+    expect(adjustment?.keyframes?.opacity?.find((key) => key.time === 3)).toMatchObject({
+      time: 3,
+      value: 0.8,
+    })
+    expect(restored.find((entry) => entry.id === 'after_ripple')?.start).toBe(5)
+    fireEvent.pointerUp(window, { pointerId: 51 })
   })
 })
 

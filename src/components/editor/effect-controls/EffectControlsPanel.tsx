@@ -170,7 +170,9 @@ export function EffectControlsPanel({ clip, trackKind }: { clip: Clip; trackKind
   const playhead = useEditorStore((s) => s.playhead)
   const asset = findMedia(doc, clip.mediaId)
   const isText = clip.text !== undefined && trackKind === 'text'
+  const isAdjustment = clip.adjustment === true
   const isVisual =
+    isAdjustment ||
     isText ||
     (!!asset && asset.kind !== 'audio' && asset.kind !== 'image' ? true : asset?.kind === 'image')
   // The A/V twin is the pair's sole sound carrier, so audio edits go to it: on
@@ -183,20 +185,34 @@ export function EffectControlsPanel({ clip, trackKind }: { clip: Clip; trackKind
 
   return (
     <div className="pb-6" data-testid="effect-controls">
-      {isVisual && (
+      {isAdjustment ? (
         <>
           <PropertyGroup
-            title="Motion & opacity"
+            title="Opacity"
             clip={clip}
-            props={VISUAL_PROPS}
+            props={[{ key: 'opacity', label: 'Opacity' }]}
             playheadLocal={local}
           />
-          <Separator />
-          <PropertyGroup title="Color" clip={clip} props={COLOR_PROPS} playheadLocal={local} />
           <Separator />
           <AppliedEffectsSection clip={clip} />
           <Separator />
         </>
+      ) : (
+        isVisual && (
+          <>
+            <PropertyGroup
+              title="Motion & opacity"
+              clip={clip}
+              props={VISUAL_PROPS}
+              playheadLocal={local}
+            />
+            <Separator />
+            <PropertyGroup title="Color" clip={clip} props={COLOR_PROPS} playheadLocal={local} />
+            <Separator />
+            <AppliedEffectsSection clip={clip} />
+            <Separator />
+          </>
+        )
       )}
       {hasAudio && (
         <>
@@ -212,7 +228,7 @@ export function EffectControlsPanel({ clip, trackKind }: { clip: Clip; trackKind
       )}
       {/* A compound clip cannot be retimed (0.8.1): the speed/reverse commands
           refuse it, so the controls are not offered. */}
-      {!isText && !clip.sequenceId && !clip.shape && <SpeedSection clip={clip} />}
+      {!isText && !clip.sequenceId && !clip.shape && !isAdjustment && <SpeedSection clip={clip} />}
     </div>
   )
 }

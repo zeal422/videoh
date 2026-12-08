@@ -1,4 +1,7 @@
-import type { Clip, Track, TransitionDirection, WipeEdge } from './types'
+import { MIN_CLIP_DURATION } from './constants'
+import { nextClipOnTrack, previousClipOnTrack } from './factories'
+import { sanitizeTransitionDuration } from './project-validation'
+import type { Clip, Track, Transition, TransitionDirection, WipeEdge } from './types'
 
 /**
  * Cross-dissolve math (pure functions, shared by the compositor and the audio mixer).
@@ -30,7 +33,9 @@ export interface TransitionSpan {
  */
 export function getTransitionSpan(a: Clip, b: Clip): TransitionSpan | null {
   const requested = a.transitionOut?.duration ?? 0
-  if (requested <= 0) return null
+  // A renderer reads in-memory doc state directly, so a hand-built or
+  // replaced doc can carry NaN even though the command boundaries refuse it.
+  if (!Number.isFinite(requested) || requested <= 0) return null
   // The crossfade exists only where BOTH clips are present. Deriving the shared
   // interval first keeps a moved or shortened neighbour from producing a span
   // that reads either clip outside its own [start, end): a following clip that
@@ -72,6 +77,51 @@ export function transitionAlphas(span: TransitionSpan, t: number): TransitionAlp
 export const TRANSITION_FEATHER_DEFAULT = 0.1
 /** Widest feather: half the motion-axis frame dimension. */
 export const TRANSITION_FEATHER_MAX = 0.5
+
+/**
+ * Canonicalizes a stored transition exactly as hydration installs it.
+ *
+ * A positive finite duration is required. Unknown types fall back to
+ * crossfade, and unknown direction/edge values are omitted so readers apply
+ * their defaults. A present feather is clamped into range; a non-finite or
+ * non-number feather falls back to the default. The command boundaries and
+ * hydration share this one shape, so an accepted payload and its reload agree.
+ */
+export function sanitizeTransitionOut(value: unknown): Transition | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const raw = value as Record<string, unknown>
+  const duration = sanitizeTransitionDuration(raw.duration)
+  if (duration === undefined) return undefined
+  const transition: Transition = {
+    type:
+      raw.type === 'dipToBlack' ||
+      raw.type === 'wipe' ||
+      raw.type === 'slide' ||
+      raw.type === 'push'
+        ? raw.type
+        : 'crossfade',
+    duration,
+  }
+  if (
+    raw.direction === 'left' ||
+    raw.direction === 'right' ||
+    raw.direction === 'up' ||
+    raw.direction === 'down'
+  ) {
+    transition.direction = raw.direction
+  }
+  if (raw.edge === 'hard' || raw.edge === 'feathered') {
+    transition.edge = raw.edge
+  }
+  if ('feather' in raw) {
+    const feather = raw.feather
+    transition.feather =
+      typeof feather === 'number' && Number.isFinite(feather)
+        ? Math.min(TRANSITION_FEATHER_MAX, Math.max(0, feather))
+        : TRANSITION_FEATHER_DEFAULT
+  }
+  return transition
+}
 
 export interface TransitionGeometry {
   /** Outgoing clip offset in pixels ({x:0,y:0} except push). */
@@ -180,9 +230,100 @@ export function transitionGeometry(
   }
 }
 
-/** Highest transition duration that both clips can physically host. */
-export function maxTransitionDuration(a: Clip, b: Clip, aEnd: number): number {
-  return Math.max(0, Math.min(a.duration, b.duration, aEnd))
+/** Highest transition duration that both clips can physically host, leaving the outgoing clip's mandatory minimum uncovered. */
+export function maxTransitionDuration(a: Clip, b: Clip): number {
+  return Math.max(0, Math.min(a.duration - MIN_CLIP_DURATION, b.duration))
+}
+
+/**
+ * The one static adjacency rule: `a` is the outgoing clip and `b` the incoming
+ * clip. Symmetric in its arguments, so a caller may pass the pair in either
+ * order; the caller still checks `a.transitionOut` itself.
+ */
+export function isMutualTransitionNeighbor(track: Track, a: Clip, b: Clip): boolean {
+  const forward =
+    nextClipOnTrack(track, a)?.id === b.id && previousClipOnTrack(track, b)?.id === a.id
+  if (forward) return true
+  return nextClipOnTrack(track, b)?.id === a.id && previousClipOnTrack(track, a)?.id === b.id
+}
+
+export interface TransitionPair {
+  /** Outgoing clip (holds `transitionOut`). */
+  a: Clip
+  /** Incoming clip. */
+  b: Clip
+  span: TransitionSpan
+}
+
+/**
+ * The single transition selector every caller shares. Builds the static
+ * mutual-neighbor pairs from the stable start-sorted track (never compacted),
+ * filters through `eligible`, prefers a live pair, and optionally falls back
+ * to the completed pair with the greatest `span.end`. At exactly `span.end` the
+ * pair is no longer live.
+ */
+export function transitionPairAt(
+  track: Track,
+  time: number,
+  eligible: (a: Clip, b: Clip) => boolean,
+  includeCompleted: boolean,
+): TransitionPair | null {
+  const clips = [...track.clips].sort((x, y) => x.start - y.start)
+  const candidates: TransitionPair[] = []
+  for (const a of clips) {
+    if (!a.transitionOut) continue
+    const b = nextClipOnTrack(track, a)
+    if (!b || !isMutualTransitionNeighbor(track, a, b) || !eligible(a, b)) continue
+    const span = getTransitionSpan(a, b)
+    if (span) candidates.push({ a, b, span })
+  }
+  let live: TransitionPair | null = null
+  for (const pair of candidates) {
+    if (time < pair.span.start || time >= pair.span.end) continue
+    if (!live || pair.a.start < live.a.start) live = pair
+  }
+  if (live) return live
+  if (!includeCompleted) return null
+  let completed: TransitionPair | null = null
+  for (const pair of candidates) {
+    if (time < pair.span.end) continue
+    const aActive = time >= pair.a.start && time < pair.a.start + pair.a.duration
+    const bActive = time >= pair.b.start && time < pair.b.start + pair.b.duration
+    if (!aActive || !bActive) continue
+    if (
+      !completed ||
+      pair.span.end > completed.span.end ||
+      (pair.span.end === completed.span.end && pair.a.start < completed.a.start)
+    ) {
+      completed = pair
+    }
+  }
+  return completed
+}
+
+/**
+ * The active clips a completed pair keeps suppressed under a newer live pair:
+ * an outgoing clip whose incoming partner is still active draws at its
+ * terminal state instead of its normal alpha, so it cannot reappear.
+ */
+export function transitionSuppressedIds(
+  track: Track,
+  time: number,
+  eligible: (a: Clip, b: Clip) => boolean,
+): Set<string> {
+  const suppressed = new Set<string>()
+  const clips = [...track.clips].sort((x, y) => x.start - y.start)
+  for (const a of clips) {
+    if (!a.transitionOut) continue
+    const b = nextClipOnTrack(track, a)
+    if (!b || !isMutualTransitionNeighbor(track, a, b) || !eligible(a, b)) continue
+    const span = getTransitionSpan(a, b)
+    if (!span || time < span.end) continue
+    const aActive = time >= a.start && time < a.start + a.duration
+    const bActive = time >= b.start && time < b.start + b.duration
+    if (aActive && bActive) suppressed.add(a.id)
+  }
+  return suppressed
 }
 
 /**
@@ -266,17 +407,14 @@ export function featherGradient(geo: TransitionGeometry): {
  * audio identically in both render paths.
  */
 export function crossfadeFactor(track: Track, clip: Clip, seqT: number): number {
-  let factor = 1
-  const clips = [...track.clips].sort((a, b) => a.start - b.start)
-  for (let i = 0; i < clips.length - 1; i++) {
-    const a = clips[i]
-    const b = clips[i + 1]
-    if (!a.transitionOut) continue
-    const span = getTransitionSpan(a, b)
-    if (!span || seqT < span.start || seqT > span.end) continue
-    const p = (seqT - span.start) / Math.max(1e-9, span.duration)
-    if (clip.id === a.id) factor *= 1 - p
-    else if (clip.id === b.id) factor *= p
-  }
-  return factor
+  const pair = transitionPairAt(
+    track,
+    seqT,
+    (a, b) => a.adjustment !== true && b.adjustment !== true,
+    false,
+  )
+  if (!pair) return 1
+  if (clip.id !== pair.a.id && clip.id !== pair.b.id) return 1
+  const p = (seqT - pair.span.start) / Math.max(1e-9, pair.span.duration)
+  return clip.id === pair.a.id ? 1 - p : p
 }

@@ -247,6 +247,37 @@ describe('pickVisualClipAt', () => {
     expect(pickVisualClipAt(doc, [], 10, { x: 960, y: 540 }, measure)?.id).toBe('clip_in')
   })
 
+  it('keeps a selected incoming member visible when suppression also names it', () => {
+    const asset = videoAsset()
+    const outgoing = clipAt({
+      id: 'clip_pair_out',
+      mediaId: asset.id,
+      start: 0,
+      duration: 10,
+      transitionOut: { type: 'crossfade', duration: 2 },
+    })
+    const middle = clipAt({
+      id: 'clip_pair_mid',
+      mediaId: asset.id,
+      start: 6,
+      duration: 10,
+      transitionOut: { type: 'crossfade', duration: 0.5 },
+    })
+    const later = clipAt({
+      id: 'clip_pair_late',
+      mediaId: asset.id,
+      start: 6.5,
+      duration: 10,
+      animStatics: { positionX: 5000 },
+    })
+    const doc = docWith([createTrack('video', 1, { clips: [outgoing, middle, later] })], [asset])
+    // The A/B pair ends last (at 8), so it is the completed fallback. B is
+    // also the outgoing clip of the completed B/C pair, which puts it in the
+    // suppression set; as the selected pair's incoming member it must keep
+    // its terminal alpha instead of disappearing.
+    expect(pickVisualClipAt(doc, [], 8, { x: 960, y: 540 }, measure)?.id).toBe('clip_pair_mid')
+  })
+
   it('keeps both clips selectable during a spatial transition', () => {
     const asset = videoAsset()
     const outgoing = clipAt({
@@ -352,6 +383,7 @@ describe('pickVisualClipAt', () => {
       createTrack('text', 1, { clips: [text] }),
       createTrack('video', 1, { clips: [shape, compound] }),
     ])
+    doc.project.sequences = [{ id: 'seq_1', name: 'Child', tracks: [createTrack('video', 1)] }]
     expect(pickVisualClipAt(doc, [], 1, { x: 960, y: 540 }, measure)?.id).toBe('clip_t')
     doc.project.tracks.reverse()
     // Equal starts draw in stored order; the compound is last, so it is on top.

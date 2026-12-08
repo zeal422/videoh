@@ -1,5 +1,6 @@
 import type { EditorCommand } from './commands'
 import {
+  commandsToAddAdjustmentLayer,
   commandsToAddMarker,
   commandsToAddShape,
   commandsToAddText,
@@ -295,6 +296,14 @@ export function executeAction(action: ExecutorActionId, ctx: ActionContext): Act
       return addTrackCommand('audio', state)
     case 'sequence.addTextTrack':
       return addTrackCommand('text', state)
+    case 'sequence.addAdjustmentLayer':
+      return handled(
+        commandsToAddAdjustmentLayer(
+          state.doc,
+          state.playhead,
+          state.activeSequencePath[state.activeSequencePath.length - 1],
+        ),
+      )
     case 'sequence.createCompound': {
       const commands = commandsToCreateCompoundClip(state.doc, ids)
       if (!commands) {

@@ -14,7 +14,7 @@ A map of the repository. For behavior read [flows.md](flows.md); for the module-
 │   ├── ort/                 # generated ONNX runtime assets (gitignored, predev/prebuild)
 │   └── robots.txt           # allow all plus the sitemap URL
 ├── e2e/
-│   ├── battery.sh           # scripted UI battery (79 steps) driven by agent-browser
+│   ├── battery.sh           # scripted UI battery (80 steps) driven by agent-browser
 │   ├── fixtures/            # committed battery media, parity project, and provenance
 │   ├── run-battery.sh       # runner: dev server, shard sessions, strict verdict
 │   └── run-battery-pair.sh  # concurrent dev + artifact runner, four shards per leg
@@ -209,7 +209,7 @@ src/lib/editor/
 ├── actions.ts            # multi-command UI actions (add media/text/shape, group ops, ripple delete)
 ├── action-executor.ts    # policy-free dispatch for the menu, toolbar, and keyboard (pure)
 ├── store.ts              # zustand store: doc, history, transients, selection, playhead, zoom
-├── serialization.ts      # .veproj.json v12 (v1 to v11 still load): serialize / parse / hydrate, folders, favorites, fonts, shapes, stretch, media content hash
+├── serialization.ts      # .veproj.json v13 (v1 to v12 still load): serialize / parse / hydrate, folders, favorites, fonts, shapes, stretch, media content hash
 ├── persistence.ts        # debounced localStorage autosave; readValidAutosave returns a typed PendingRestore
 ├── workspace.ts          # panel + keyframe-graph layout state and the persisted library tab (pure)
 ├── workspace-store.ts    # zustand wrapper over workspace.ts (layout, library tab, graph heights)
@@ -269,7 +269,7 @@ src/lib/editor/
 │   ├── offline.ts        # pure frame/audio export plan + gain/crossfade schedules (Node-testable)
 │   ├── options.ts        # pure container matrix, output bounds/bitrate, contain fit (Node-testable)
 │   └── mp4.ts            # WebCodecs export pipeline: MP4/MOV/MKV/WAV/MP3/M4A + downloadBlob
-└── __tests__/            # 155 test files (4534 tests) in `src/lib/editor/__tests__/`: see testing.md
+└── __tests__/            # 156 test files (4692 tests) in `src/lib/editor/__tests__/`: see testing.md
     └── mocks/
         └── browser-mocks.ts   # FakeAudioContext / media elements / canvas / presented-frame queue
 ```

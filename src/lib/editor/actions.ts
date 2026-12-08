@@ -2,6 +2,7 @@ import type { EditorCommand } from './commands'
 import { firstFreeCaptionsName } from './commands'
 import {
   activeTracks,
+  createClip,
   createShapeClip,
   createTextClip,
   docDuration,
@@ -11,7 +12,14 @@ import {
   trackKindForMedia,
   uid,
 } from './factories'
-import { DEFAULT_SHAPE_DURATION, DEFAULT_TEXT_DURATION, MIN_SPLIT_HEADROOM } from './constants'
+import {
+  DEFAULT_ADJUSTMENT_DURATION,
+  DEFAULT_SHAPE_DURATION,
+  DEFAULT_TEXT_DURATION,
+  MAX_TIMELINE_SECONDS,
+  MIN_CLIP_DURATION,
+  MIN_SPLIT_HEADROOM,
+} from './constants'
 import { createShapeStyle } from './shapes'
 import { type PlacementMode, type SourceRange } from './sequence-ops'
 import {
@@ -220,6 +228,42 @@ export function commandsToAddShape(
 }
 
 /**
+ * Commands that add an adjustment layer at `start` on a new top video track.
+ * One batch, so a rejected clip cannot leave an orphan lane and the store's
+ * single `apply` records one undo entry.
+ */
+export function commandsToAddAdjustmentLayer(
+  doc: Doc,
+  start: number,
+  sequenceId?: string,
+): EditorCommand[] {
+  if (!Number.isFinite(start)) return []
+  const normalized = Math.max(0, start)
+  // Strict: an epsilon over the cap would emit an end hydration cannot trim
+  // back to MIN_CLIP_DURATION, so the saved adjustment would drop on reload.
+  if (normalized + MIN_CLIP_DURATION > MAX_TIMELINE_SECONDS) return []
+  const duration = Math.min(
+    DEFAULT_ADJUSTMENT_DURATION,
+    Math.max(MIN_CLIP_DURATION, MAX_TIMELINE_SECONDS - normalized),
+  )
+  const trackId = pendingTrackId()
+  return [
+    {
+      type: 'addTrack',
+      kind: 'video',
+      trackId,
+      atIndex: 0,
+      ...(sequenceId ? { sequenceId } : {}),
+    },
+    {
+      type: 'addClip',
+      trackId,
+      clip: createClip({ adjustment: true, start: normalized, duration }),
+    },
+  ]
+}
+
+/**
  * Fresh-track New Cue batch (0.8.5): a first-free Captions text track plus
  * one flagged cue at `start`, applied as ONE history entry. Plain `addTrack`
  * would name it T1, T2, …, so the batch renames it explicitly.
@@ -259,7 +303,7 @@ export function commandsToAddMarker(
 ): EditorCommand[] | null {
   const primaryId = selectedIds[0]
   const found = primaryId ? findClip(doc, primaryId) : undefined
-  if (found) {
+  if (found && found.clip.adjustment !== true) {
     return [
       {
         type: 'addClipMarker',

@@ -586,6 +586,25 @@ describe('executeAction: remaining branch matrix (0.29.0)', () => {
       executeAction('sequence.addTextTrack', makeContext({ state: { activeSequencePath: ['s'] } }))
         .commands,
     ).toEqual([expect.objectContaining({ type: 'addTrack', kind: 'text', sequenceId: 's' })])
+    const adjustment = executeAction(
+      'sequence.addAdjustmentLayer',
+      makeContext({ state: { activeSequencePath: ['s'], playhead: 2 } }),
+    )
+    expect(adjustment.commands?.[0]).toMatchObject({
+      type: 'addTrack',
+      kind: 'video',
+      atIndex: 0,
+      sequenceId: 's',
+    })
+    expect(adjustment.commands?.[1]).toMatchObject({ type: 'addClip' })
+    expect(
+      (
+        adjustment.commands?.[1] as Extract<
+          NonNullable<typeof adjustment.commands>[number],
+          { type: 'addClip' }
+        >
+      ).clip,
+    ).toMatchObject({ adjustment: true, start: 2, duration: 4 })
   })
 
   it('copies nothing for unknown ids and links separate keyboard selections', () => {

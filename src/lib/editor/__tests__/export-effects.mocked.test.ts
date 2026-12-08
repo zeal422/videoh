@@ -28,6 +28,8 @@ const mediabunnyState = vi.hoisted(() => ({
   startCalls: 0,
   /** When set, every start() waits for it (tests hold the setup await). */
   startGate: null as Promise<void> | null,
+  /** Canvas handed to CanvasSource, for delivery-matte assertions. */
+  videoCanvas: null as HTMLCanvasElement | null,
   /** Called with the 1-based submission count of every CanvasSource.add. */
   onAdd: null as ((count: number) => void) | null,
   samples: [] as Array<{ closed: boolean; timestamp: number }>,
@@ -83,6 +85,9 @@ vi.mock('mediabunny', async (importOriginal) => {
   }
   class FakeCanvasSource {
     private adds = 0
+    constructor(canvas?: unknown) {
+      mediabunnyState.videoCanvas = (canvas as HTMLCanvasElement) ?? null
+    }
     async add(time = 0, duration = 0): Promise<void> {
       this.adds += 1
       mediabunnyState.submissions.push({ kind: 'video', time, duration })
@@ -516,6 +521,31 @@ describe('exportTimeline Input ownership (H6)', () => {
     vi.unstubAllGlobals()
   })
 
+  it('wraps a same-size export in the opaque delivery matte', async () => {
+    await exportTimeline(videoDoc(1), { fileStream: sink() as never })
+    const delivery = mediabunnyState.videoCanvas
+    expect(delivery).toBeDefined()
+    const calls = (
+      delivery as unknown as { __fakeCtx: { calls: { op: string; args: unknown[] }[] } }
+    ).__fakeCtx.calls
+    const fill = calls.findIndex(
+      (call) =>
+        call.op === 'fillRect' &&
+        call.args[0] === 0 &&
+        call.args[1] === 0 &&
+        call.args[2] === 1920 &&
+        call.args[3] === 1080,
+    )
+    expect(fill).toBeGreaterThan(-1)
+    const fillStyle = calls
+      .slice(0, fill)
+      .reverse()
+      .find((call) => call.op === 'set:fillStyle')
+    expect(fillStyle?.args[0]).toBe('#000000')
+    const draw = calls.findIndex((call, index) => index > fill && call.op === 'drawImage')
+    expect(draw).toBeGreaterThan(fill)
+  })
+
   it('disposes the input whose video track is missing', async () => {
     mediabunnyState.mode = 'none'
     await exportTimeline(videoDoc(1), { fileStream: sink() as never })
@@ -766,5 +796,163 @@ describe('exportTimeline Input ownership (H6)', () => {
     // audio submitted entirely before the loop and audio submitted after it.
     expect(firstVideoAt).toBeLessThan(secondAudioAt)
     expect(secondAudioAt).toBeLessThan(lastVideoAt)
+  })
+})
+
+describe('adjustment export (0.36.0, mocked 2D context)', () => {
+  function setup() {
+    const doc = createDoc()
+    const asset = createMediaAsset({
+      kind: 'video',
+      duration: 10,
+      width: 640,
+      height: 360,
+      url: 'blob:v',
+    })
+    doc.media = [asset]
+    doc.project.width = 320
+    doc.project.height = 180
+    const track = createTrack('video', 1, { id: 'v' })
+    doc.project.tracks = [track]
+    return { doc, asset, track }
+  }
+
+  it('plans an assetless adjustment draw and consumes its evaluated opacity once', () => {
+    const { doc, track } = setup()
+    track.clips = [
+      createClip({
+        id: 'adj',
+        adjustment: true,
+        start: 0,
+        duration: 4,
+        keyframes: { opacity: [{ time: 0, value: 0.5 }] },
+      }),
+    ]
+    const plan = planVideoFrame(doc, 1)
+    expect(plan.draws).toHaveLength(1)
+    expect(plan.draws[0].asset).toBeUndefined()
+    expect(plan.draws[0].alpha).toBe(0.5)
+    const ctx = createFake2DContext()
+    compositeFrame(ctx, doc, plan, new Map(), doc.project.width, doc.project.height, new Map())
+    expect(
+      (ctx as unknown as { calls: { op: string; args: unknown[] }[] }).calls.some(
+        (c) =>
+          c.op === 'getImageData' &&
+          c.args[2] === doc.project.width &&
+          c.args[3] === doc.project.height,
+      ),
+    ).toBe(false)
+    const calls = (ctx as unknown as { calls: { op: string; args: unknown[] }[] }).calls
+    let alpha = 1
+    const saved: number[] = []
+    const blits: Array<{ alpha: number; source: unknown }> = []
+    for (const call of calls) {
+      if (call.op === 'save') saved.push(alpha)
+      else if (call.op === 'restore') alpha = saved.pop() ?? 1
+      else if (call.op === 'set:globalAlpha') alpha = Number(call.args[0])
+      else if (call.op === 'drawImage') blits.push({ alpha, source: call.args[0] })
+    }
+    // Exactly one adjustment blit targets the destination, at the evaluated
+    // opacity, rather than merely finding 0.5 somewhere in the call trace.
+    expect(blits).toHaveLength(1)
+    expect(blits[0].alpha).toBe(0.5)
+  })
+
+  it('skips a tainted target and discards the export adjustment pool', () => {
+    const { doc, track } = setup()
+    track.clips = [
+      createClip({
+        id: 'adj',
+        adjustment: true,
+        start: 0,
+        duration: 4,
+        temperature: 20,
+      }),
+    ]
+    const plan = planVideoFrame(doc, 1)
+    const base = createFake2DContext()
+    const tainted = new Proxy(base, {
+      get(target, prop, receiver) {
+        if (prop === 'getImageData') {
+          return () => {
+            throw new Error('tainted canvas')
+          }
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    }) as unknown as CanvasRenderingContext2D
+    compositeFrame(tainted, doc, plan, new Map(), doc.project.width, doc.project.height, new Map())
+    expect(
+      (base as unknown as { calls: { op: string; args: unknown[] }[] }).calls.filter(
+        (call) => call.op === 'set:globalCompositeOperation' && call.args[0] === 'copy',
+      ),
+    ).toHaveLength(0)
+    const clean = createFake2DContext()
+    compositeFrame(clean, doc, plan, new Map(), doc.project.width, doc.project.height, new Map())
+    expect(
+      (clean as unknown as { calls: { op: string; args: unknown[] }[] }).calls.filter(
+        (call) => call.op === 'set:globalCompositeOperation' && call.args[0] === 'copy',
+      ).length,
+    ).toBeGreaterThan(0)
+  })
+
+  it('takes the per-pixel replacement path for a partially transparent consumed crop', () => {
+    const { doc, track } = setup()
+    track.clips = [
+      createClip({
+        id: 'adj',
+        adjustment: true,
+        start: 0,
+        duration: 4,
+        opacity: 0.5,
+        effects: [{ id: 'c', type: 'crop', left: 50, right: 50, top: 0, bottom: 0, feather: 0 }],
+      }),
+    ]
+    const plan = planVideoFrame(doc, 1)
+    const width = doc.project.width
+    const height = doc.project.height
+    const base = createFake2DContext()
+    const opaque = {
+      data: new Uint8ClampedArray(width * height * 4).fill(255),
+      width,
+      height,
+    }
+    const ctx = new Proxy(base, {
+      get(target, prop, receiver) {
+        if (prop === 'getImageData') {
+          return (x: unknown, y: unknown, w: unknown, h: unknown) => {
+            ;(base as unknown as { calls: { op: string; args: unknown[] }[] }).calls.push({
+              op: 'getImageData',
+              args: [x, y, w, h],
+            })
+            return opaque
+          }
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    }) as typeof base
+    compositeFrame(ctx, doc, plan, new Map(), width, height, new Map())
+    const ops = (ctx as unknown as { calls: { op: string; args: unknown[] }[] }).calls
+    expect(ops.some((c) => c.op === 'getImageData')).toBe(true)
+    expect(ops.some((c) => c.op === 'set:globalCompositeOperation' && c.args[0] === 'copy')).toBe(
+      true,
+    )
+    // The consumed crop makes P transparent; at half opacity the committed
+    // result must keep half of the opaque lower pixel, not 0 or 255.
+    const draws = ops.filter((call) => call.op === 'drawImage')
+    const resultCanvas = draws[draws.length - 1]?.args[0] as HTMLCanvasElement | undefined
+    const resultCtx = (
+      resultCanvas as unknown as { __fakeCtx?: { calls: { op: string; args: unknown[] }[] } }
+    )?.__fakeCtx
+    const puts = resultCtx?.calls.filter((call) => call.op === 'putImageData') ?? []
+    const committed = puts[puts.length - 1]?.args[0] as ImageData | undefined
+    expect(committed?.data[3]).toBe(128)
+  })
+
+  it('never plans an adjustment for video decode', () => {
+    const { doc, track } = setup()
+    track.clips.push(createClip({ id: 'adj', adjustment: true, start: 0, duration: 4 }))
+    const plan = planVideoFrame(doc, 1)
+    expect(plan.draws[0].asset).toBeUndefined()
   })
 })

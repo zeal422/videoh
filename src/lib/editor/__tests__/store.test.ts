@@ -372,6 +372,30 @@ describe('transient gestures', () => {
     useEditorStore.getState().cancelTransient()
   })
 
+  it('applyTransientFromBase keeps the last valid frame when the next frame is refused', () => {
+    addTestClip()
+    const store = useEditorStore.getState()
+    const clipId = store.doc.project.tracks.flatMap((t) => t.clips)[0].id
+    const trackId = videoTrackId(store.doc)
+    const startNow = () =>
+      useEditorStore.getState().doc.project.tracks.flatMap((t) => t.clips)[0].start
+
+    store.beginTransient()
+    store.applyTransientFromBase({ type: 'moveClip', clipId, trackId, start: 3 })
+    expect(startNow()).toBe(3)
+    store.applyTransientFromBase({ type: 'moveClip', clipId, trackId, start: Number.NaN })
+    expect(startNow()).toBe(3)
+
+    store.applyTransientBatchFromBase([{ type: 'moveClip', clipId, trackId, start: 5 }])
+    expect(startNow()).toBe(5)
+    store.applyTransientBatchFromBase([
+      { type: 'moveClip', clipId, trackId, start: 6 },
+      { type: 'moveClip', clipId: 'missing', trackId, start: 1 },
+    ])
+    expect(startNow()).toBe(5)
+    store.cancelTransient()
+  })
+
   it('resetTransient restores the base without ending the gesture', () => {
     addTestClip()
     const store = useEditorStore.getState()
@@ -1671,7 +1695,14 @@ describe('sequence action history (0.34.0)', () => {
         tracks: [
           createTrack('video', 1, {
             id: 'st',
-            clips: [createClip({ id: 'sc', start: 0, duration: 2 })],
+            clips: [
+              createClip({
+                id: 'sc',
+                start: 0,
+                duration: 2,
+                markers: [{ id: 'marker_sc', time: 0 }],
+              }),
+            ],
           }),
         ],
       },
@@ -1739,7 +1770,14 @@ describe('sequence action history (0.34.0)', () => {
         tracks: [
           createTrack('video', 1, {
             id: 'st',
-            clips: [createClip({ id: 'sc', start: 0, duration: 2 })],
+            clips: [
+              createClip({
+                id: 'sc',
+                start: 0,
+                duration: 2,
+                markers: [{ id: 'marker_sc', time: 0 }],
+              }),
+            ],
           }),
         ],
       },

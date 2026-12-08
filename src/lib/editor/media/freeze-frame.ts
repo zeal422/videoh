@@ -120,9 +120,10 @@ export async function renderFreezeFrame(
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
-  // `alpha: false` flattens the still against the black frame background, so a
-  // lower source layer can never show through or blend with it again.
-  const ctx = canvas.getContext('2d', { alpha: false })
+  // The render surface keeps alpha so a lower adjustment's `copy` erase is
+  // preserved exactly as the preview shows it; the normal depth-0 drawFrame
+  // entry still fills the root black.
+  const ctx = canvas.getContext('2d', { alpha: true })
   if (!ctx) throw new FreezeFrameError('Could not create the frame surface')
   const tracks = activeTracks(doc, activeSequencePath)
 
@@ -135,6 +136,13 @@ export async function renderFreezeFrame(
     time,
     tracks,
     resolve: (clip, localTime) => {
+      // drawClipCore asks for a source only after its compound/shape/text
+      // branches. A source-less legacy bare clip reaches this resolver but
+      // draws nothing, so it must not create a request the loader will treat
+      // as a missing playable source. A real media id still records and fails
+      // below when its asset is missing or URL-less.
+      const mediaId = clip.mediaId
+      if (typeof mediaId !== 'string' || mediaId.trim().length === 0) return undefined
       requests.set(frameKey(clip, localTime), { clip, localTime })
       return undefined
     },
@@ -177,8 +185,18 @@ export async function renderFreezeFrame(
       },
     })
 
+    // Finish on an opaque black PNG canvas: any transparency left by a
+    // consumed crop reads black, matching the preview's black CSS backing.
+    const pngCanvas = document.createElement('canvas')
+    pngCanvas.width = width
+    pngCanvas.height = height
+    const pngCtx = pngCanvas.getContext('2d', { alpha: false })
+    if (!pngCtx) throw new FreezeFrameError('Could not create the PNG surface')
+    pngCtx.fillStyle = '#000000'
+    pngCtx.fillRect(0, 0, width, height)
+    pngCtx.drawImage(canvas, 0, 0)
     const blob = await new Promise<Blob | null>((resolve) => {
-      canvas.toBlob(resolve, 'image/png')
+      pngCanvas.toBlob(resolve, 'image/png')
     })
     if (!blob) throw new FreezeFrameError('The still image could not be encoded')
     return new File([blob], 'Freeze Frame.png', { type: 'image/png' })

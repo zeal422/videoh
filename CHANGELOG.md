@@ -5,6 +5,56 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.36.0] - 2026-12-07
+
+### Added
+
+- Adjustment layers: a video-lane clip kind that draws no picture and applies its color grade, LUT, opacity, blend mode, crop, and chroma key to the composite of the tracks below its own lane, inside the same sequence. Preview and export share the blend formula and the neutral/stack decisions.
+- `sequence.addAdjustmentLayer` adds the layer on a new top video track as one undoable batch. The clip is limited to opacity, grade, LUT, blend, crop, and chroma key; retime, transform, audio, markers, links, transitions, motion blur, and track matte are refused.
+- Project format v13 persists adjustment layers. v13 files cannot be opened by 0.35.0 or older; there is no downgrade.
+- A shared transition selector (`transitionPairAt`) and static test (`isMutualTransitionNeighbor`) replace the six duplicated transition callers. The audio schedule gains a terminal ramp, a switch set, and a restore set, and `scheduleValueAt` holds the initial gain before the first event.
+- The 80-step battery adds an adjustment-layer step that proves a LUT grades the lower composite.
+
+### Changed
+
+- Transition eligibility now uses one mutual static-neighbor rule: a non-active clip between two pictures stops them pairing, equal-start clips never transition, and a source-less or empty-text clip is not picture content. Offline and URL-less media keep their transition.
+- Monitor picking and snapping now use the strict `rendersPicture` predicate, so a source-less bare clip or an empty-text clip with a style is not picked or snapped to. Neither draws a picture, so the stricter target is intentional.
+- A completed pair's still-active outgoing clip keeps its terminal state under a newer live pair, and completed fallbacks rank by greatest span end.
+- Freeze Frame renders on an alpha-capable canvas with the normal black root, then composites the still onto an opaque black PNG canvas.
+- The Inspector shows an inactive-stored-transition note with a Remove button whenever the normal duration control is not rendered, including no-next, non-mutual, equal-start, and too-short cases. A stored transition shadowed by an earlier pair shows a muted note while staying editable.
+- The `addTransition` cap leaves the outgoing clip's mandatory `MIN_CLIP_DURATION` gap, and the Inspector slider uses the same helper.
+
+### Fixed
+
+- An adjustment trim drag that returns to its original edge restores the opacity and crop curves. Each transient adjustment trim frame is applied atomically from the pre-gesture base, so a refused frame keeps the last valid trim instead of falling back to the base.
+- The Inspector shadowed-transition note appears only while the selected pair's span covers the playhead. A stored transition whose span has ended is inactive, not shadowed by another pair.
+- `addSequence` no longer counts a track matte pointing outside the incoming sequence as surviving content, while a matte targeting a picture track above the clip still counts. `addClip` canonicalizes adjustment defaults. `addClip` and `addSequence` share hydration's stored-transition sanitizer, so unknown type, direction, and edge values, and a non-finite feather, are canonicalized, an over-max duration is clamped, and a missing or non-finite duration is refused.
+- Freeze Frame ignores a source-less bare clip when collecting source requests, so valid footage beneath it still freezes.
+- An adjustment placed at the exact timeline-cap position now survives save and reload; the placement helper refuses any start that leaves less than `MIN_CLIP_DURATION` inside the cap.
+- A renderer that reads an in-memory doc now treats a non-finite stored transition duration as no transition, so neither `getTransitionSpan` nor the export plan can emit NaN alpha. `clipHasMalformedMaterialKey` also treats own undefined `text`, `style`, and `sequenceId` values as absent, matching serialization's JSON drop.
+- A lower adjustment's `copy` can no longer be undone by a stale LUT scratch: `applyLut3d` clears its shared scratch before drawing a potentially transparent source.
+- The export always composites through an opaque black delivery matte, including a same-size export, so an adjustment's transparency never reaches the encoder.
+- A `getImageData` taint failure discards the adjustment pool so a later clean target can sample again.
+- `addSequence` validates effect containers before reading them, installs the cleaned clip so unresolvable track mattes do not survive only in memory, rejects duplicate marker ids inside one clip, and treats a keyframe map with only empty curves as no content. An adjustment's inferred tail extension no longer drops curve points past the new end, and opacity easing metadata is validated before install.
+- Compounding a lone adjustment is refused because it has no lower picture to grade. A compound selection must now include a selected picture on a lower lane whose span overlaps each adjustment; an unselected picture or a non-overlapping selection cannot satisfy it. An audio-only media occurrence no longer counts as visual content, and duplicating a sequence preserves a legacy source-less recovery clip.
+- `addSequence` separates invalid attached data from an empty recovery clip: `allowEmptyClips` can keep a truly source-less clip but cannot bypass duplicate markers or duplicate effect ids. The surviving-content predicate now ignores an out-of-range opacity that hydration would clamp back to the default, so `opacity: 2` alone is not content.
+- Adjustment easeOut validation inspects every tuple slot, rejecting sparse quads. Crop-only adjustments no longer make an empty frame Freeze Frame eligible, while the same adjustment over footage still counts. `rendersPicture` rejects resolved audio assets.
+- Preview and export now share one adjustment renderer. It chooses the canvas-only path before reading pixels and copies the target into scratch with `drawImage`; only the per-pixel path reads the full frame. This also removes the duplicated export pixel loop and stack.
+- `setSat` orders channels with direct comparisons instead of allocating and sorting an array per pixel for hue and saturation blends.
+- An `audioOnly` clip on a video lane is now consistently not picture material: `hasVisualContent`, `rendersPicture`, the preview compositor, the export plan, monitor picking, and Freeze Frame all exclude it. The plan now documents that draw and content decisions agree.
+- The shared adjustment renderer keeps the tainted-canvas skip with a one-pixel probe before the canvas-only path, so a tainted target still drops the adjustment and its pool without a full-frame read.
+- Preview and export use one `getOrCreateAdjustmentSurfaces` helper with the same document guard, resize, and creation-failure handling, while keeping their pools separate.
+- `addTransition` validates B's repositioned end against the timeline cap. A deeper existing overlap can move B right, so the previous implicit cap was not enough.
+- `addSequence` now rejects scalar text styles, markers without ids, effect entries without ids, and crop/clip keyframe curves hydration would drop. Duplicate marker and effect ids remain per-scope checks.
+- Freeze Frame skips a temperature/tint-only adjustment over an empty frame, matching the crop-only verdict; a LUT or an adjustment over real footage still counts.
+- The adjustment battery step registers its generated `.cube` file with the shared temp cleanup instead of leaving it behind.
+
+### Tests and docs
+
+- New `adjustment-layer.test.ts` covers the invariant, hydration preservation, malformed ghosts, placement, blend math, transition selection and suppression, trim/split curve windows, and the surviving-content predicate. The suite now runs 4,692 tests across 156 files; coverage is 98.95/98.52/98.96/99.41 with 124 residual branch arms.
+- Render, export, freeze, monitor, Inspector, Effect Controls, menu, and action tests cover the kind and the transition behavior change.
+- README, architecture, flows, structure, testing, deployment, design-system, roadmap, and the feature checklist are updated for v13 and the 80-step battery.
+
 ## [0.35.0] - 2026-12-05
 
 ### Added

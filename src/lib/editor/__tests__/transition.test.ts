@@ -4,10 +4,12 @@ import {
   featherGradient,
   getTransitionSpan,
   maxTransitionDuration,
+  sanitizeTransitionOut,
   transitionAlphas,
   transitionGeometry,
 } from '../transition'
-import { createClip } from '../factories'
+import { createClip, createTrack } from '../factories'
+import { MIN_CLIP_DURATION } from '../constants'
 
 describe('getTransitionSpan', () => {
   it('returns null without transitionOut', () => {
@@ -97,6 +99,72 @@ describe('getTransitionSpan', () => {
     const b = createClip({ id: 'b', start: 0, duration: 10 })
     expect(getTransitionSpan(a, b)).toEqual({ a, b, start: 2, end: 3, duration: 1 })
   })
+
+  it('returns null for a non-finite requested duration', () => {
+    const a = createClip({
+      id: 'a',
+      start: 0,
+      duration: 4,
+      transitionOut: { type: 'crossfade', duration: Number.NaN },
+    })
+    const b = createClip({ id: 'b', start: 2, duration: 4 })
+    expect(getTransitionSpan(a, b)).toBeNull()
+    // A renderer can read an in-memory doc that replaceDoc installed, so the
+    // alpha path must also stay finite rather than trusting command guards.
+    const track = createTrack('video', 1, { clips: [a, b] })
+    expect(crossfadeFactor(track, a, 3)).toBe(1)
+    a.transitionOut = { type: 'crossfade', duration: Infinity }
+    expect(getTransitionSpan(a, b)).toBeNull()
+    expect(crossfadeFactor(track, a, 3)).toBe(1)
+  })
+})
+
+describe('sanitizeTransitionOut', () => {
+  it('canonicalizes every stored field exactly as hydration installs it', () => {
+    expect(
+      sanitizeTransitionOut({
+        type: 'nonsense',
+        duration: 1,
+        direction: 'sideways',
+        edge: 'fuzzy',
+        feather: Number.NaN,
+      }),
+    ).toEqual({ type: 'crossfade', duration: 1, feather: 0.1 })
+    expect(
+      sanitizeTransitionOut({
+        type: 'wipe',
+        duration: 50,
+        direction: 'right',
+        edge: 'feathered',
+        feather: 99,
+      }),
+    ).toEqual({
+      type: 'wipe',
+      duration: 4,
+      direction: 'right',
+      edge: 'feathered',
+      feather: 0.5,
+    })
+    expect(sanitizeTransitionOut({ duration: 0.5 })).toEqual({
+      type: 'crossfade',
+      duration: 0.5,
+    })
+    expect(sanitizeTransitionOut({ type: 'dipToBlack', duration: 0.5, direction: 'up' })).toEqual({
+      type: 'dipToBlack',
+      duration: 0.5,
+      direction: 'up',
+    })
+  })
+
+  it('drops a non-object, missing, or invalid duration', () => {
+    expect(sanitizeTransitionOut(null)).toBeUndefined()
+    expect(sanitizeTransitionOut(5)).toBeUndefined()
+    expect(sanitizeTransitionOut({})).toBeUndefined()
+    expect(sanitizeTransitionOut({ duration: Number.NaN })).toBeUndefined()
+    expect(sanitizeTransitionOut({ duration: Infinity })).toBeUndefined()
+    expect(sanitizeTransitionOut({ duration: 0 })).toBeUndefined()
+    expect(sanitizeTransitionOut({ duration: -1 })).toBeUndefined()
+  })
 })
 
 describe('transitionAlphas', () => {
@@ -152,11 +220,16 @@ describe('transitionAlphas for dipToBlack', () => {
 })
 
 describe('maxTransitionDuration', () => {
-  it('is bounded by both durations and the available headroom to A.end', () => {
+  it('is bounded by both durations and leaves the outgoing minimum gap', () => {
     const a = createClip({ start: 0, duration: 4 })
     const b = createClip({ start: 4, duration: 2 })
-    expect(maxTransitionDuration(a, b, 4)).toBe(2)
-    expect(maxTransitionDuration(a, b, 1)).toBe(1)
+    expect(maxTransitionDuration(a, b)).toBe(2)
+  })
+
+  it('lets the outgoing gap cap an equal-duration pair', () => {
+    const a = createClip({ start: 0, duration: 2 })
+    const b = createClip({ start: 4, duration: 2 })
+    expect(maxTransitionDuration(a, b)).toBe(2 - MIN_CLIP_DURATION)
   })
 })
 

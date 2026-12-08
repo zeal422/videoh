@@ -197,11 +197,20 @@ export interface EditorState {
   beginTransient: (pointerId?: number) => number | null
   applyTransient: (command: EditorCommand) => void
   /**
+   * Applies a frame against the gesture's base and installs it only on
+   * success. A rejected frame leaves the last valid transient installed,
+   * unlike a reset followed by a swallowed apply. Adjustment trims use this
+   * because their curve windows are destructive.
+   */
+  applyTransientFromBase: (command: EditorCommand) => void
+  /**
    * Validates a whole command batch on a clone and installs it once. A later
    * refusal discards the clone, so a multi-clip frame never leaves a partial
    * edit behind. Gestures that shift several clips (ripple trim) use this.
    */
   applyTransientBatch: (commands: EditorCommand[]) => void
+  /** Batch form of `applyTransientFromBase`, for ripple adjustment trims. */
+  applyTransientBatchFromBase: (commands: EditorCommand[]) => void
   /**
    * Restores the live doc to the gesture's base without ending the gesture.
    * A no-op drag frame uses this, so returning to the origin cannot leave a
@@ -615,6 +624,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({ doc: applyCommands(doc, commands, COMMAND_OPTIONS) })
     } catch {
       // Mid-gesture frame invalid; the previous frame stays installed.
+    }
+  },
+
+  applyTransientFromBase: (command) => {
+    const base = gesture.base
+    if (!base) return
+    try {
+      set({ doc: applyCommand(base, command, COMMAND_OPTIONS) })
+    } catch {
+      // Mid-gesture frame invalid; keep the last valid transient installed.
+    }
+  },
+
+  applyTransientBatchFromBase: (commands) => {
+    const base = gesture.base
+    if (!base) return
+    try {
+      set({ doc: applyCommands(base, commands, COMMAND_OPTIONS) })
+    } catch {
+      // Mid-gesture frame invalid; keep the last valid transient installed.
     }
   },
 

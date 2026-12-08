@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { applyCommands } from '../commands'
 import { MAX_TIMELINE_SECONDS, MIN_CLIP_DURATION } from '../constants'
 import {
   createClip,
@@ -316,6 +317,35 @@ describe('planSequenceDuplicate', () => {
     expect(planSequenceDuplicate(doc, 'src', undefined, MAX_TIMELINE_SECONDS)).toEqual({
       error: 'Container end is past the timeline limit',
     })
+  })
+
+  it('duplicates a sequence with a source-less recovery clip', () => {
+    const doc = createDoc()
+    doc.project.sequences = [
+      sequence('src', 'Source', [
+        createTrack('video', 1, {
+          id: 'src_track',
+          clips: [
+            createClip({ id: 'valid', mediaId: 'm1', start: 0, duration: 2 }),
+            createClip({ id: 'recovered_empty', start: 2, duration: 2 }),
+          ],
+        }),
+      ]),
+    ]
+    const plan = planSequenceDuplicate(doc, 'src', undefined, 0)
+    if ('error' in plan) throw new Error(plan.error)
+    const next = applyCommands(doc, plan.commands)
+    const clone = next.project.sequences!.find((entry) => entry.id === plan.sequence.id)!
+    const clips = clone.tracks[0]!.clips
+    expect(clips).toHaveLength(2)
+    expect(clips.map((clip) => [clip.start, clip.duration])).toEqual([
+      [0, 2],
+      [2, 2],
+    ])
+    expect(clips.some((clip) => clip.id === 'recovered_empty')).toBe(false)
+    const recovered = clips.find((clip) => clip.start === 2)!
+    expect(recovered.mediaId).toBeUndefined()
+    expect(recovered.text).toBeUndefined()
   })
 
   it('preserves track gain and pan in the duplicated sequence', () => {

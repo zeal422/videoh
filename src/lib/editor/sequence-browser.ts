@@ -230,7 +230,9 @@ export function planSequenceDuplicate(
     sequence,
     container,
     commands: [
-      { type: 'addSequence', sequence },
+      // A duplicated sequence must preserve legacy source-less recovery clips
+      // hydration kept; only duplicate/recovery handoffs set this.
+      { type: 'addSequence', sequence, allowEmptyClips: true },
       { type: 'addClip', trackId: videoLane.id, clip: container },
     ],
   }

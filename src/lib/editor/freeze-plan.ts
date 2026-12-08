@@ -10,7 +10,15 @@
 
 import { FREEZE_FRAME_DURATION } from './constants'
 import type { EditorCommand } from './commands'
-import { activeSequenceId, createClip, findSequence, sequenceTracks, uid } from './factories'
+import {
+  activeSequenceId,
+  createClip,
+  findSequence,
+  hasVisualContent,
+  sequenceTracks,
+  uid,
+} from './factories'
+import { adjustmentIsNeutral, adjustmentStackEntries } from './clip-invariants'
 import { animatedValue } from './keyframes'
 import type { Clip, Doc, MediaAsset, Track } from './types'
 
@@ -36,6 +44,22 @@ export function hasVisibleFrame(
       // The compositor skips a clip whose evaluated opacity is zero, so a
       // fully transparent clip draws nothing and cannot justify a still.
       if (animatedValue(clip, 'opacity', time - clip.start) <= 0) continue
+      if (clip.adjustment === true) {
+        const local = time - clip.start
+        if (adjustmentIsNeutral(clip, local)) continue
+        const effects = adjustmentStackEntries(clip)
+        const cannotCreate =
+          clip.lutId === undefined &&
+          (clip.blendMode ?? 'normal') === 'normal' &&
+          effects.every((entry) => entry.type === 'crop')
+        // A crop only masks the lower composite, and the temperature/tint
+        // matrix is multiplicative, so black stays black. With no picture
+        // beneath it there is nothing to freeze, so keep looking. A LUT can
+        // map black to another color and therefore still counts.
+        if (cannotCreate) continue
+        return true
+      }
+      if (!hasVisualContent(doc, clip)) continue
       if (clip.sequenceId) {
         const sequence = findSequence(doc, clip.sequenceId)
         if (sequence && hasVisibleFrame(doc, sequence.tracks, time - clip.start, depth + 1)) {
@@ -65,6 +89,7 @@ export function hasOfflineVisibleFrame(
       // offline source that draws nothing cannot block a still of the footage
       // beneath it.
       if (animatedValue(clip, 'opacity', time - clip.start) <= 0) continue
+      if (clip.adjustment === true) continue
       if (clip.sequenceId) {
         const sequence = findSequence(doc, clip.sequenceId)
         if (
@@ -78,6 +103,9 @@ export function hasOfflineVisibleFrame(
       // Text draws from its own style and a shape from its own geometry, not
       // from a media asset.
       if (clip.text !== undefined || clip.shape !== undefined) continue
+      // A source-less legacy clip draws nothing, so it cannot make the frame
+      // offline. `hasVisibleFrame` already skips it through hasVisualContent.
+      if (typeof clip.mediaId !== 'string' || clip.mediaId.trim().length === 0) continue
       const asset = doc.media.find((candidate) => candidate.id === clip.mediaId)
       if (!asset || asset.missing || !asset.url || !asset.file) return true
     }

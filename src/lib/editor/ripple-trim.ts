@@ -20,6 +20,7 @@ import { applyCommand, type EditorCommand } from './commands'
 import { trimRooms } from './clip-gesture'
 import { MIN_CLIP_DURATION } from './constants'
 import { activeTracks, findMedia } from './factories'
+import { isMutualTransitionNeighbor } from './transition'
 import { firstLockedTrackForClips, lockedTrackForClip, trackLockMessage } from './tracks'
 import type { Clip, Doc, Track } from './types'
 
@@ -58,6 +59,9 @@ function clipOnTrack(
 }
 
 function displayName(doc: Doc, clip: Clip): string {
+  if (clip.adjustment === true) return 'Adjustment'
+  if (clip.shape) return 'Shape'
+  if (clip.sequenceId) return 'Compound clip'
   const asset = findMedia(doc, clip.mediaId)
   if (asset) return asset.name
   if (clip.text !== undefined) return clip.text || 'text clip'
@@ -97,7 +101,7 @@ export function planRippleShift(args: {
     // the overlap and the transition span are unchanged. Any other overlap,
     // or a second clip inside the same span, refuses.
     const extraOverlaps = later.slice(1).some((candidate) => candidate.start < oldEnd - EPS)
-    if (!clip.transitionOut || extraOverlaps) {
+    if (!clip.transitionOut || extraOverlaps || !isMutualTransitionNeighbor(track, clip, first)) {
       return refused(`The trim would overlap "${displayName(args.doc, first)}"`)
     }
   }

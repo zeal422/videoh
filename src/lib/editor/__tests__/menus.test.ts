@@ -202,6 +202,10 @@ describe('menu structure (Premiere Pro–style)', () => {
     expect(itemOf('Sequence', 'sequence.addVideoTrack').action).toBe('sequence.addVideoTrack')
     expect(itemOf('Sequence', 'sequence.addAudioTrack').action).toBe('sequence.addAudioTrack')
     expect(itemOf('Sequence', 'sequence.addTextTrack').action).toBe('sequence.addTextTrack')
+    expect(itemOf('Sequence', 'sequence.addAdjustmentLayer').action).toBe(
+      'sequence.addAdjustmentLayer',
+    )
+    expect(itemOf('Sequence', 'sequence.addAdjustmentLayer').label).toBe('Add Adjustment Layer')
     expect(itemOf('Sequence', 'sequence.generateCaptions').action).toBe('sequence.generateCaptions')
     expect(itemOf('Sequence', 'sequence.markIn').shortcut).toBe('Shift+I')
     expect(itemOf('Sequence', 'sequence.markOut').shortcut).toBe('Shift+O')

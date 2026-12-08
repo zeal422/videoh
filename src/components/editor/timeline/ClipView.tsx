@@ -798,6 +798,20 @@ export function ClipView({
       }
     }
 
+    // Adjustment curve windows are destructive: a transient tail/head trim
+    // truncates keys on the live doc, so the next frame must start from the
+    // pre-gesture base to restore keys when the drag returns. The from-base
+    // store apply installs the result only on success, so a refused frame
+    // leaves the last valid trim and its curves installed.
+    const applyTrim = (command: EditorCommand) => {
+      if (g.orig.adjustment === true) store.applyTransientFromBase(command)
+      else store.applyTransient(command)
+    }
+    const applyTrimBatch = (commands: EditorCommand[]) => {
+      if (g.orig.adjustment === true) store.applyTransientBatchFromBase(commands)
+      else store.applyTransientBatch(commands)
+    }
+
     if (g.mode === 'trim-start') {
       // Pure decision in clip-gesture.ts; this is the dispatch. The rooms are
       // mirrored for a reversed clip, whose head shows the span's HIGH source end
@@ -841,22 +855,19 @@ export function ClipView({
           }
           return
         }
-        if (plan.status === 'ok') store.applyTransientBatch(plan.commands)
-        else store.resetTransient()
+        if (plan.status === 'ok') {
+          applyTrimBatch(plan.commands)
+        } else store.resetTransient()
         return
       }
-      try {
-        store.applyTransient({
-          type: 'trimClip',
-          clipId: clip.id,
-          start: d.start,
-          inPoint: d.inPoint,
-          duration: d.duration,
-          edge: 'head',
-        })
-      } catch {
-        // transient clamp violation — ignore
-      }
+      applyTrim({
+        type: 'trimClip',
+        clipId: clip.id,
+        start: d.start,
+        inPoint: d.inPoint,
+        duration: d.duration,
+        edge: 'head',
+      })
       return
     }
 
@@ -900,22 +911,19 @@ export function ClipView({
         }
         return
       }
-      if (plan.status === 'ok') store.applyTransientBatch(plan.commands)
-      else store.resetTransient()
+      if (plan.status === 'ok') {
+        applyTrimBatch(plan.commands)
+      } else store.resetTransient()
       return
     }
-    try {
-      store.applyTransient({
-        type: 'trimClip',
-        clipId: clip.id,
-        start: clip.start,
-        inPoint: clip.inPoint,
-        duration: d.duration,
-        edge: 'tail',
-      })
-    } catch {
-      // ignore
-    }
+    applyTrim({
+      type: 'trimClip',
+      clipId: clip.id,
+      start: clip.start,
+      inPoint: clip.inPoint,
+      duration: d.duration,
+      edge: 'tail',
+    })
   }
 
   // Unmounting does NOT end a drag: a lane change remounts this component with
@@ -1179,6 +1187,7 @@ export function ClipView({
     clip.text !== undefined,
     clip.audioOnly,
     clip.shape !== undefined,
+    clip.adjustment === true,
   )
   const prevTransition = clip.transitionOut
   const clipboardHasContent = hasClipboardContent()
@@ -1205,7 +1214,13 @@ export function ClipView({
           data-testid={`clip-${clip.id}`}
           data-in-point={clip.inPoint}
           role="button"
-          aria-label={`Clip ${clip.text ?? asset?.name ?? (clip.shape ? shapeKindLabel(clip.shape.kind) : 'text')} from ${clip.start.toFixed(2)} to ${(clip.start + clip.duration).toFixed(2)} seconds`}
+          aria-label={`Clip ${
+            clip.adjustment === true
+              ? 'Adjustment'
+              : (clip.text ??
+                asset?.name ??
+                (clip.shape ? shapeKindLabel(clip.shape.kind) : 'text'))
+          } from ${clip.start.toFixed(2)} to ${(clip.start + clip.duration).toFixed(2)} seconds`}
           tabIndex={0}
           className={cn(
             'absolute inset-y-1 select-none overflow-hidden rounded-md border text-[11px] shadow-sm transition-colors',
@@ -1322,7 +1337,9 @@ export function ClipView({
 
           {/* label */}
           <div className="pointer-events-none absolute inset-x-1 top-0.5 flex items-center gap-1 truncate font-medium text-white/95 drop-shadow">
-            {clip.sequenceId ? (
+            {clip.adjustment === true ? (
+              <span className="truncate">ADJUSTMENT</span>
+            ) : clip.sequenceId ? (
               <span className="truncate">{compoundSequence?.name ?? 'Compound Clip'}</span>
             ) : clip.text !== undefined ? (
               <span className="truncate">{clip.text || '(empty text)'}</span>
@@ -1536,7 +1553,9 @@ export function paletteFor(
   isText: boolean,
   audioOnly = false,
   isShape = false,
+  isAdjustment = false,
 ) {
+  if (isAdjustment) return { body: 'border-slate-400/50 bg-slate-700/80' }
   if (isText) return { body: 'border-violet-400/40 bg-violet-800/70' }
   if (isShape) return { body: 'border-sky-400/40 bg-sky-900/70' }
   if (!asset) return { body: 'border-red-500/50 bg-red-950/50' }
