@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { MixerPanel } from '@/components/editor/MixerPanel'
 import { installBrowserMocks, type MockHarness } from './mocks/browser-mocks'
-import { createDoc } from '../factories'
+import { createClip, createDoc, createTrack } from '../factories'
 import { playbackRef, type PlaybackController } from '../playback/engine-ref'
 import type { MixerLevels } from '../playback/core'
-import { useEditorStore } from '../store'
+import { isTransientActive, useEditorStore } from '../store'
 
 let h: MockHarness
 const initialStore = useEditorStore.getInitialState()
@@ -177,6 +177,157 @@ describe('MixerPanel (0.35.0)', () => {
     render(<MixerPanel />)
     await pump()
     expect(screen.getByTestId('mixer-status')).toHaveTextContent('Open Preview to use meters')
+  })
+
+  it('expands the collapsible FX row and toggles track effects', async () => {
+    const doc = createDoc()
+    useEditorStore.setState({ doc })
+    mockController(levels())
+    render(<MixerPanel />)
+    await pump()
+    const id = AUDIO_ID()
+    expect(screen.queryByTestId(`mixer-fx-${id}`)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId(`mixer-fx-toggle-${id}`))
+    expect(screen.getByTestId(`mixer-fx-${id}`)).toBeInTheDocument()
+    expect(screen.getByRole('slider', { name: 'A1 low EQ' })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId(`mixer-compressor-${id}`))
+    await waitFor(() =>
+      expect(
+        useEditorStore.getState().doc.project.tracks.find((track) => track.id === id)?.compressor,
+      ).toBe(true),
+    )
+    fireEvent.click(screen.getByTestId(`mixer-denoise-${id}`))
+    await waitFor(() => {
+      const updated = useEditorStore.getState().doc.project.tracks.find((track) => track.id === id)
+      expect(updated?.denoise).toBe(true)
+      // Toggling Denoise must not clear the compressor clicked just before it.
+      expect(updated?.compressor).toBe(true)
+    })
+    expect(screen.getByTestId(`mixer-fx-active-${id}`)).toBeInTheDocument()
+  })
+
+  it('commits a keyboard EQ step once with the new band and keeps the other bands', async () => {
+    const doc = createDoc()
+    const track = doc.project.tracks.find((candidate) => candidate.kind === 'audio')!
+    track.eq = { low: 0, mid: 3, high: 0 }
+    useEditorStore.setState({ doc })
+    mockController(levels())
+    render(<MixerPanel />)
+    await pump()
+    const id = AUDIO_ID()
+    fireEvent.click(screen.getByTestId(`mixer-fx-toggle-${id}`))
+    fireEvent.keyDown(screen.getByRole('slider', { name: 'A1 low EQ' }), {
+      key: 'ArrowRight',
+    })
+    await waitFor(() => {
+      const updated = useEditorStore
+        .getState()
+        .doc.project.tracks.find((candidate) => candidate.id === id)
+      expect(updated?.eq).toEqual({ low: 0.5, mid: 3, high: 0 })
+    })
+    // One keyboard step is one history entry, and it leaves no open gesture.
+    expect(isTransientActive()).toBe(false)
+    expect(useEditorStore.getState().past).toHaveLength(1)
+    act(() => useEditorStore.getState().undo())
+    const restored = useEditorStore
+      .getState()
+      .doc.project.tracks.find((candidate) => candidate.id === id)
+    expect(restored?.eq).toEqual({ low: 0, mid: 3, high: 0 })
+  })
+
+  it('does not reintroduce an undone band on a later keyboard step', async () => {
+    const doc = createDoc()
+    const track = doc.project.tracks.find((candidate) => candidate.kind === 'audio')!
+    track.eq = { low: 0, mid: 3, high: 0 }
+    useEditorStore.setState({ doc })
+    mockController(levels())
+    render(<MixerPanel />)
+    await pump()
+    const id = AUDIO_ID()
+    fireEvent.click(screen.getByTestId(`mixer-fx-toggle-${id}`))
+    const midSlider = screen.getByRole('slider', { name: 'A1 mid EQ' })
+    fireEvent.keyDown(midSlider, { key: 'ArrowRight' })
+    fireEvent.keyDown(midSlider, { key: 'ArrowRight' })
+    await waitFor(() => {
+      const updated = useEditorStore
+        .getState()
+        .doc.project.tracks.find((candidate) => candidate.id === id)
+      expect(updated?.eq).toEqual({ low: 0, mid: 4, high: 0 })
+    })
+    act(() => useEditorStore.getState().undo())
+    const restored = useEditorStore
+      .getState()
+      .doc.project.tracks.find((candidate) => candidate.id === id)
+    expect(restored?.eq).toEqual({ low: 0, mid: 3.5, high: 0 })
+
+    // One step after the undo must read the installed 3.5, not a cached 4.
+    fireEvent.keyDown(screen.getByRole('slider', { name: 'A1 low EQ' }), {
+      key: 'ArrowRight',
+    })
+    await waitFor(() => {
+      const updated = useEditorStore
+        .getState()
+        .doc.project.tracks.find((candidate) => candidate.id === id)
+      expect(updated?.eq).toEqual({ low: 0.5, mid: 3.5, high: 0 })
+    })
+    expect(isTransientActive()).toBe(false)
+    // Two mid steps plus the low step, minus the undone mid step.
+    expect(useEditorStore.getState().past).toHaveLength(2)
+  })
+
+  it('commits a nested sequence EQ drag against the live nested track', async () => {
+    const doc = createDoc()
+    const nested = createTrack('audio', 1, {
+      id: 'nested-audio',
+      name: 'A9',
+      eq: { low: 0, mid: 3, high: 0 },
+    })
+    doc.project.sequences = [{ id: 'seq-nested', name: 'Nested', tracks: [nested] }]
+    // The sequence must stay reachable or the store prunes it after the edit.
+    doc.project.tracks[0]!.clips.push(
+      createClip({ id: 'compound', start: 0, duration: 2, sequenceId: 'seq-nested' }),
+    )
+    useEditorStore.setState({ doc, activeSequencePath: ['seq-nested'] })
+    mockController(levels())
+    render(<MixerPanel />)
+    await pump()
+    fireEvent.click(screen.getByTestId('mixer-fx-toggle-nested-audio'))
+    const thumb = screen.getByRole('slider', { name: 'A9 low EQ' })
+    const trackElement = thumb.parentElement!
+    const root = trackElement.parentElement!
+    Object.defineProperty(root, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ left: 0, top: 0, width: 100, height: 20, right: 100, bottom: 20 }),
+    })
+    Object.defineProperty(thumb, 'setPointerCapture', { configurable: true, value: () => {} })
+    Object.defineProperty(thumb, 'releasePointerCapture', { configurable: true, value: () => {} })
+    Object.defineProperty(thumb, 'hasPointerCapture', { configurable: true, value: () => true })
+    fireEvent.pointerDown(thumb, { pointerId: 1, clientX: 50, clientY: 10 })
+    fireEvent.pointerMove(thumb, { pointerId: 1, clientX: 80, clientY: 10 })
+    fireEvent.pointerUp(thumb, { pointerId: 1, clientX: 80, clientY: 10 })
+    await waitFor(() => {
+      const updated = useEditorStore
+        .getState()
+        .doc.project.sequences?.find((sequence) => sequence.id === 'seq-nested')
+        ?.tracks.find((candidate) => candidate.id === 'nested-audio')
+      expect(updated?.eq?.mid).toBe(3)
+      expect(updated?.eq?.high).toBe(0)
+      expect(updated?.eq?.low).not.toBe(0)
+    })
+    expect(isTransientActive()).toBe(false)
+  })
+
+  it('shows the collapsed active dot when a track already carries effects', async () => {
+    const doc = createDoc()
+    const track = doc.project.tracks.find((candidate) => candidate.kind === 'audio')!
+    track.eq = { low: 6, mid: 0, high: 0 }
+    useEditorStore.setState({ doc })
+    mockController(levels())
+    render(<MixerPanel />)
+    await pump()
+    expect(screen.getByTestId(`mixer-fx-active-${track.id}`)).toBeInTheDocument()
+    // The dot reports effects while the row stays collapsed.
+    expect(screen.queryByTestId(`mixer-fx-${track.id}`)).not.toBeInTheDocument()
   })
 
   it('writes meter readouts without store updates', async () => {

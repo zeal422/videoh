@@ -91,7 +91,7 @@ describe('serializeDoc', () => {
     // Pin the WIRE value, not the constant serializeDoc itself stamps: the
     // round-trip contract is "this text is version 13", and a literal here
     // notices a silent constant change instead of restating it.
-    expect(json.version).toBe(13)
+    expect(json.version).toBe(14)
     expect(json.project.tracks[0].clips[0].transitionOut).toEqual({
       type: 'crossfade',
       duration: 0.5,
@@ -749,6 +749,33 @@ describe('marker serialization (0.5.5)', () => {
     ])
   })
 
+  it('loads a v13 file with project and clip markers', () => {
+    const v13 = {
+      version: 13,
+      project: {
+        tracks: [
+          {
+            kind: 'video',
+            clips: [
+              {
+                id: 'c1',
+                start: 0,
+                duration: 1,
+                inPoint: 0,
+                markers: [{ id: 'clip_marker', time: 0.5 }],
+              },
+            ],
+          },
+        ],
+        markers: [{ id: 'sequence_marker', time: 1 }],
+      },
+    }
+    const { doc } = deserializeDoc(v13)
+    expect(doc.project.markers).toEqual([{ id: 'sequence_marker', time: 1 }])
+    expect(doc.project.tracks[0].clips[0].markers).toEqual([{ id: 'clip_marker', time: 0.5 }])
+    expect(doc.project.documentId).toEqual(expect.any(String))
+  })
+
   it('loads v1 files with no markers attached', () => {
     const v1 = {
       version: 1,
@@ -864,7 +891,7 @@ describe('marker serialization (0.5.5)', () => {
       },
     ]
     const json = serializeDoc(doc)
-    expect(json.version).toBe(13)
+    expect(json.version).toBe(14)
     expect(json.project.textPresets).toEqual(doc.project.textPresets)
     const back = deserializeDoc(json)
     expect(back.doc.project.textPresets).toEqual(doc.project.textPresets)
@@ -939,7 +966,7 @@ describe('marker serialization (0.5.5)', () => {
     doc.project.luts = [lut]
     doc.project.tracks[0].clips[0].lutId = 'lut_fixed'
     const json = serializeDoc(doc)
-    expect(json.version).toBe(13)
+    expect(json.version).toBe(14)
     expect(json.project.luts).toEqual([lut])
     const back = deserializeDoc(json)
     expect(back.doc.project.luts).toEqual([lut])
@@ -1344,7 +1371,7 @@ describe('effects serialization (0.8.6)', () => {
     doc.project.tracks[1].clips[0].blendMode = 'multiply'
     doc.project.tracks[1].visible = false
     const json = serializeDoc(doc)
-    expect(json.version).toBe(13)
+    expect(json.version).toBe(14)
     const { doc: loaded } = deserializeDoc(JSON.parse(JSON.stringify(json)))
     expect(loaded.project.tracks[1].clips[0].effects).toEqual([
       { id: 'fx_crop', type: 'crop', left: 10, right: 0, top: 0, bottom: 0, feather: 5 },
@@ -1448,7 +1475,7 @@ describe('track solo and lock serialization (0.14.0)', () => {
 
   it('round-trips solo and locked at v9', () => {
     const json = serializeDoc(flagsDoc())
-    expect(json.version).toBe(13)
+    expect(json.version).toBe(14)
     const { doc } = deserializeDoc(JSON.parse(JSON.stringify(json)))
     expect(doc.project.tracks[0].locked).toBe(true)
     expect(doc.project.tracks[0].solo).toBeUndefined()
@@ -1508,7 +1535,7 @@ describe('media content hash serialization (0.23.0)', () => {
     const doc = makeDoc()
     doc.media[0].contentHash = HASH
     const wire = serializeDoc(doc)
-    expect(wire.version).toBe(13)
+    expect(wire.version).toBe(14)
     expect(wire.media[0].contentHash).toBe(HASH)
     const { doc: restored } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(restored.media[0].contentHash).toBe(HASH)
@@ -1597,7 +1624,7 @@ describe('fonts and shapes at schema v7 (0.25.0)', () => {
   it('writes version 13 and round-trips a project font and a shape clip', () => {
     const doc = docWithFontAndShape()
     const wire = serializeDoc(doc)
-    expect(wire.version).toBe(13)
+    expect(wire.version).toBe(14)
     expect(wire.project.fonts).toEqual([font()])
     const { doc: loaded } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(loaded.project.fonts).toEqual([font()])
@@ -1768,7 +1795,7 @@ describe('track groups and brand kit at the current schema (0.26.0 features)', (
 
   it('round-trips a two-track group and a brand kit at v9', () => {
     const wire = serializeDoc(v8Doc())
-    expect(wire.version).toBe(13)
+    expect(wire.version).toBe(14)
     const { doc } = deserializeDoc(JSON.parse(JSON.stringify(wire)))
     expect(doc.project.trackGroups).toEqual([{ id: 'grp_pair', name: 'Pair' }])
     expect(doc.project.tracks.map((track) => track.groupId)).toEqual(['grp_pair', 'grp_pair'])
@@ -2867,7 +2894,7 @@ describe('root sequence range (0.33.0)', () => {
     doc.project.sequenceIn = 2
     doc.project.sequenceOut = 8
     const json = serializeDoc(doc)
-    expect(json.version).toBe(13)
+    expect(json.version).toBe(14)
     expect(json.project).toMatchObject({ sequenceIn: 2, sequenceOut: 8 })
     const loaded = deserializeDoc(JSON.parse(JSON.stringify(json))).doc
     expect(loaded.project.sequenceIn).toBe(2)
@@ -2951,7 +2978,7 @@ describe('media folders and favorites (0.34.0)', () => {
 
   it('writes valid folder ids and true favorites, dropping the rest', () => {
     const json = serializeDoc(organizationDoc())
-    expect(json.version).toBe(13)
+    expect(json.version).toBe(14)
     expect(json.project.mediaFolders).toEqual([{ id: 'f1', name: 'Interviews' }])
     expect(json.media[0]).toMatchObject({ folderId: 'f1', favorite: true })
     expect(json.media[1]).not.toHaveProperty('folderId')
@@ -3058,7 +3085,7 @@ describe('track mix serialization (0.35.0)', () => {
     video.gain = 0.75
     video.pan = 0.5
     const wire = serializeDoc(doc)
-    expect(wire.version).toBe(13)
+    expect(wire.version).toBe(14)
     const loaded = deserializeDoc(JSON.parse(JSON.stringify(wire))).doc
     const loadedAudio = loaded.project.tracks.find((track) => track.kind === 'audio')!
     const loadedVideo = loaded.project.tracks.find((track) => track.kind === 'video')!
@@ -3096,5 +3123,44 @@ describe('track mix serialization (0.35.0)', () => {
     expect(loaded.project.tracks.find((track) => track.kind === 'audio')!.pan).toBeUndefined()
     expect(loaded.project.tracks.find((track) => track.kind === 'video')!.gain).toBeUndefined()
     expect(loaded.project.tracks.find((track) => track.kind === 'video')!.pan).toBeUndefined()
+  })
+})
+
+describe('durable document identity (0.37.0)', () => {
+  it('round-trips documentId and regenerates it for an older file', () => {
+    const doc = createDoc()
+    expect(typeof doc.project.documentId).toBe('string')
+    expect(doc.project.documentId?.length).toBeGreaterThan(0)
+    const wire = JSON.parse(JSON.stringify(serializeDoc(doc))) as {
+      project: Record<string, unknown>
+    }
+    const back = parseSerializedDoc(JSON.stringify(wire)).doc
+    expect(back.project.documentId).toBe(doc.project.documentId)
+    delete wire.project.documentId
+    const legacy = parseSerializedDoc(JSON.stringify(wire)).doc
+    expect(legacy.project.documentId?.length).toBeGreaterThan(0)
+    expect(legacy.project.documentId).not.toBe(doc.project.documentId)
+    for (const hostile of ['   ', 'x'.repeat(161), 'bad\u0000id']) {
+      wire.project.documentId = hostile
+      const parsed = parseSerializedDoc(JSON.stringify(wire)).doc
+      expect(parsed.project.documentId?.length).toBeGreaterThan(0)
+      expect(parsed.project.documentId).not.toBe(hostile)
+    }
+  })
+
+  it('keeps a stable legacy identity across reopens of the unchanged file', () => {
+    const doc = createDoc()
+    delete doc.project.documentId
+    const text = JSON.stringify(serializeDoc(doc))
+    const first = parseSerializedDoc(text).doc
+    const second = parseSerializedDoc(text).doc
+    expect(first.project.documentId).toMatch(/^doc_legacy_/)
+    expect(second.project.documentId).toBe(first.project.documentId)
+
+    const other = createDoc()
+    delete other.project.documentId
+    other.project.name = 'Other legacy file'
+    const third = parseSerializedDoc(JSON.stringify(serializeDoc(other))).doc
+    expect(third.project.documentId).not.toBe(first.project.documentId)
   })
 })

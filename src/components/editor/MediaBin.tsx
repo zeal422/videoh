@@ -34,6 +34,8 @@ import { ProjectItemsPanel } from '@/components/editor/ProjectItemsPanel'
 import { SequenceBrowser } from '@/components/editor/SequenceBrowser'
 import { CaptionsPanel } from '@/components/editor/CaptionsPanel'
 import { MixerPanel } from '@/components/editor/MixerPanel'
+import { HistoryPanel } from '@/components/editor/HistoryPanel'
+import { MarkerListPanel } from '@/components/editor/MarkerListPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { StorageDialog } from '@/components/editor/StorageDialog'
@@ -215,6 +217,8 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
   const projectTabRef = useRef<HTMLButtonElement>(null)
   const captionsTabRef = useRef<HTMLButtonElement>(null)
   const mixerTabRef = useRef<HTMLButtonElement>(null)
+  const historyTabRef = useRef<HTMLButtonElement>(null)
+  const markersTabRef = useRef<HTMLButtonElement>(null)
   const libraryTab = useWorkspaceStore((s) => s.libraryTab)
   const setLibraryTab = useWorkspaceStore((s) => s.setLibraryTab)
 
@@ -226,7 +230,11 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
           ? projectTabRef
           : next === 'captions'
             ? captionsTabRef
-            : mixerTabRef
+            : next === 'mixer'
+              ? mixerTabRef
+              : next === 'history'
+                ? historyTabRef
+                : markersTabRef
     ref.current?.focus()
   }
 
@@ -240,12 +248,12 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
   const onTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Home') {
       e.preventDefault()
-      activateTab('media', true)
+      activateTab(LIBRARY_TABS[0]!, true)
       return
     }
     if (e.key === 'End') {
       e.preventDefault()
-      activateTab('mixer', true)
+      activateTab(LIBRARY_TABS[LIBRARY_TABS.length - 1]!, true)
       return
     }
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
@@ -337,6 +345,36 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
           onClick={() => activateTab('mixer')}
         >
           Mixer
+        </Button>
+        <Button
+          ref={historyTabRef}
+          type="button"
+          role="tab"
+          id="media-bin-tab-history"
+          aria-selected={libraryTab === 'history'}
+          aria-controls="media-bin-panel-history"
+          tabIndex={libraryTab === 'history' ? 0 : -1}
+          size="sm"
+          variant={libraryTab === 'history' ? 'secondary' : 'ghost'}
+          className="h-7 shrink-0 px-2 text-xs"
+          onClick={() => activateTab('history')}
+        >
+          History
+        </Button>
+        <Button
+          ref={markersTabRef}
+          type="button"
+          role="tab"
+          id="media-bin-tab-markers"
+          aria-selected={libraryTab === 'markers'}
+          aria-controls="media-bin-panel-markers"
+          tabIndex={libraryTab === 'markers' ? 0 : -1}
+          size="sm"
+          variant={libraryTab === 'markers' ? 'secondary' : 'ghost'}
+          className="h-7 shrink-0 px-2 text-xs"
+          onClick={() => activateTab('markers')}
+        >
+          Markers
         </Button>
       </div>
 
@@ -648,6 +686,26 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
         className={cn('min-h-0 flex-1 flex-col', libraryTab === 'mixer' ? 'flex' : 'hidden')}
       >
         {libraryTab === 'mixer' ? <MixerPanel /> : null}
+      </div>
+
+      <div
+        role="tabpanel"
+        id="media-bin-panel-history"
+        aria-labelledby="media-bin-tab-history"
+        hidden={libraryTab !== 'history'}
+        className={cn('min-h-0 flex-1 flex-col', libraryTab === 'history' ? 'flex' : 'hidden')}
+      >
+        <HistoryPanel />
+      </div>
+
+      <div
+        role="tabpanel"
+        id="media-bin-panel-markers"
+        aria-labelledby="media-bin-tab-markers"
+        hidden={libraryTab !== 'markers'}
+        className={cn('min-h-0 flex-1 flex-col', libraryTab === 'markers' ? 'flex' : 'hidden')}
+      >
+        <MarkerListPanel />
       </div>
     </aside>
   )

@@ -168,6 +168,7 @@ function displayedInterpolation(k: Keyframe | undefined): KeyframeInterpolation 
 export function EffectControlsPanel({ clip, trackKind }: { clip: Clip; trackKind: string }) {
   const doc = useEditorStore((s) => s.doc)
   const playhead = useEditorStore((s) => s.playhead)
+  const projectEpoch = useEditorStore((s) => s.projectEpoch)
   const asset = findMedia(doc, clip.mediaId)
   const isText = clip.text !== undefined && trackKind === 'text'
   const isAdjustment = clip.adjustment === true
@@ -194,7 +195,7 @@ export function EffectControlsPanel({ clip, trackKind }: { clip: Clip; trackKind
             playheadLocal={local}
           />
           <Separator />
-          <AppliedEffectsSection clip={clip} />
+          <AppliedEffectsSection key={`${projectEpoch}:${clip.id}`} clip={clip} />
           <Separator />
         </>
       ) : (
@@ -209,7 +210,7 @@ export function EffectControlsPanel({ clip, trackKind }: { clip: Clip; trackKind
             <Separator />
             <PropertyGroup title="Color" clip={clip} props={COLOR_PROPS} playheadLocal={local} />
             <Separator />
-            <AppliedEffectsSection clip={clip} />
+            <AppliedEffectsSection key={`${projectEpoch}:${clip.id}`} clip={clip} />
             <Separator />
           </>
         )

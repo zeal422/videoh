@@ -48,12 +48,14 @@ import { openProjectFile } from '@/lib/editor/project-io'
 import { executeAction, type ExecutorActionId } from '@/lib/editor/action-executor'
 import { createActionContext } from '@/hooks/editor/action-context'
 import { useEditorStore, useStableDoc } from '@/lib/editor/store'
+import { useShortcutDisplay } from '@/lib/editor/shortcut-store'
 import type { TextStyle } from '@/lib/editor/types'
 import { isAutomationGestureLive } from '@/hooks/editor/gesture-state'
 
 /** Top toolbar: tools (V/C), edit history, edit tools, zoom, project name, project IO, export. */
 export function Toolbar({ onOpenExport }: { onOpenExport: () => void }) {
   const doc = useStableDoc()
+  const shortcut = useShortcutDisplay()
   const past = useEditorStore((s) => s.past)
   const future = useEditorStore((s) => s.future)
   const selections = useEditorStore((s) => s.selections)
@@ -111,7 +113,7 @@ export function Toolbar({ onOpenExport }: { onOpenExport: () => void }) {
     try {
       const outcome = executeAction(action, createActionContext({ openExport: onOpenExport }))
       if (outcome.commands) {
-        const applied = store.apply(outcome.commands)
+        const applied = store.apply(outcome.commands, outcome.label)
         if (applied && outcome.successToast) toast({ title: outcome.successToast })
       }
     } catch (error) {
@@ -143,6 +145,12 @@ export function Toolbar({ onOpenExport }: { onOpenExport: () => void }) {
     setIsLoading(true)
     try {
       await openProjectFile(file)
+    } catch (error) {
+      toast({
+        title: 'Load failed',
+        description: error instanceof Error ? error.message : String(error),
+        variant: 'destructive',
+      })
     } finally {
       setIsLoading(false)
     }
@@ -157,13 +165,13 @@ export function Toolbar({ onOpenExport }: { onOpenExport: () => void }) {
       >
         {/* History */}
         <ToolButton
-          label="Undo (Ctrl+Z)"
+          label={`Undo (${shortcut('edit.undo')})`}
           onClick={() => run('edit.undo')}
           disabled={past.length === 0}
           icon={<Undo2 className="size-4" />}
         />
         <ToolButton
-          label="Redo (Ctrl+Shift+Z)"
+          label={`Redo (${shortcut('edit.redo')})`}
           onClick={() => run('edit.redo')}
           disabled={future.length === 0}
           icon={<Redo2 className="size-4" />}
@@ -173,31 +181,31 @@ export function Toolbar({ onOpenExport }: { onOpenExport: () => void }) {
 
         {/* Tools (Premiere: V selection / C razor) */}
         <ToolButton
-          label="Selection tool (V)"
+          label={`Selection tool (${shortcut('tool.select')})`}
           onClick={() => chooseTool('select')}
           active={activeTool === 'select'}
           icon={<MousePointer2 className="size-4" />}
         />
         <ToolButton
-          label="Razor tool (C) — click a clip to cut it"
+          label={`Razor tool (${shortcut('tool.razor')}) - click a clip to cut it`}
           onClick={() => chooseTool('razor')}
           active={activeTool === 'razor'}
           icon={<Slice className="size-4" />}
         />
         <ToolButton
-          label="Ripple trim tool (B). Drag a clip edge to shift later clips on this track; linked partners on other tracks do not shift."
+          label={`Ripple trim tool (${shortcut('tool.ripple')}). Drag a clip edge to shift later clips on this track; linked partners on other tracks do not shift.`}
           onClick={() => chooseTool('ripple')}
           active={activeTool === 'ripple'}
           icon={<BetweenHorizontalStart className="size-4" />}
         />
         <ToolButton
-          label="Slip tool (Y). Drag a clip to change which part of its source it shows, without moving it."
+          label={`Slip tool (${shortcut('tool.slip')}). Drag a clip to change which part of its source it shows, without moving it.`}
           onClick={() => chooseTool('slip')}
           active={activeTool === 'slip'}
           icon={<MoveHorizontal className="size-4" />}
         />
         <ToolButton
-          label="Pen tool (P). Click the curve to add a keyframe, drag a dot to edit it, Alt-click or Delete to remove. Edits volume on audio clips and opacity on picture clips."
+          label={`Pen tool (${shortcut('tool.pen')}). Click the curve to add a keyframe, drag a dot to edit it, Alt-click or Delete to remove. Edits volume on audio clips and opacity on picture clips.`}
           onClick={() => chooseTool('pen')}
           active={activeTool === 'pen'}
           icon={<PenTool className="size-4" />}
@@ -243,7 +251,7 @@ export function Toolbar({ onOpenExport }: { onOpenExport: () => void }) {
 
         {/* Edit tools */}
         <ToolButton
-          label="Add Edit (Ctrl+K)"
+          label={`Add Edit (${shortcut('clip.split')})`}
           onClick={() => run('clip.split')}
           disabled={
             hasSelection
@@ -396,7 +404,7 @@ export function Toolbar({ onOpenExport }: { onOpenExport: () => void }) {
 
         {/* Project IO + export */}
         <ToolButton
-          label="Save project (Ctrl+S)"
+          label={`Save project (${shortcut('file.saveProject')})`}
           onClick={() => run('file.saveProject')}
           icon={<Save className="size-4" />}
         />

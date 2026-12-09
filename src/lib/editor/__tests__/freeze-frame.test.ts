@@ -121,6 +121,25 @@ describe('freeze plan', () => {
     expect(planFreezeFrame(doc, [], 1)).toEqual({ ok: true })
   })
 
+  it('ignores an offline audio-only carrier on a video lane', () => {
+    const doc = docWithImage()
+    const missing = createMediaAsset({ kind: 'video', name: 'gone.mp4', duration: 4, url: '' })
+    missing.missing = true
+    doc.media.push(missing)
+    const video = doc.project.tracks.find((track) => track.kind === 'video')!
+    video.clips.push(
+      createClip({
+        id: 'carrier',
+        mediaId: missing.id,
+        start: 0,
+        duration: 4,
+        audioOnly: true,
+      }),
+    )
+    expect(hasOfflineVisibleFrame(doc, doc.project.tracks, 1)).toBe(false)
+    expect(planFreezeFrame(doc, [], 1)).toEqual({ ok: true })
+  })
+
   it('ignores an offline clip that draws nothing at the playhead', () => {
     // A fully transparent offline clip contributes no pixels (the compositor
     // skips it), so the visible footage beneath it still freezes.

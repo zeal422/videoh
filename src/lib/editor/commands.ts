@@ -83,11 +83,17 @@ import {
   sanitizeEffectKeyframes,
   splitEffectKeyframes,
 } from './effects'
-import { linkedClips } from './links'
+import { linkedClips, assetHasAudio } from './links'
 import { lutBudgetMessage, lutLibraryChars } from './lut'
 import { planCloseGaps, planJoinGroup } from './timeline-edit-plan'
 import { sharesSourceWindow } from './slip'
-import { copyTrackMix, sanitizeTrackMix, sanitizeTrackPan } from './audio-mixer'
+import {
+  copyTrackMix,
+  eqIsNeutral,
+  sanitizeTrackEq,
+  sanitizeTrackMix,
+  sanitizeTrackPan,
+} from './audio-mixer'
 import { clipGroupTracks, findLockedTrack, trackLockMessage } from './tracks'
 import { clamp } from './time'
 import {
@@ -100,6 +106,7 @@ import {
 } from './keyframes'
 import { applyMarkerPatch, reIdMarkers } from './markers'
 import { parseKeyColor } from './chroma-key'
+import { parsePresetEntries } from './effect-presets'
 import {
   isValidContentHash,
   isValidMediaFolderId,
@@ -295,6 +302,15 @@ export type EditorCommand =
   | { type: 'setTrackLocked'; trackId: string; locked: boolean }
   | { type: 'setTrackGain'; trackId: string; gain: number }
   | { type: 'setTrackPan'; trackId: string; pan: number }
+  | {
+      type: 'setTrackAudioEffects'
+      trackId: string
+      patch: {
+        eq?: { low: number; mid: number; high: number } | null
+        compressor?: boolean
+        denoise?: boolean
+      }
+    }
   // track groups (0.26.0): one batch command owns each group action
   | { type: 'createTrackGroup'; name: string; trackIds: string[]; groupId?: string }
   | { type: 'renameTrackGroup'; groupId: string; name: string }
@@ -331,6 +347,7 @@ export type EditorCommand =
   | { type: 'deleteClip'; clipId: string }
   | { type: 'unlinkClip'; clipId: string }
   | { type: 'linkClips'; clipIds: string[] }
+  | { type: 'replaceClipSource'; clipIds: string[]; mediaId: string }
   | { type: 'setClipGain'; clipId: string; gain: number }
   | { type: 'setClipMuted'; clipId: string; muted: boolean }
   | { type: 'setClipOpacity'; clipId: string; opacity: number }
@@ -394,7 +411,16 @@ export type EditorCommand =
   // animated text presets (0.25.0)
   | { type: 'applyTextAnimation'; clipId: string; presetId: string }
   // captions (0.8.5)
-  | { type: 'importCaptions'; cues: { start: number; duration: number; text: string }[] }
+  | {
+      type: 'importCaptions'
+      cues: {
+        start: number
+        duration: number
+        text: string
+        bold?: boolean
+        italic?: boolean
+      }[]
+    }
   | { type: 'addCaptionCue'; trackId: string; start: number; text?: string }
   // transitions
   | {
@@ -430,6 +456,14 @@ export type EditorCommand =
       effectId: string
       property: string
       keyframes: Keyframe[]
+    }
+  | {
+      type: 'applyEffectPreset'
+      clipId: string
+      /** Preset-form entries: raw matte track ids are refused. */
+      entries: EffectEntry[]
+      /** Resolved matte track per preset entry id (null-prototype data map). */
+      matteTrackIds: Record<string, string>
     }
   | { type: 'setClipBlendMode'; clipId: string; blendMode: BlendMode | null }
   | { type: 'setTrackVisible'; trackId: string; visible: boolean }
@@ -615,6 +649,7 @@ const LOCK_RULES: LockRuleMap = {
   setTrackLocked: { exempt: true },
   setTrackGain: { exempt: true },
   setTrackPan: { exempt: true },
+  setTrackAudioEffects: { exempt: true },
   setTrackVisible: { exempt: true },
   // Track groups are metadata controls: creating, naming, moving membership,
   // and writing member flags never move or trim a clip, and the user must be
@@ -661,6 +696,7 @@ const LOCK_RULES: LockRuleMap = {
   deleteClip: { tracks: (doc, command) => clipGroupTracks(doc, [command.clipId]) },
   unlinkClip: { tracks: (doc, command) => clipGroupTracks(doc, [command.clipId]) },
   linkClips: { tracks: (doc, command) => clipGroupTracks(doc, command.clipIds) },
+  replaceClipSource: { tracks: (doc, command) => clipGroupTracks(doc, command.clipIds) },
 
   // Clip properties: all are edits of the named clip's own lane. The UI routes
   // audio properties for an A/V pair to the audio twin, so the carrier's lock
@@ -724,6 +760,7 @@ const LOCK_RULES: LockRuleMap = {
   resetEffect: { tracks: (doc, command) => clipRef(doc, command.clipId) },
   setEffectParams: { tracks: (doc, command) => clipRef(doc, command.clipId) },
   setEffectKeyframes: { tracks: (doc, command) => clipRef(doc, command.clipId) },
+  applyEffectPreset: { tracks: (doc, command) => clipRef(doc, command.clipId) },
 
   // Markers: sequence markers are not clip edits; clip markers are.
   addSequenceMarker: { exempt: true },
@@ -939,6 +976,236 @@ function sequenceNameForCreate(raw: unknown): string {
     throw new EditorCommandError('Sequence name is invalid')
   }
   return capped
+}
+
+/**
+ * The clips a Replace Clip dispatch would edit: one unlinked clip or one
+ * COMPLETE linked group of media clips in a single sequence. Returns null for
+ * an empty/duplicate list, an unknown clip, a partial group, a cross-sequence
+ * group, or a clip that has no source to replace (text, shape, compound, or
+ * adjustment). The command re-validates every one of these at the trust
+ * boundary; the dialog and menu use the same predicate for enablement.
+ */
+export function replaceClipTargets(doc: Doc, clipIds: readonly string[]): Clip[] | null {
+  if (!Array.isArray(clipIds) || clipIds.length === 0) return null
+  // A for...of visit sees sparse-array holes as undefined; map/some skip them,
+  // which would let a hole reach the owner dereference below and throw.
+  for (const id of clipIds) {
+    if (typeof id !== 'string' || id.trim() === '') return null
+  }
+  if (new Set(clipIds).size !== clipIds.length) return null
+  const found = clipIds.map((id) => findClip(doc, id))
+  if (found.some((entry) => !entry)) return null
+  const sequenceIds = new Set(found.map((entry) => entry!.sequenceId ?? null))
+  if (sequenceIds.size !== 1) return null
+  const group: Clip[] = []
+  const seen = new Set<string>()
+  for (const entry of found) {
+    const members = linkedClips(doc, entry!.clip.id)
+    if (members.length === 0) return null
+    for (const member of members) {
+      if (seen.has(member.id)) continue
+      seen.add(member.id)
+      const owner = findClip(doc, member.id)
+      if (!owner) return null
+      if (typeof member.mediaId !== 'string' || member.mediaId.trim() === '') return null
+      if (member.text !== undefined || member.shape) return null
+      if (member.sequenceId || member.adjustment === true) return null
+      group.push(member)
+    }
+  }
+  // Every supplied id must be a member, and every member must have been
+  // supplied: the caller passed a whole group, not an arbitrary subset.
+  if (group.length !== clipIds.length) return null
+  if (group.some((member) => !clipIds.includes(member.id))) return null
+  // One unlinked clip or ONE complete linked group. Multiple groups would
+  // make one undo step span unrelated edits, so they are refused. Two clips
+  // without a link id both compare `undefined === undefined`; require a real
+  // shared id before allowing a multi-clip replacement.
+  if (group.length > 1) {
+    const linkId = group[0]!.linkId
+    if (
+      typeof linkId !== 'string' ||
+      linkId.trim() === '' ||
+      !group.every((member) => member.linkId === linkId)
+    ) {
+      return null
+    }
+  }
+  return group
+}
+
+/**
+ * The full link group for one clip. The dialog starts from the primary
+ * selection and replaces the whole group, matching the duplicate/delete
+ * gestures, so the user never has to select both halves explicitly.
+ */
+export function replaceClipGroupFor(doc: Doc, clipId: string): Clip[] | null {
+  const members = linkedClips(doc, clipId)
+  if (members.length === 0) return null
+  return replaceClipTargets(
+    doc,
+    members.map((member) => member.id),
+  )
+}
+
+/** Menu/dialog enablement: is this selection a replaceable clip or group? */
+export function canReplaceClip(doc: Doc, clipIds: readonly string[]): boolean {
+  return replaceClipTargets(doc, clipIds) !== null
+}
+
+/** Menu enablement with group expansion from the primary selection. */
+export function canReplaceClipSelection(doc: Doc, clipIds: readonly string[]): boolean {
+  const primary = clipIds[0]
+  return primary !== undefined && replaceClipGroupFor(doc, primary) !== null
+}
+
+export type ReplaceClipPlan =
+  | {
+      ok: true
+      clips: Clip[]
+      asset: MediaAsset
+      patches: Map<string, { inPoint: number; duration: number; audioOnly?: true }>
+    }
+  | { ok: false; reason: string }
+
+/**
+ * The full Replace Clip plan: role compatibility, source fitting, in-point
+ * clamping, duration clamps, transition survival, and timeline bounds. The
+ * command refuses with `reason`; the dialog filters assets with the same plan
+ * so a listed choice cannot be refused on apply.
+ *
+ * Linked groups are all-or-nothing. An unlinked clip clamps its own in-point
+ * toward 0 and may shorten when the source is shorter. A group refuses when
+ * any member would need an in-point or duration change, so its halves cannot
+ * drift apart or shift one side's source offset.
+ */
+export function planReplaceClip(
+  doc: Doc,
+  clipIds: readonly string[],
+  mediaId: string,
+): ReplaceClipPlan {
+  const clips = replaceClipTargets(doc, clipIds)
+  if (!clips) return { ok: false, reason: 'Select a media clip or a complete linked group.' }
+  if (typeof mediaId !== 'string' || mediaId.trim() === '') {
+    return { ok: false, reason: 'Choose a source clip.' }
+  }
+  const asset = findMedia(doc, mediaId)
+  if (!asset) return { ok: false, reason: 'Unknown source clip.' }
+  if (asset.missing || asset.url.trim() === '') {
+    return { ok: false, reason: 'That source is offline. Relink it first.' }
+  }
+  const linkedGroup = clips.length > 1 || clips.some((clip) => clip.linkId !== undefined)
+  // A video asset on an audio lane is the audio occurrence of that source; the
+  // lane validator requires `audioOnly` for it. Record the role change so the
+  // command writes a clip that still passes the save-and-reload contract.
+  const forceAudioOnly = new Set<string>()
+  for (const clip of clips) {
+    const owner = findClip(doc, clip.id)
+    if (!owner) return { ok: false, reason: 'Unknown clip.' }
+    // A pure-audio asset has no picture, so it cannot replace a clip on a
+    // video lane even when a hostile doc marks that clip audioOnly. Without
+    // this gate the replacement would be dropped on the next reload as a
+    // lane/material mismatch.
+    if (owner.track.kind === 'video' && asset.kind === 'audio') {
+      return { ok: false, reason: `"${asset.name}" has no picture for this clip.` }
+    }
+    const needsAudio = clip.audioOnly === true || owner.track.kind === 'audio'
+    if (needsAudio) {
+      if (!assetHasAudio(asset)) {
+        return { ok: false, reason: `"${asset.name}" has no audio for this clip.` }
+      }
+      if (owner.track.kind === 'audio' && asset.kind === 'video') {
+        forceAudioOnly.add(clip.id)
+      }
+    } else if (asset.kind === 'audio') {
+      return { ok: false, reason: `"${asset.name}" has no picture for this clip.` }
+    }
+  }
+
+  const patches = new Map<string, { inPoint: number; duration: number }>()
+  for (const clip of clips) {
+    if (asset.kind === 'image') {
+      // An image has no source timeline, so every replacement resets the
+      // in-point to zero. A linked group with a nonzero offset would move one
+      // half relative to the other; refuse it like the timed-source branch.
+      if (linkedGroup && Math.abs(clip.inPoint) > 1e-9) {
+        return { ok: false, reason: 'A linked group cannot shift one side into the new source.' }
+      }
+      patches.set(clip.id, {
+        inPoint: 0,
+        duration: clip.duration,
+        ...(forceAudioOnly.has(clip.id) ? { audioOnly: true as const } : {}),
+      })
+      continue
+    }
+    if (!Number.isFinite(asset.duration) || !(asset.duration > 0)) {
+      return { ok: false, reason: `"${asset.name}" has no usable duration.` }
+    }
+    const ramp = clip.keyframes?.timeScale
+    const speed = clip.speed ?? 1
+    const consumed = (duration: number) => sourceConsumption(ramp, duration, speed)
+    const minConsumption = consumed(MIN_CLIP_DURATION)
+    if (minConsumption > asset.duration + 1e-6) {
+      return { ok: false, reason: `"${asset.name}" is too short for this clip.` }
+    }
+    const inPointMax = Math.max(0, asset.duration - minConsumption)
+    const clampedIn = clamp(clip.inPoint, 0, inPointMax)
+    if (linkedGroup) {
+      if (Math.abs(clampedIn - clip.inPoint) > 1e-9) {
+        return { ok: false, reason: 'A linked group cannot shift one side into the new source.' }
+      }
+      if (clampedIn + consumed(clip.duration) > asset.duration + 1e-6) {
+        return { ok: false, reason: 'A linked group cannot shorten one side for the new source.' }
+      }
+      patches.set(clip.id, {
+        inPoint: clampedIn,
+        duration: clip.duration,
+        ...(forceAudioOnly.has(clip.id) ? { audioOnly: true as const } : {}),
+      })
+    } else {
+      let duration = clip.duration
+      if (clampedIn + consumed(duration) > asset.duration + 1e-6) {
+        duration = largestFittingDuration(clampedIn, consumed, asset.duration, clip.duration)
+      }
+      if (duration < MIN_CLIP_DURATION - 1e-9) {
+        return { ok: false, reason: `"${asset.name}" is too short for this clip.` }
+      }
+      patches.set(clip.id, {
+        inPoint: clampedIn,
+        duration,
+        ...(forceAudioOnly.has(clip.id) ? { audioOnly: true as const } : {}),
+      })
+    }
+  }
+
+  // Transitions survive only when the new span still hosts them. Both sides
+  // are checked: the clip's own outgoing transition and any transition on the
+  // previous clip that lands on this clip.
+  for (const clip of clips) {
+    const patch = patches.get(clip.id)!
+    const owner = findClip(doc, clip.id)!
+    if (clip.transitionOut) {
+      if (patch.duration < clip.transitionOut.duration - 1e-6) {
+        return { ok: false, reason: `"${asset.name}" is too short for this clip's transition.` }
+      }
+      // The transition also needs a real OVERLAP with the next clip. A shorter
+      // replacement can still end before the neighbour starts and silently
+      // drop the transition, even when its duration is long enough.
+      const next = nextClipOnTrack(owner.track, clip)
+      if (next && clip.start + patch.duration - next.start < clip.transitionOut.duration - 1e-6) {
+        return { ok: false, reason: `"${asset.name}" is too short for this clip's transition.` }
+      }
+    }
+    const index = owner.track.clips.findIndex((candidate) => candidate.id === clip.id)
+    const previous = index > 0 ? owner.track.clips[index - 1] : undefined
+    if (previous?.transitionOut && nextClipOnTrack(owner.track, previous)?.id === clip.id) {
+      if (patch.duration < previous.transitionOut.duration - 1e-6) {
+        return { ok: false, reason: `"${asset.name}" is too short for the incoming transition.` }
+      }
+    }
+  }
+  return { ok: true, clips, asset, patches }
 }
 
 function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptions): void {
@@ -1519,6 +1786,40 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       if (pan === undefined) throw new EditorCommandError('Track pan must be finite')
       if (pan === 0) delete track.pan
       else track.pan = pan
+      return
+    }
+
+    case 'setTrackAudioEffects': {
+      const track = requireTrack(doc, command.trackId)
+      if (track.kind !== 'audio') {
+        throw new EditorCommandError('Track effects are only available on audio tracks')
+      }
+      if (!command.patch || typeof command.patch !== 'object' || Array.isArray(command.patch)) {
+        throw new EditorCommandError('Track effects patch must be an object')
+      }
+      // Presence, not truthiness: a null EQ is the explicit clear signal and an
+      // absent key leaves the current state alone.
+      if (Object.prototype.hasOwnProperty.call(command.patch, 'eq')) {
+        if (command.patch.eq === null) {
+          delete track.eq
+        } else {
+          const eq = sanitizeTrackEq(command.patch.eq)
+          if (eq === undefined) {
+            throw new EditorCommandError('Track EQ must carry finite low, mid, and high bands')
+          }
+          if (eqIsNeutral(eq)) delete track.eq
+          else track.eq = eq
+        }
+      }
+      for (const key of ['compressor', 'denoise'] as const) {
+        if (!Object.prototype.hasOwnProperty.call(command.patch, key)) continue
+        const value = command.patch[key]
+        if (typeof value !== 'boolean') {
+          throw new EditorCommandError(`Track ${key} must be a boolean`)
+        }
+        if (value) track[key] = true
+        else delete track[key]
+      }
       return
     }
 
@@ -2319,6 +2620,22 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       return
     }
 
+    case 'replaceClipSource': {
+      const plan = planReplaceClip(doc, command.clipIds, command.mediaId)
+      if (!plan.ok) throw new EditorCommandError(plan.reason)
+      for (const clip of plan.clips) {
+        const patch = plan.patches.get(clip.id)!
+        assertClipEndWithinTimeline(clip.start, patch.duration)
+        // Everything except the source window is preserved: effects, curves,
+        // markers, LUT, opacity, blend, transforms, audio flags, transitions.
+        clip.mediaId = plan.asset.id
+        clip.inPoint = patch.inPoint
+        clip.duration = patch.duration
+        if (patch.audioOnly === true) clip.audioOnly = true
+      }
+      return
+    }
+
     case 'setClipGain': {
       const { clip } = requireClip(doc, command.clipId)
       assertNotAdjustment(clip, 'carry audio gain')
@@ -2891,7 +3208,9 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
           cue === null ||
           !Number.isFinite(cue.start) ||
           !Number.isFinite(cue.duration) ||
-          typeof cue.text !== 'string'
+          typeof cue.text !== 'string' ||
+          (cue.bold !== undefined && typeof cue.bold !== 'boolean') ||
+          (cue.italic !== undefined && typeof cue.italic !== 'boolean')
         ) {
           throw new EditorCommandError('Invalid caption cue')
         }
@@ -2919,12 +3238,15 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       // their relative stacking while captions take the topmost layer.
       doc.project.tracks.unshift(track)
       for (const cue of command.cues) {
+        const style = createCaptionStyle()
+        if (cue.bold !== undefined) style.bold = cue.bold
+        if (cue.italic !== undefined) style.italic = cue.italic
         track.clips.push(
           createTextClip({
             start: cue.start,
             duration: cue.duration,
             text: cue.text.trim(),
-            style: createCaptionStyle(),
+            style,
             isCaption: true,
           }),
         )
@@ -3194,6 +3516,84 @@ function mutateDoc(doc: Doc, command: EditorCommand, options?: ApplyCommandOptio
       } else {
         entry.keyframes[command.property] = keyframes
       }
+      return
+    }
+
+    case 'applyEffectPreset': {
+      const { clip } = requireClip(doc, command.clipId)
+      let presetEntries: EffectEntry[]
+      try {
+        presetEntries = parsePresetEntries(command.entries)
+      } catch (error) {
+        throw new EditorCommandError((error as Error).message)
+      }
+      if (
+        clip.adjustment === true &&
+        presetEntries.some((entry) => entry.type !== 'crop' && entry.type !== 'chromaKey')
+      ) {
+        throw new EditorCommandError('Adjustment layers only support crop and chroma key')
+      }
+      const matteMap = command.matteTrackIds
+      if (!matteMap || typeof matteMap !== 'object' || Array.isArray(matteMap)) {
+        throw new EditorCommandError('Matte track map is invalid')
+      }
+      const proto = Object.getPrototypeOf(matteMap)
+      if (proto !== null && proto !== Object.prototype) {
+        throw new EditorCommandError('Matte track map is invalid')
+      }
+      const matteEntries = presetEntries.filter((entry) => entry.type === 'trackMatte')
+      const expectedMatteIds = new Set(matteEntries.map((entry) => entry.id))
+      const suppliedMatteIds = Object.keys(matteMap)
+      if (
+        suppliedMatteIds.length !== expectedMatteIds.size ||
+        suppliedMatteIds.some((id) => !expectedMatteIds.has(id))
+      ) {
+        throw new EditorCommandError('Every matte needs exactly one source track')
+      }
+      const retained = (clip.effects ?? []).filter(
+        (entry) => !presetEntries.some((preset) => preset.type === entry.type),
+      )
+      const usedIds = new Set([...retained.map((entry) => entry.id), ...expectedMatteIds])
+      const freshId = (): string => {
+        let id = uid('fx')
+        while (usedIds.has(id)) id = uid('fx')
+        usedIds.add(id)
+        return id
+      }
+      const additions: EffectEntry[] = presetEntries.map((entry) => {
+        const clone = structuredClone(entry)
+        clone.id = freshId()
+        if (clone.type === 'trackMatte') {
+          const trackId = matteMap[entry.id]
+          if (typeof trackId !== 'string' || trackId.trim() === '') {
+            throw new EditorCommandError('Every matte needs exactly one source track')
+          }
+          clone.trackId = trackId
+          if (!resolveMatteTrack(doc, clip.id, clone)) {
+            throw new EditorCommandError(
+              'Matte source must be a track above the clip in its sequence',
+            )
+          }
+        }
+        // Curves clamp into the NEW clip's duration. A later duplicate at the
+        // same time wins, matching the later-entry-wins stack order.
+        if (clone.keyframes) {
+          const map = clone.keyframes as Record<string, Keyframe[]>
+          for (const [property, list] of Object.entries(map)) {
+            const byTime = new Map<number, Keyframe>()
+            for (const keyframe of list) {
+              const time = Math.min(Math.max(0, keyframe.time), clip.duration)
+              byTime.set(time, { ...keyframe, time })
+            }
+            const sorted = [...byTime.values()].sort((a, b) => a.time - b.time)
+            if (sorted.length === 0) delete map[property]
+            else map[property] = sorted
+          }
+          if (Object.keys(map).length === 0) delete clone.keyframes
+        }
+        return clone
+      })
+      clip.effects = [...retained, ...additions]
       return
     }
 

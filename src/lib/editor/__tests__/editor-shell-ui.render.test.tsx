@@ -23,6 +23,7 @@ import { WORKSPACE_STORAGE_KEY } from '../workspace'
 import { downloadBlob } from '../export/mp4'
 import {
   createClip,
+  createDoc,
   createMediaAsset,
   createTextClip,
   createTrack,
@@ -555,11 +556,11 @@ describe('CaptionsPanel (0.8.5)', () => {
     expect(screen.queryByText('Could not edit the cue')).not.toBeInTheDocument()
   })
 
-  it('empty state names the SRT import entry point', () => {
+  it('empty state names the caption import entry point', () => {
     render(<CaptionsPanel />)
     expect(screen.getByText(/Generate them from the sequence audio/)).toBeInTheDocument()
-    expect(screen.getByText(/import an SRT file/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Import SRT' })).toBeInTheDocument()
+    expect(screen.getByText(/import an SRT or VTT file/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Import captions' })).toBeInTheDocument()
     expect(screen.getByTestId('captions-download')).toBeInTheDocument()
   })
 
@@ -639,6 +640,33 @@ describe('CaptionsPanel (0.8.5)', () => {
     fireEvent.click(screen.getByTestId('captions-download-vtt'))
     expect(await screen.findByText(/supported export range/)).toBeInTheDocument()
     expect(vi.mocked(downloadBlob)).not.toHaveBeenCalled()
+  })
+
+  it('cancels a caption import when the project is replaced during the read', async () => {
+    render(
+      <>
+        <Toaster />
+        <CaptionsPanel />
+      </>,
+    )
+    const file = new File(['1\n00:00:01,000 --> 00:00:02,000\nHello\n'], 'cues.srt', {
+      type: 'text/srt',
+    })
+    let release!: (text: string) => void
+    const pendingText = new Promise<string>((resolve) => {
+      release = resolve
+    })
+    file.text = () => pendingText
+    fireEvent.change(screen.getByTestId('captions-import'), { target: { files: [file] } })
+    act(() => useEditorStore.getState().replaceDoc(createDoc()))
+    await act(async () => {
+      release('1\n00:00:01,000 --> 00:00:02,000\nHello\n')
+      await pendingText
+    })
+    expect(await screen.findByText(/Caption import cancelled/)).toBeInTheDocument()
+    expect(useEditorStore.getState().doc.project.tracks.map((track) => track.name)).not.toContain(
+      'Captions',
+    )
   })
 
   it('choosing an SRT file imports timed flagged clips', async () => {
@@ -783,10 +811,16 @@ describe('EditorShell panel model (render)', () => {
     fireEvent.keyDown(captions, { key: 'ArrowRight' })
     expect(mixer).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(mixer, { key: 'ArrowRight' })
+    const history = screen.getByRole('tab', { name: 'History' })
+    expect(history).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(history, { key: 'ArrowRight' })
+    const markers = screen.getByRole('tab', { name: 'Markers' })
+    expect(markers).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(markers, { key: 'ArrowRight' })
     expect(media).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(media, { key: 'End' })
-    expect(mixer).toHaveAttribute('aria-selected', 'true')
-    fireEvent.keyDown(mixer, { key: 'Home' })
+    expect(markers).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(markers, { key: 'Home' })
     expect(media).toHaveAttribute('aria-selected', 'true')
     expect(document.activeElement).toBe(media)
   })

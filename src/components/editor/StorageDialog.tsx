@@ -16,6 +16,8 @@ import { Progress } from '@/components/ui/progress'
 import { toast } from '@/hooks/use-toast'
 
 import { collectReferencedHashes } from '@/lib/editor/media-cleanup-plan'
+import { listSnapshotMediaHashes } from '@/lib/editor/autosave-history-store'
+import { listRecentProjectMediaHashes } from '@/lib/editor/recent-projects-store'
 import {
   clearAllProjectMedia,
   cleanUnusedMedia,
@@ -42,6 +44,10 @@ import { useEditorStore } from '@/lib/editor/store'
  */
 
 type Phase = 'ready' | 'confirm-clean' | 'confirm-clear' | 'working'
+
+const SNAPSHOT_SCAN_FAILED =
+  'Saved versions could not be read, so stored media cannot be deleted safely.'
+const SNAPSHOT_SCANNING = 'Checking saved versions before cleanup...'
 
 const REFUSALS: Record<MediaCleanRefusal, string> = {
   unsupported: 'Stored media is unavailable in this browser.',
@@ -87,23 +93,87 @@ export function StorageDialog({
   const [candidates, setCandidates] = useState(0)
   const [candidateBytes, setCandidateBytes] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
+  const [snapshotReadyKey, setSnapshotReadyKey] = useState<string | null>(null)
+  const [snapshotFailedKey, setSnapshotFailedKey] = useState<string | null>(null)
   /** The project whose destructive action the user is confirming. */
   const [confirmedProjectId, setConfirmedProjectId] = useState<string | null>(null)
   /** Orders refresh passes so a stale one cannot publish after a newer one. */
   const refreshRequest = useRef(0)
+  /** Identifies the open visit; a close or identity change retires its scans. */
+  const scanVisit = useRef(0)
 
   // Read the live store inside the callback, not at render: clean re-reads
   // references after every await, and a doc edited while the dialog is open
   // must not be judged by an older render's snapshot.
+  const projectId = doc.project.id
+  const snapshotHashes = useRef<Set<string>>(new Set())
   const referenced = useCallback(() => {
     const state = useEditorStore.getState()
-    return collectReferencedHashes({
+    // A clean is scoped to the project that opened the dialog. If another
+    // project was installed, return no references; the cleaner's identity
+    // recheck refuses the delete instead of using another project's set.
+    if (state.doc.project.id !== projectId) return new Set<string>()
+    const hashes = collectReferencedHashes({
       doc: state.doc,
       past: state.past,
       future: state.future,
       autosave: readAutosave(),
     })
+    // A retained snapshot can restore a doc whose media the live doc and the
+    // history stacks no longer reference. Protect those hashes too, or a clean
+    // can leave a restorable version with missing media.
+    for (const hash of snapshotHashes.current) hashes.add(hash)
+    return hashes
+  }, [projectId])
+
+  const documentId = doc.project.documentId ?? projectId
+  const snapshotKey = `${projectId}:${documentId}`
+  const snapshotsReady = snapshotReadyKey === snapshotKey
+  const snapshotsFailed = snapshotFailedKey === snapshotKey
+
+  // Cleanup is project-scoped, and retention keeps all snapshots for a
+  // projectId, including same-id replacement documents. Protect every
+  // retained snapshot, not just the document currently shown in the dialog.
+  const scanSnapshotHashes = useCallback(async (targetProjectId: string) => {
+    // The store helper reuses each row's stored hashes and only parses a
+    // legacy payload that has none. It throws on any unreadable row, so a
+    // partial reference set blocks cleanup instead of deleting protected media.
+    return new Set(await listSnapshotMediaHashes(targetProjectId))
   }, [])
+
+  useEffect(() => {
+    scanVisit.current += 1
+    const visit = scanVisit.current
+    if (!open) {
+      snapshotHashes.current = new Set()
+      // A reopen must not trust the previous scan while its refresh is in
+      // flight. Clear the readiness key on the next microtask, after this
+      // effect's synchronous body.
+      queueMicrotask(() => {
+        setSnapshotReadyKey(null)
+        setSnapshotFailedKey(null)
+      })
+      return
+    }
+    let cancelled = false
+    const key = `${projectId}:${documentId}`
+    void scanSnapshotHashes(projectId)
+      .then((hashes) => {
+        if (cancelled || visit !== scanVisit.current) return
+        snapshotHashes.current = hashes
+        setSnapshotReadyKey(key)
+        setSnapshotFailedKey(null)
+      })
+      .catch(() => {
+        if (cancelled || visit !== scanVisit.current) return
+        snapshotHashes.current = new Set()
+        setSnapshotReadyKey(null)
+        setSnapshotFailedKey(key)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, projectId, documentId, scanSnapshotHashes])
 
   const refresh = useCallback(async () => {
     const projectId = doc.project.id
@@ -116,7 +186,6 @@ export function StorageDialog({
     const supportedNow = isMediaStoreSupported()
     setSupported(supportedNow)
     if (!supportedNow) {
-      if (!isCurrent()) return
       setProjectBytes(0)
       setEstimate(null)
       setPersistent(false)
@@ -126,6 +195,9 @@ export function StorageDialog({
       return
     }
     try {
+      // Usage powers Clear All, which does not depend on the snapshot scan.
+      // Load it even when saved versions cannot be read, so a scan failure
+      // does not disable the documented recovery path for a claims block.
       const usage = await projectMediaUsage(projectId)
       if (!isCurrent()) return
       setProjectBytes(usage)
@@ -134,6 +206,12 @@ export function StorageDialog({
       setEstimate(currentEstimate)
       setPersistent(await isStoragePersistent())
       if (!isCurrent()) return
+      if (!snapshotsReady || snapshotsFailed) {
+        setCandidates(0)
+        setCandidateBytes(0)
+        setNotice(snapshotsFailed ? SNAPSHOT_SCAN_FAILED : SNAPSHOT_SCANNING)
+        return
+      }
       const listing = await listUnusedMedia(projectId, referenced())
       if (!isCurrent()) return
       setCandidates(listing.candidates.length)
@@ -146,7 +224,7 @@ export function StorageDialog({
       setCandidateBytes(0)
       setNotice(REFUSALS.claims)
     }
-  }, [doc, referenced])
+  }, [doc, referenced, snapshotsReady, snapshotsFailed])
 
   // Data loads when the dialog opens; phase lifecycle lives in the effects
   // below so this one only synchronizes with the store.
@@ -173,6 +251,16 @@ export function StorageDialog({
     // Read the target at click time: the confirmation and the dialog's render
     // may both be older than a project that was installed in between.
     const projectId = useEditorStore.getState().doc.project.id
+    if (!snapshotsReady || snapshotsFailed) {
+      toast({
+        title: 'Clean Unused Media is unavailable',
+        description: snapshotsFailed ? SNAPSHOT_SCAN_FAILED : SNAPSHOT_SCANNING,
+        variant: 'destructive',
+      })
+      setPhase('ready')
+      setConfirmedProjectId(null)
+      return
+    }
     if (confirmedProjectId !== projectId) {
       setPhase('ready')
       setConfirmedProjectId(null)
@@ -180,12 +268,62 @@ export function StorageDialog({
     }
     setPhase('working')
     try {
+      // A checkpoint can land between the dialog's initial scan and this
+      // click. Re-scan right before the delete so its media is protected too.
+      let freshHashes: Set<string>
+      const visit = scanVisit.current
+      try {
+        freshHashes = await scanSnapshotHashes(projectId)
+      } catch {
+        // A close, reopen, or identity change owns the dialog now. Its newer
+        // scan must not be marked failed or have its hashes cleared by this
+        // older visit's rejection.
+        if (visit !== scanVisit.current || useEditorStore.getState().doc.project.id !== projectId) {
+          setPhase('ready')
+          setConfirmedProjectId(null)
+          return
+        }
+        snapshotHashes.current = new Set()
+        setSnapshotReadyKey(null)
+        setSnapshotFailedKey(snapshotKey)
+        toast({
+          title: 'Clean Unused Media is unavailable',
+          description: SNAPSHOT_SCAN_FAILED,
+          variant: 'destructive',
+        })
+        setPhase('ready')
+        setConfirmedProjectId(null)
+        return
+      }
+      if (useEditorStore.getState().doc.project.id !== projectId) {
+        setPhase('ready')
+        setConfirmedProjectId(null)
+        return
+      }
+      snapshotHashes.current = freshHashes
       const outcome = await cleanUnusedMedia({
         projectId,
         lock: currentProjectLock(),
         cleanBlocked: useEditorStore.getState().mediaCleanBlockReason !== null,
         pendingInstall: hasPendingInstall,
-        referenced,
+        referenced: async () => {
+          const hashes = referenced()
+          // The close effect clears the shared ref. Keep the confirmation-time
+          // scan alive through the await, and read once more inside the
+          // cleaner's exclusion for a checkpoint written after that scan.
+          for (const hash of freshHashes) hashes.add(hash)
+          const latest = await scanSnapshotHashes(projectId)
+          for (const hash of latest) hashes.add(hash)
+          // An edit can reference a stored hash while the snapshot scan is
+          // pending. Re-read the live references after the await so the keep
+          // set includes it; a project change makes this empty and the
+          // cleaner's identity recheck refuses the delete.
+          for (const hash of referenced()) hashes.add(hash)
+          // A retained Recent Projects copy is openable from the same project
+          // directory. Keep its media too, or a clean can break that copy.
+          for (const hash of await listRecentProjectMediaHashes(projectId)) hashes.add(hash)
+          return hashes
+        },
         isProjectCurrent: () => useEditorStore.getState().doc.project.id === projectId,
       })
       if (outcome.status === 'ran') {
@@ -382,7 +520,13 @@ export function StorageDialog({
                   size="sm"
                   variant="secondary"
                   data-testid="storage-clean"
-                  disabled={phase === 'working' || candidates === 0 || cleanBlocked}
+                  disabled={
+                    phase === 'working' ||
+                    candidates === 0 ||
+                    cleanBlocked ||
+                    !snapshotsReady ||
+                    snapshotsFailed
+                  }
                   onClick={() => {
                     setConfirmedProjectId(doc.project.id)
                     setPhase('confirm-clean')

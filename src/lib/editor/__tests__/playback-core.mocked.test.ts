@@ -3677,6 +3677,44 @@ describe('decode recovery (mocked browser)', () => {
     core.dispose()
   })
 
+  it('does not skip a replaced source while a decode recovery is in flight', async () => {
+    const { doc, asset } = makeDoc()
+    addVideoClip(doc, { id: 'c1', mediaId: asset.id, start: 0, duration: 10, inPoint: 0 })
+    const gate = deferred<number | undefined>()
+    const { core } = makeCore(doc, { nextKeyframe: () => gate.promise })
+
+    core.seek(2)
+    const oldEl = core['pool'].peek('c1') as HTMLVideoElement
+    setMediaError(oldEl, 3)
+    await vi.waitFor(() => expect(core['recoveryInFlight']).toBe('c1'))
+
+    // Replace the source in place. The project epoch does not move, but the
+    // old element is released; the refresh must acquire the new source.
+    const nextAsset = createMediaAsset({
+      kind: 'video',
+      name: 'next.mp4',
+      duration: 10,
+      width: 640,
+      height: 360,
+      url: 'blob:next',
+    })
+    doc.media.push(nextAsset)
+    doc.project.tracks[0].clips[0]!.mediaId = nextAsset.id
+    core.noteDocChanged(doc)
+    // The project epoch did not move, but the captured element is gone, so the
+    // in-flight recovery no longer describes the live source.
+    expect(core['recoveryIsStale']()).toBe(true)
+    core.refresh(2)
+
+    const newEl = core['pool'].peek('c1') as HTMLVideoElement | undefined
+    expect(newEl).toBeDefined()
+    expect(newEl).not.toBe(oldEl)
+
+    gate.resolve(5)
+    await vi.waitFor(() => expect(core['recoveryInFlight']).toBeNull())
+    core.dispose()
+  })
+
   it('recovers a new project error queued behind a stale recovery', async () => {
     const { doc, asset } = makeDoc()
     addVideoClip(doc, { id: 'c1', mediaId: asset.id, start: 0, duration: 10, inPoint: 0 })
@@ -5143,6 +5181,105 @@ describe('audio mute badge and retry ownership (0.29.5)', () => {
       // Undo restores the doc, not the mute state.
       doc.project.tracks[1].clips = removed
       core.noteDocChanged(doc)
+      expect(events).toEqual([
+        ['a1', true],
+        ['a1', false],
+      ])
+    } finally {
+      core.dispose()
+    }
+  })
+
+  it('a replaced source releases the old element and clears its mute badge', async () => {
+    const { doc } = pairDoc()
+    const events: [string, boolean][] = []
+    const { core } = makeCore(doc, { onAudioMutedChange: (id, muted) => events.push([id, muted]) })
+    try {
+      const oldEl = await muteTwin(core)
+      // An edit that leaves the source alone preserves the failure state.
+      core.noteDocChanged(doc)
+      expect(core['failedAudioClips'].has('a1')).toBe(true)
+      expect(events).toEqual([['a1', true]])
+
+      const fresh = createMediaAsset({
+        kind: 'audio',
+        name: 'fresh.wav',
+        duration: 10,
+        url: 'blob:fresh',
+      })
+      doc.media.push(fresh)
+      doc.project.tracks[1].clips[0]!.mediaId = fresh.id
+      core.noteDocChanged(doc)
+
+      expect(events).toEqual([
+        ['a1', true],
+        ['a1', false],
+      ])
+      expect(core['failedAudioClips'].has('a1')).toBe(false)
+      expect(core['pendingAudioRetries'].has('a1')).toBe(false)
+      expect(core['pool'].peek('a1')).toBeUndefined()
+      // The release reached the old element itself, not just the pool map.
+      expect(oldEl.getAttribute('src')).toBeNull()
+      expect(oldEl.paused).toBe(true)
+
+      // The next acquire builds an element for the new source, and a later edit
+      // with the same source leaves it in place.
+      const clip = doc.project.tracks[1].clips[0]!
+      const next = core['pool'].get(clip, fresh, fresh.url)
+      core.noteDocChanged(doc)
+      expect(core['pool'].peek('a1')).toBe(next)
+    } finally {
+      core.dispose()
+    }
+  })
+
+  it('a relinked URL releases the old element and clears its mute badge', async () => {
+    const { doc, asset } = pairDoc()
+    const events: [string, boolean][] = []
+    const { core } = makeCore(doc, { onAudioMutedChange: (id, muted) => events.push([id, muted]) })
+    try {
+      const oldEl = await muteTwin(core)
+      asset.url = 'blob:relinked'
+      core.noteDocChanged(doc)
+      expect(events).toEqual([
+        ['a1', true],
+        ['a1', false],
+      ])
+      expect(core['failedAudioClips'].has('a1')).toBe(false)
+      expect(core['pendingAudioRetries'].has('a1')).toBe(false)
+      expect(core['pool'].peek('a1')).toBeUndefined()
+      expect(oldEl.getAttribute('src')).toBeNull()
+    } finally {
+      core.dispose()
+    }
+  })
+
+  it('clears a pending retry when the source changes after its element was released', async () => {
+    const { doc } = pairDoc()
+    const events: [string, boolean][] = []
+    const { core } = makeCore(doc, { onAudioMutedChange: (id, muted) => events.push([id, muted]) })
+    try {
+      await muteTwin(core)
+      core.retryAudio('a1')
+      // The failed retry may have released its errored element; force the
+      // no-element case the pool cannot inspect.
+      if (core['pool'].peek('a1')) core['releaseClip']('a1')
+      expect(core['pendingAudioRetries'].has('a1')).toBe(true)
+      expect(core['pool'].peek('a1')).toBeUndefined()
+
+      const fresh = createMediaAsset({
+        kind: 'audio',
+        name: 'fresh.wav',
+        duration: 10,
+        url: 'blob:fresh',
+      })
+      doc.media.push(fresh)
+      doc.project.tracks[1].clips[0]!.mediaId = fresh.id
+      core.noteDocChanged(doc)
+
+      // Without the recorded source identity, a pending retry outlives its
+      // element and keeps the new source muted forever.
+      expect(core['pendingAudioRetries'].has('a1')).toBe(false)
       expect(events).toEqual([
         ['a1', true],
         ['a1', false],

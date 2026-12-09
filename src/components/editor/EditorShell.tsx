@@ -20,8 +20,10 @@ import { CaptionGenerationDialog } from './CaptionGenerationDialog'
 import { StatusBar } from './StatusBar'
 import { ExportDialog } from './ExportDialog'
 import { ReleaseNotesModal } from './ReleaseNotesModal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { CURRENT_VERSION } from '@/lib/releases'
 import { useEditorKeyboard } from '@/hooks/editor/useEditorKeyboard'
+import { useAutosaveHistory } from '@/hooks/editor/useAutosaveHistory'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { refreshPausedPreview } from '@/lib/editor/playback/preview'
 import { playbackRef } from '@/lib/editor/playback/engine-ref'
@@ -55,6 +57,9 @@ import {
   ensureProjectLock,
   releaseProjectLock,
   restoreAutosaveProject,
+  setDirtyConfirmHandler,
+  DirtyConfirmError,
+  type DirtyConfirmRequest,
 } from '@/lib/editor/project-io'
 import { disposeAll, syncFilmstrips } from '@/lib/editor/media/filmstrip-cache'
 import { toast } from '@/hooks/use-toast'
@@ -78,6 +83,8 @@ const CAPTIONS_WORKSPACE_MEDIA_SIZE = 40
 export function EditorShell({ interactive = true }: { interactive?: boolean } = {}) {
   const [exportOpen, setExportOpen] = useState(false)
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false)
+  const [dirtyConfirm, setDirtyConfirm] = useState<DirtyConfirmRequest | null>(null)
+  const dirtyConfirmResolve = useRef<((ok: boolean) => void) | null>(null)
   // False until the mount effect finished the autosave discovery; the greeting
   // effect holds back until this flips (see the scan comment below).
   const [autosaveScanned, setAutosaveScanned] = useState(false)
@@ -306,6 +313,32 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
     })
   }, [cancelCaptionsWorkspace])
 
+  // One dirty-replace dialog for every install path. The bridge resolves the
+  // waiting install entry point; an unmount refuses any pending replacement.
+  const settleDirtyConfirm = useCallback((ok: boolean) => {
+    const resolve = dirtyConfirmResolve.current
+    dirtyConfirmResolve.current = null
+    setDirtyConfirm(null)
+    resolve?.(ok)
+  }, [])
+
+  useEffect(() => {
+    setDirtyConfirmHandler(
+      (request) =>
+        new Promise<boolean>((resolve) => {
+          // A second request cannot overlap: the first install owns the slot.
+          dirtyConfirmResolve.current?.(false)
+          dirtyConfirmResolve.current = resolve
+          setDirtyConfirm(request)
+        }),
+    )
+    return () => {
+      setDirtyConfirmHandler(null)
+      dirtyConfirmResolve.current?.(false)
+      dirtyConfirmResolve.current = null
+    }
+  }, [])
+
   // The initial doc never routes through installProject, so it must announce
   // itself here: without the shared hold, another tab could clean this
   // project's stored bytes while this tab is the one importing them.
@@ -319,28 +352,12 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
     return () => releaseProjectLock()
   }, [])
 
-  // Undo and redo restore docs without calling installProject, so a restore
-  // that crosses projects would leave the previous project's hold active.
-  // Re-sync the shared hold whenever the live project identity changes; the
-  // call is idempotent when the project did not change.
-  useEffect(() => {
-    return useEditorStore.subscribe((state, previous) => {
-      if (state.doc.project.id !== previous.doc.project.id) {
-        void ensureProjectLock(state.doc)
-        // An undo/redo that crosses projects switches the registered faces
-        // too; loadProjectFonts runs for a project whose fonts are not active.
-        // Repaint when they land so the paused monitor does not keep the
-        // fallback frame (and its fallback text metrics) indefinitely.
-        void activateProjectFonts(state.doc).then(refreshPausedPreview)
-      }
-    })
-  }, [])
-
   // A paused tab cannot autosave, a failed autosave has not reached the shared
   // slot, and a pending install has not finished saving either. An edit during
   // the retry interval moves the status back to pending while the install is
   // still owed, so check the obligation at unload time rather than only at
-  // mount.
+  // mount. The store's `dirty` flag is deliberately NOT consulted here: it
+  // gates replacing the document, while autosave is the tab-close safety net.
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       if (!autosavePaused && autosaveStatus !== 'error' && !hasPendingInstall()) return
@@ -487,6 +504,7 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
   }, [])
 
   useEditorKeyboard(handleSave, interactive)
+  useAutosaveHistory()
 
   const restoreAutosave = async () => {
     // Read the current restore at click time: the banner's render closure
@@ -518,7 +536,13 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
         title: 'Session restored',
         description: description || undefined,
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof DirtyConfirmError) {
+        // The slot and the banner are still valid; keep them so the user can
+        // retry instead of discarding the recovery copy on a dialog failure.
+        toast({ title: 'Restore failed', description: error.message, variant: 'destructive' })
+        return
+      }
       toast({ title: 'Restore failed', variant: 'destructive' })
       void clearAutosave(restore.raw)
       useEditorStore.getState().clearPendingRestore()
@@ -787,6 +811,16 @@ export function EditorShell({ interactive = true }: { interactive?: boolean } = 
       <CaptionGenerationDialog />
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} />
       <ReleaseNotesModal open={releaseNotesOpen} onOpenChange={setReleaseNotesOpen} />
+      <ConfirmDialog
+        open={dirtyConfirm !== null}
+        title={dirtyConfirm?.title ?? 'Discard unsaved changes?'}
+        description={dirtyConfirm?.description}
+        confirmLabel={dirtyConfirm?.confirmLabel ?? 'Replace'}
+        onConfirm={() => settleDirtyConfirm(true)}
+        onOpenChange={(open) => {
+          if (!open) settleDirtyConfirm(false)
+        }}
+      />
     </div>
   )
 }

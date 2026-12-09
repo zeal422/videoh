@@ -46,6 +46,7 @@ import {
   currentCoordinationGeneration,
   finishNonLivePendingInstall,
   isCurrentCoordinationGeneration,
+  isAutosaveOwner,
   markAutosaveImported,
   markInstallPending,
   pauseOtherAutosaveTabs,
@@ -88,7 +89,9 @@ import { ProjectLock } from './media/project-lock'
 import { rehydrateMedia, revokeRehydratedUrls } from './media/rehydrate'
 import { shouldProxy } from './proxy'
 import { parseSerializedDoc, projectFileName, serializeDoc } from './serialization'
-import { useEditorStore } from './store'
+import { recordSnapshot } from './autosave-history-store'
+import { recordRecentProject } from './recent-projects-store'
+import { stableDocForRender, useEditorStore } from './store'
 import type { Doc, MediaAsset, PendingRestore } from './types'
 
 /**
@@ -135,6 +138,112 @@ export function isProjectTokenCurrent(token: ProjectToken): boolean {
   return state.projectEpoch === token.epoch && state.doc.project.id === token.projectId
 }
 
+// dirty-replace confirmation (0.37.0)
+
+export interface DirtyConfirmRequest {
+  title: string
+  description: string
+  confirmLabel: string
+}
+
+type DirtyConfirmHandler = (request: DirtyConfirmRequest) => Promise<boolean>
+
+let dirtyConfirmHandler: DirtyConfirmHandler | null = null
+
+/** A dirty-replace confirmation could not be shown or completed. */
+export class DirtyConfirmError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'DirtyConfirmError'
+  }
+}
+
+/**
+ * Registers the one UI bridge that shows the shared ConfirmDialog. The shell
+ * owns it; unit tests can install their own. Without a handler a dirty
+ * document is never replaced (fail closed), so a path that forgot to host the
+ * dialog cannot silently discard edits.
+ */
+export function setDirtyConfirmHandler(handler: DirtyConfirmHandler | null): void {
+  dirtyConfirmHandler = handler
+}
+
+/** The live document revision, sampled before an asynchronous install prep. */
+export function currentDocRevision(): number {
+  return useEditorStore.getState().docRevision
+}
+
+/**
+ * Ask before replacing a dirty document. A clean document proceeds without a
+ * prompt. `action` names the operation in the dialog.
+ */
+export async function confirmDirtyInstall(action: string): Promise<boolean> {
+  if (!useEditorStore.getState().dirty) return true
+  if (!dirtyConfirmHandler) {
+    throw new DirtyConfirmError(
+      'The unsaved-changes confirmation is unavailable, so the current project was left unchanged.',
+    )
+  }
+  try {
+    return await dirtyConfirmHandler({
+      title: 'Discard unsaved changes?',
+      description: `The current project has changes that were not saved. ${action} replaces it and resets the undo history.`,
+      confirmLabel: action,
+    })
+  } catch {
+    throw new DirtyConfirmError(
+      'The unsaved-changes confirmation failed, so the current project was left unchanged.',
+    )
+  }
+}
+
+/**
+ * Recheck after asynchronous parse, rehydration, font staging, or a picker
+ * wait. If the document changed and is still dirty, ask again; the caller
+ * discards its prepared doc, lock, and rehydrated URLs on refusal.
+ */
+export async function recheckDirtyInstall(
+  action: string,
+  revision: number,
+): Promise<number | null> {
+  // A previewed confirmation can still race a change that lands while the
+  // dialog is open. Ask again for each newer revision, bounded so a runaway
+  // background writer cannot trap the caller. The accepted revision is
+  // returned so a caller can compare it in the same synchronous block as the
+  // install, after every await has finished.
+  let expected = revision
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const state = useEditorStore.getState()
+    if (!state.dirty) return state.docRevision
+    if (state.docRevision === expected) return expected
+    const offered = state.docRevision
+    if (!(await confirmDirtyInstall(action))) return null
+    if (useEditorStore.getState().docRevision === offered) return offered
+    expected = offered
+  }
+  return null
+}
+
+/**
+ * The last asynchronous step before an install. It repeats the recheck once
+ * when a newer revision lands between the two continuations, then returns the
+ * revision the caller must still see live in its own synchronous pre-install
+ * block. A null means the install must be abandoned.
+ */
+export async function confirmInstallRevision(
+  action: string,
+  revision: number,
+): Promise<number | null> {
+  let expected = revision
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const accepted = await recheckDirtyInstall(action, expected)
+    if (accepted === null) return null
+    if (currentDocRevision() === accepted) return accepted
+    expected = accepted
+  }
+  return null
+}
+
 /** Releases a probed asset whose project was replaced before it was attached. */
 function discardFreshMedia(asset: MediaAsset): void {
   if (!asset.url) return
@@ -177,8 +286,14 @@ async function storedHashesCovered(
  * produced, so a copy is never written with unclaimed bytes. Returns filename.
  */
 export async function downloadProjectJSON(): Promise<string> {
-  const snapshot = useEditorStore.getState().doc
+  // A live drag's transient frame is not committed state. Save the pre-gesture
+  // base so a later cancel cannot make markSaved clear a different document.
+  const snapshot = stableDocForRender(useEditorStore.getState().doc)
   const token = currentProjectToken()
+  const revision = currentDocRevision()
+  // Capture the save time with the snapshot, not when the async claim path
+  // finishes: a slow older save must not look newer than a later one.
+  const savedAt = new Date().toISOString()
   const json = JSON.stringify(serializeDoc(snapshot), null, 2)
   const hashes = collectMediaHashes(snapshot)
   if (hashes.length > 0) {
@@ -265,6 +380,21 @@ export async function downloadProjectJSON(): Promise<string> {
   a.download = filename
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 2000)
+  // Only the revision this save actually captured can be marked saved: an edit
+  // that landed while the claim wrote keeps the document dirty.
+  if (isProjectTokenCurrent(token)) useEditorStore.getState().markSaved(revision)
+  // Snapshot history and the recent list are non-fatal conveniences: an
+  // IndexedDB failure must never fail a save that already downloaded. Defer the
+  // extra serialization out of the save's own critical path.
+  setTimeout(() => {
+    void recordSnapshot({
+      doc: snapshot,
+      projectEpoch: token.epoch,
+      name: snapshot.project.name,
+      reason: 'manual',
+    }).catch(() => undefined)
+    void recordRecentProject(snapshot, savedAt).catch(() => undefined)
+  }, 0)
   return filename
 }
 
@@ -582,7 +712,11 @@ export function releaseProjectLock(): void {
  * never dropped before this install commits. The fallback acquisition is not
  * awaited so this stays synchronous.
  */
-export function installProject(doc: Doc, stagedFonts?: StagedProjectFonts): void {
+export function installProject(
+  doc: Doc,
+  stagedFonts?: StagedProjectFonts,
+  dirtyAfterInstall = false,
+): void {
   bumpProjectGeneration()
   revokeAllProxies()
   // The font registry follows the installed project. An open stages the
@@ -599,6 +733,20 @@ export function installProject(doc: Doc, stagedFonts?: StagedProjectFonts): void
   const prepared = takePreparedLock(doc.project.id)
   const store = useEditorStore.getState()
   store.replaceDoc(doc)
+  // replaceDoc clears dirty for every install. The autosave banner's recovery
+  // copy is not an explicit save, so that one path marks it dirty again.
+  if (dirtyAfterInstall) store.setDirty(true)
+  const epoch = useEditorStore.getState().projectEpoch
+  // Defer the baseline serialization: an install is synchronous, and the
+  // open/save path may still be coordinating its own serialized snapshot.
+  setTimeout(() => {
+    void recordSnapshot({
+      doc,
+      projectEpoch: epoch,
+      name: doc.project.name,
+      reason: 'install',
+    }).catch(() => undefined)
+  }, 0)
   store.clearPendingRestore()
   // A fresh install has no unclaimed stored bytes; a degraded open sets the
   // reason again after this call.
@@ -636,6 +784,8 @@ async function prepareForInstall(
   warnings: string[]
   claimFailure: 'claims-missing' | 'claim-write' | 'storage-unavailable' | null
   stagedFonts: StagedProjectFonts
+  lock: ProjectLock
+  urls: string[]
 } | null> {
   const lock = await ensureProjectLock(doc, { forInstall: true })
   if (!lock || !isCurrentProjectLoad(loadId)) {
@@ -678,7 +828,14 @@ async function prepareForInstall(
   const warnings = [...rehydration.warnings]
   if (claimFailure) warnings.push(CLAIM_FAILURE_WARNINGS[claimFailure])
   warnings.push(...stagedFonts.warnings)
-  return { doc: rehydration.doc, warnings, claimFailure, stagedFonts }
+  return {
+    doc: rehydration.doc,
+    warnings,
+    claimFailure,
+    stagedFonts,
+    lock,
+    urls: rehydration.urls,
+  }
 }
 
 /**
@@ -693,18 +850,53 @@ async function prepareForInstall(
  */
 export async function openProjectFile(file: File): Promise<void> {
   const loadId = bumpProjectGeneration()
+  const guardRevision = currentDocRevision()
   // `installProject` bumps the generation itself, so after it starts a load can
   // no longer look "current". Track that transition explicitly: a stale id
   // means superseded only while installation has not started; a failure after
   // that point must still be reported.
   let installStarted = false
   try {
+    if (!(await confirmDirtyInstall('Open Project'))) return
     const { doc: parsed, warnings: parseWarnings } = await loadProjectFile(file)
     if (!isCurrentProjectLoad(loadId)) return // a newer request superseded this one
     const prepared = await prepareForInstall(parsed, loadId)
     if (!prepared) return
+    // The document can change while parsing, rehydrating, staging fonts, or
+    // waiting for the lock. Recheck the revision before replacing it.
+    let acceptedRevision: number | null
+    try {
+      acceptedRevision = await confirmInstallRevision('Open Project', guardRevision)
+    } catch (error) {
+      // A failed confirmation still owns the prepared lock and URLs.
+      revokeRehydratedUrls(prepared.urls)
+      discardProjectLock(prepared.lock)
+      throw error
+    }
+    if (acceptedRevision === null) {
+      revokeRehydratedUrls(prepared.urls)
+      discardProjectLock(prepared.lock)
+      return
+    }
+    // Another install can land while the confirmation is pending. Its newer
+    // generation owns the live project; this older open must not replace it.
+    if (!isCurrentProjectLoad(loadId)) {
+      revokeRehydratedUrls(prepared.urls)
+      discardProjectLock(prepared.lock)
+      return
+    }
+    // The comparison and the install share this synchronous block, with no
+    // await between them.
+    if (currentDocRevision() !== acceptedRevision) {
+      revokeRehydratedUrls(prepared.urls)
+      discardProjectLock(prepared.lock)
+      return
+    }
     installStarted = true
     installProject(prepared.doc, prepared.stagedFonts)
+    setTimeout(() => {
+      void recordRecentProject(prepared.doc).catch(() => undefined)
+    }, 0)
     if (prepared.claimFailure) {
       useEditorStore
         .getState()
@@ -744,6 +936,9 @@ export async function restoreAutosaveProject(
   stillWanted: () => boolean = () => true,
 ): Promise<{ doc: Doc; warnings: string[] } | null> {
   const loadId = bumpProjectGeneration()
+  const guardRevision = currentDocRevision()
+  if (!(await confirmDirtyInstall('Restore Autosaved Session'))) return null
+  if (!isCurrentProjectLoad(loadId) || !stillWanted()) return null
   const lock = await ensureProjectLock(restore.doc, { forInstall: true })
   if (!lock || !isCurrentProjectLoad(loadId) || !stillWanted()) {
     discardProjectLock(lock)
@@ -761,8 +956,33 @@ export async function restoreAutosaveProject(
     discardProjectLock(lock)
     return null
   }
+  let acceptedRevision: number | null
+  try {
+    acceptedRevision = await confirmInstallRevision('Restore Autosaved Session', guardRevision)
+  } catch (error) {
+    revokeRehydratedUrls(rehydration.urls)
+    discardProjectLock(lock)
+    throw error
+  }
+  if (acceptedRevision === null) {
+    revokeRehydratedUrls(rehydration.urls)
+    discardProjectLock(lock)
+    return null
+  }
+  if (!isCurrentProjectLoad(loadId) || !stillWanted()) {
+    revokeRehydratedUrls(rehydration.urls)
+    discardProjectLock(lock)
+    return null
+  }
+  if (currentDocRevision() !== acceptedRevision) {
+    revokeRehydratedUrls(rehydration.urls)
+    discardProjectLock(lock)
+    return null
+  }
   const doc = rehydration.doc
-  installProject(doc, stagedFonts)
+  // Recovery state is not an explicit save: the restored document stays dirty
+  // until the user saves or takes a manual snapshot.
+  installProject(doc, stagedFonts, true)
   return {
     doc,
     warnings: [...restore.warnings, ...rehydration.warnings, ...stagedFonts.warnings],
@@ -1171,7 +1391,9 @@ async function writeBundleToHandle(
 export async function exportProjectBundle(
   options: { confirmMissingFonts?: boolean } = {},
 ): Promise<BundleExportOutcome> {
-  const snapshot = useEditorStore.getState().doc
+  const snapshot = stableDocForRender(useEditorStore.getState().doc)
+  const revision = currentDocRevision()
+  const exportToken = currentProjectToken()
   const exportGeneration = bundleExportGeneration
   const suggestedName = bundleFileName(snapshot.project.name)
   const picker = (window as SaveFilePickerWindow).showSaveFilePicker
@@ -1209,6 +1431,7 @@ export async function exportProjectBundle(
     const { filename, entries, bytes, warnings } = prepared.bundle
     if (handle) {
       await writeBundleToHandle(handle, entries)
+      if (isProjectTokenCurrent(exportToken)) useEditorStore.getState().markSaved(revision)
       return {
         status: 'saved',
         filename,
@@ -1219,6 +1442,7 @@ export async function exportProjectBundle(
     assertBundleFitsBlob(bytes)
     const blob = await zipBlob(entries)
     downloadBlob(blob, filename)
+    if (isProjectTokenCurrent(exportToken)) useEditorStore.getState().markSaved(revision)
     return {
       status: 'saved',
       filename,
@@ -1252,15 +1476,25 @@ function durationForImport(probed: number, serialized: number): number {
  */
 export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
   const loadId = bumpProjectGeneration()
-  // The mount that started this import owns every post-install write. A
-  // teardown or remount invalidates it, and a replacement session must not see
-  // this import's status changes, broadcasts, slot writes, or retry timers.
+  const guardRevision = currentDocRevision()
+  // Capture the mount before the confirmation dialog. Teardown does not bump
+  // projectGeneration, so a remount during the dialog must invalidate this
+  // import through the coordination generation instead.
   const coordinationGeneration = currentCoordinationGeneration()
+  if (!(await confirmDirtyInstall('Open Project Bundle'))) {
+    return { status: 'cancelled', warnings: [] }
+  }
+  if (!isCurrentProjectLoad(loadId) || !isCurrentCoordinationGeneration(coordinationGeneration)) {
+    return { status: 'cancelled', warnings: [] }
+  }
   const probedUrls: string[] = []
   let activityStarted = false
   let claimId: string | null = null
   let claimProjectId: string | null = null
   let ownershipEpoch: number | null = null
+  // A declined import must give the live project's pre-import ownership back.
+  // The claim always advances to a new epoch, and release clears the record.
+  let ownedBeforeClaim = false
   let pauseRequestId: string | null = null
   let installAttempted = false
   let installed = false
@@ -1350,6 +1584,11 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
     // see this import's claim gone (unless a newer import still holds it).
     if (ownershipEpoch !== null) {
       releaseAutosaveOwnership(ownershipEpoch, coordinationGeneration)
+      // releaseAutosaveOwnership skips a newer import's epoch and a stale
+      // mount. Only reclaim when this abort actually dropped this tab's hold.
+      if (ownedBeforeClaim && generationCurrent() && !isAutosaveOwner()) {
+        await claimAutosaveOwnership().catch(() => undefined)
+      }
     }
     resolvePause()
   }
@@ -1494,6 +1733,7 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
       return { status: 'cancelled', warnings: [] }
     }
 
+    ownedBeforeClaim = isAutosaveOwner()
     const claim = await claimAutosaveOwnership()
     if (!claim.ok) throw new BundleImportError(claim.reason)
     ownershipEpoch = claim.epoch
@@ -1596,12 +1836,28 @@ export async function openBundleFile(file: File): Promise<BundleOpenOutcome> {
       for (const url of probedUrls) URL.revokeObjectURL(url)
       return { status: 'cancelled', warnings: [] }
     }
+    // The document can change while the archive validates, media probes, and
+    // claims write. Recheck the revision before the one install.
+    const acceptedRevision = await confirmInstallRevision('Open Project Bundle', guardRevision)
+    if (
+      acceptedRevision === null ||
+      !isCurrentProjectLoad(loadId) ||
+      !generationCurrent() ||
+      currentDocRevision() !== acceptedRevision
+    ) {
+      await abortPreInstall()
+      for (const url of probedUrls) URL.revokeObjectURL(url)
+      return { status: 'cancelled', warnings: [] }
+    }
     // The doc change triggers the ordinary debounced save. Record the marker
     // requirement first, so that save cannot write the imported slot without it.
     requireAutosaveImportFence(doc.project.id)
     installAttempted = true
     installProject(hydrated, stagedFonts)
     installed = true
+    setTimeout(() => {
+      void recordRecentProject(hydrated).catch(() => undefined)
+    }, 0)
     installedContext = { projectId: doc.project.id, installId, warnings }
     // installProject advances the project generation, so this fresh token
     // identifies the installed project for every post-install check while the

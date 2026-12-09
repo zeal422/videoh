@@ -67,7 +67,8 @@ import {
   lutGridByteLength,
 } from './lut'
 import { sanitizeSequenceRangeField } from './sequence-range'
-import { sanitizeTrackPan } from './audio-mixer'
+import { eqIsNeutral, sanitizeTrackEq, sanitizeTrackPan } from './audio-mixer'
+import { stableTextHash } from './retention'
 import { applyMarkerPatch, isMarkerColor } from './markers'
 import {
   isValidContentHash,
@@ -140,7 +141,7 @@ import type {
  * current one, so older files load with the newer features absent; only files
  * from a NEWER app version are refused.
  */
-export const SERIALIZATION_VERSION = 13
+export const SERIALIZATION_VERSION = 14
 export const PROJECT_FILE_EXTENSION = '.veproj.json'
 
 export interface SerializedMedia {
@@ -214,7 +215,10 @@ export function parseSerializedDoc(text: string): {
   } catch {
     throw new SerializationError('File is not valid JSON')
   }
-  return deserializeDoc(data)
+  // A legacy file has no durable document id. Derive one from the file text so
+  // reopening the unchanged original keeps its session version history; a
+  // save persists the id and later edits keep it.
+  return deserializeDoc(data, `doc_legacy_${stableTextHash(text)}`)
 }
 
 /**
@@ -298,7 +302,10 @@ function hydrationWarnings(stats: HydrationStats): string[] {
 }
 
 /** Validates an unknown parsed value and converts it into a live Doc. */
-export function deserializeDoc(data: unknown): {
+export function deserializeDoc(
+  data: unknown,
+  legacyDocumentId?: string,
+): {
   doc: Doc
   missingMediaIds: string[]
   warnings: string[]
@@ -378,6 +385,14 @@ export function deserializeDoc(data: unknown): {
   const projectRange = hydrateSequenceRange(projectRaw.sequenceIn, projectRaw.sequenceOut)
   const project: Project = {
     id: projectId,
+    // A missing or blank identity regenerates once; every save then persists
+    // it, so version history stays attached to this document across reloads.
+    documentId: (() => {
+      const raw = typeof projectRaw.documentId === 'string' ? projectRaw.documentId.trim() : ''
+      return raw && raw.length <= 160 && !/[\u0000-\u001f\u007f]/.test(raw)
+        ? raw
+        : (legacyDocumentId ?? uid('doc'))
+    })(),
     name: typeof projectRaw.name === 'string' ? projectRaw.name : 'Imported Project',
     width: projectWidth,
     height: projectHeight,
@@ -576,6 +591,9 @@ function hydrateTracks(
     const name = rawName || 'Track'
     const gain = version >= 12 && kind === 'audio' ? sanitizeGain(t.gain) : undefined
     const pan = version >= 12 && kind === 'audio' ? sanitizeTrackPan(t.pan) : undefined
+    const eq = version >= 14 && kind === 'audio' ? sanitizeTrackEq(t.eq) : undefined
+    const compressor = version >= 14 && kind === 'audio' && t.compressor === true
+    const denoise = version >= 14 && kind === 'audio' && t.denoise === true
     // 0.18.0 autoName. An explicit false is the only way to pin a custom
     // name; otherwise a name matching `^[VAT]\d+$` is editor-generated and
     // may renumber. Legacy files have no flag, so they take that fallback.
@@ -596,6 +614,9 @@ function hydrateTracks(
       ...(t.solo === true && kind === 'audio' ? { solo: true as const } : {}),
       ...(gain !== undefined && gain !== 1 ? { gain } : {}),
       ...(pan !== undefined && pan !== 0 ? { pan } : {}),
+      ...(eq !== undefined && !eqIsNeutral(eq) ? { eq } : {}),
+      ...(compressor ? { compressor: true as const } : {}),
+      ...(denoise ? { denoise: true as const } : {}),
       ...(t.locked === true ? { locked: true as const } : {}),
       ...(typeof t.groupId === 'string' && t.groupId ? { groupId: t.groupId } : {}),
       clips: (Array.isArray(t.clips) ? (t.clips as Record<string, unknown>[]) : []).flatMap((c) => {

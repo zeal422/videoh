@@ -264,3 +264,14 @@ export const RECORDING_SOFT_MAX_BYTES = RECORDING_MAX_BYTES - RECORDING_CAP_HEAD
 export const RECORDING_WARN_RATIO = 0.8
 export const RECORDING_VIDEO_BITS_PER_SECOND = 6_000_000
 export const RECORDING_AUDIO_BITS_PER_SECOND = 128_000
+
+/**
+ * Persistence budgets (0.37.0). Snapshot history is per project; the recent
+ * list and the effect preset library are global.
+ */
+export const AUTOSAVE_HISTORY_LIMIT = 20
+export const AUTOSAVE_HISTORY_BYTES = 200 * 1024 * 1024
+export const RECENT_PROJECTS_LIMIT = 10
+export const RECENT_PROJECTS_BYTES = 200 * 1024 * 1024
+export const EFFECT_PRESET_LIMIT = 100
+export const EFFECT_PRESET_LIBRARY_BYTES = 5 * 1024 * 1024

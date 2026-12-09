@@ -213,10 +213,10 @@ describe('A/V linked clips (Premiere-style split + unlink)', () => {
     expect(clipView).toMatch(/data-testid="menu-generate-captions"/)
     expect(clipView).toMatch(/Generate Captions for Sequence\.\.\./)
     expect(clipView).toMatch(/data-testid="menu-delete"/)
-    // Task 20 additions: manual Link + Ripple Delete + Ctrl+K hint.
+    // Task 20 additions: manual Link + Ripple Delete + the resolved split hint.
     expect(clipView).toMatch(/data-testid="menu-link"/)
     expect(clipView).toMatch(/data-testid="menu-ripple-delete"/)
-    expect(clipView).toMatch(/Split at Playhead\s*<ContextMenuShortcut>Ctrl\+K/)
+    expect(clipView).toMatch(/Split at Playhead[\s\S]{0,240}shortcut\('clip\.split'\)/)
     // Right-click selects the clip before any menu action runs — but NEVER
     // collapses an existing multi-selection.
     expect(clipView).toMatch(
@@ -297,7 +297,7 @@ describe('A/V linked clips (Premiere-style split + unlink)', () => {
       /nearestEditPoint\(\s*doc,\s*playhead,\s*'next',\s*store\.activeSequencePath/,
     )
     expect(keyboard).toMatch(/FRAME_STEPS/)
-    expect(keyboard).toMatch(/'\\\\'/)
+    expect(read('src/lib/editor/shortcuts.ts')).toMatch(/'\\\\'/)
     // Mute still routes to the audio twin; G opens the gain dialog by event.
     expect(executor).toMatch(/audibleClipId\(state\.doc, primary\)/)
     expect(keyboard).toMatch(/UI_EVENTS\.AUDIO_GAIN/)
@@ -593,6 +593,18 @@ describe('effects UI wiring (0.8.6)', () => {
   const inspector = read('src/components/editor/InspectorPanel.tsx')
   const preview = read('src/components/editor/PreviewPanel.tsx')
   const timeline = read('src/components/editor/timeline/TimelinePanel.tsx')
+
+  it('remounts the preset section per clip and install, and guards a submitted rename', () => {
+    const controls = read('src/components/editor/effect-controls/EffectControlsPanel.tsx')
+    expect(
+      controls.match(
+        /<AppliedEffectsSection key=\{`\$\{projectEpoch\}:\$\{clip\.id\}`\} clip=\{clip\} \/>/g,
+      ),
+    ).toHaveLength(2)
+    expect(applied).toMatch(
+      /current === preset\.id[\s\S]*renameSession\.current === session[\s\S]*renameDraft\.current === submitted/,
+    )
+  })
 
   it('the picker offers the four stack effects with the matte track submenu', () => {
     expect(applied).toMatch(/aria-label="Add effect"/)

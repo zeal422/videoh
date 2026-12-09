@@ -13,6 +13,8 @@ export const UI_EVENTS = {
   AUDIO_GAIN: 'editor:audio-gain',
   /** Marker edit gestures open the shared MarkerDialog. */
   MARKER_EDIT: 'editor:marker-edit',
+  /** Clip > Replace Clip and the ClipView row open ReplaceClipDialog. */
+  REPLACE_CLIP: 'editor:replace-clip',
 } as const
 
 /** Attribute on the timeline's scroll container. */

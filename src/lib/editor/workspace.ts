@@ -18,9 +18,16 @@ import type { KeyframeProperty } from './types'
 export type PanelId = 'media' | 'preview' | 'source' | 'inspector' | 'timeline'
 export type PanelSizeId = 'media' | 'source' | 'inspector' | 'timeline'
 /** Left library tab. The Captions cue list is a tab, not a panel. */
-export type LibraryTab = 'media' | 'project' | 'captions' | 'mixer'
+export type LibraryTab = 'media' | 'project' | 'captions' | 'mixer' | 'history' | 'markers'
 
-export const LIBRARY_TABS: readonly LibraryTab[] = ['media', 'project', 'captions', 'mixer']
+export const LIBRARY_TABS: readonly LibraryTab[] = [
+  'media',
+  'project',
+  'captions',
+  'mixer',
+  'history',
+  'markers',
+]
 
 export interface PanelInfo {
   id: PanelId
@@ -108,7 +115,12 @@ function asBool(value: unknown): boolean {
 }
 
 function asLibraryTab(value: unknown): LibraryTab {
-  return value === 'media' || value === 'project' || value === 'captions' || value === 'mixer'
+  return value === 'media' ||
+    value === 'project' ||
+    value === 'captions' ||
+    value === 'mixer' ||
+    value === 'history' ||
+    value === 'markers'
     ? value
     : 'media'
 }

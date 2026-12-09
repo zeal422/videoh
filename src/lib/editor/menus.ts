@@ -29,6 +29,9 @@ export type MenuActionId =
   | 'file.saveProject'
   | 'file.exportBundle'
   | 'file.exportMedia'
+  | 'file.exportStillFrame'
+  | 'file.recentProjects'
+  | 'file.versionHistory'
   | 'edit.undo'
   | 'edit.redo'
   | 'edit.selectAll'
@@ -40,6 +43,7 @@ export type MenuActionId =
   | 'clip.closeGaps'
   | 'clip.joinClips'
   | 'clip.freezeFrame'
+  | 'clip.replaceSource'
   | 'clip.cut'
   | 'clip.copy'
   | 'clip.paste'
@@ -131,6 +135,10 @@ export interface MenuContext {
    * sequence has a visible clip with online media under the playhead.
    */
   canFreezeFrame: boolean
+  /** "Export Still Frame" can capture the playhead (empty frames are legal). */
+  canExportStillFrame: boolean
+  /** The selection is a replaceable media clip or complete linked group. */
+  canReplaceClip: boolean
   /** At least one clip is selected — "Create Compound Clip" would do something. */
   canCreateCompound: boolean
   /**
@@ -159,6 +167,11 @@ export interface MenuContext {
   panelHidden: Record<PanelId, boolean>
   /** Active left-library tab (Window > Captions checks only the Captions tab). */
   libraryTab: LibraryTab
+  /**
+   * Display strings for menu rows, keyed by action id. Built from the shortcut
+   * registry so a remap, alias, or platform modifier cannot leave a stale copy.
+   */
+  shortcuts: Record<string, string>
   /** True when the layout differs from the default (hidden or resized). */
   workspaceDirty: boolean
   /**
@@ -240,19 +253,37 @@ export const MENU_SPECS: MenuSpec[] = [
         action: 'file.openBundle',
       },
       { id: 'file.import', kind: 'item', label: 'Import Media…', action: 'file.importMedia' },
+      {
+        id: 'file.recentProjects',
+        kind: 'item',
+        label: 'Recent Projects…',
+        action: 'file.recentProjects',
+      },
       { id: 'file.sep1', kind: 'separator' },
       {
         id: 'file.save',
         kind: 'item',
         label: 'Save Project',
         action: 'file.saveProject',
-        shortcut: 'Ctrl+S',
       },
       {
         id: 'file.exportBundle',
         kind: 'item',
         label: 'Export Project Bundle…',
         action: 'file.exportBundle',
+      },
+      {
+        id: 'file.versionHistory',
+        kind: 'item',
+        label: 'Version History…',
+        action: 'file.versionHistory',
+      },
+      {
+        id: 'file.exportStillFrame',
+        kind: 'item',
+        label: 'Export Still Frame',
+        action: 'file.exportStillFrame',
+        enabled: (ctx) => ctx.canExportStillFrame,
       },
       { id: 'file.export', kind: 'item', label: 'Export Media…', action: 'file.exportMedia' },
     ],
@@ -266,7 +297,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Undo',
         action: 'edit.undo',
-        shortcut: 'Ctrl+Z',
         enabled: canUndo,
       },
       {
@@ -274,7 +304,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Redo',
         action: 'edit.redo',
-        shortcut: 'Ctrl+Shift+Z',
         enabled: canRedo,
       },
       { id: 'edit.sep1', kind: 'separator' },
@@ -283,7 +312,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Select All',
         action: 'edit.selectAll',
-        shortcut: 'Ctrl+A',
         enabled: hasClips,
       },
       {
@@ -291,7 +319,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Deselect All',
         action: 'edit.deselectAll',
-        shortcut: 'Ctrl+Shift+A',
         enabled: hasSelection,
       },
     ],
@@ -305,7 +332,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Add Edit',
         action: 'clip.split',
-        shortcut: 'Ctrl+K',
         enabled: canSplit,
       },
       {
@@ -313,7 +339,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Duplicate',
         action: 'clip.duplicate',
-        shortcut: 'D',
         enabled: hasSelection,
       },
       {
@@ -321,7 +346,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Delete',
         action: 'clip.delete',
-        shortcut: 'Del',
         enabled: hasSelection,
       },
       {
@@ -329,7 +353,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Ripple Delete',
         action: 'clip.rippleDelete',
-        shortcut: 'Shift+Del',
         enabled: hasSelection,
       },
       {
@@ -355,13 +378,19 @@ export const MENU_SPECS: MenuSpec[] = [
         action: 'clip.freezeFrame',
         enabled: canFreezeFrame,
       },
+      {
+        id: 'clip.replaceSource',
+        kind: 'item',
+        label: 'Replace Clip…',
+        action: 'clip.replaceSource',
+        enabled: (ctx) => ctx.canReplaceClip,
+      },
       { id: 'clip.sep1', kind: 'separator' },
       {
         id: 'clip.cut',
         kind: 'item',
         label: 'Cut',
         action: 'clip.cut',
-        shortcut: 'Ctrl+X',
         enabled: hasSelection,
       },
       {
@@ -369,7 +398,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Copy',
         action: 'clip.copy',
-        shortcut: 'Ctrl+C',
         enabled: hasSelection,
       },
       {
@@ -377,7 +405,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Paste at Playhead',
         action: 'clip.paste',
-        shortcut: 'Ctrl+V',
         enabled: canPaste,
       },
       {
@@ -385,7 +412,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Link',
         action: 'clip.link',
-        shortcut: 'Ctrl+L',
         enabled: canLink,
       },
       {
@@ -393,7 +419,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Unlink Audio/Video',
         action: 'clip.unlink',
-        shortcut: 'Ctrl+L',
         enabled: selectionLinked,
       },
       { id: 'clip.sep2', kind: 'separator' },
@@ -402,7 +427,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'checkbox',
         label: 'Mute',
         action: 'clip.toggleMute',
-        shortcut: 'Shift+E',
         enabled: hasAudioSelection,
         checked: (ctx) => ctx.selectionMuted,
       },
@@ -471,7 +495,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Mark In',
         action: 'sequence.markIn',
-        shortcut: 'Shift+I',
         enabled: (ctx) => ctx.canMarkSequenceRange,
       },
       {
@@ -479,7 +502,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Mark Out',
         action: 'sequence.markOut',
-        shortcut: 'Shift+O',
         enabled: (ctx) => ctx.canMarkSequenceRange,
       },
       {
@@ -507,7 +529,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Add Marker',
         action: 'marker.add',
-        shortcut: 'M',
         enabled: (ctx) => ctx.canAddMarker,
       },
       {
@@ -530,7 +551,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Go to Next Marker',
         action: 'marker.next',
-        shortcut: 'Shift+M',
         enabled: hasMarkers,
       },
       {
@@ -538,7 +558,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Go to Previous Marker',
         action: 'marker.previous',
-        shortcut: 'Ctrl+Shift+M',
         enabled: hasMarkers,
       },
     ],
@@ -552,7 +571,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'New Text Layer at Playhead',
         action: 'graphics.newText',
-        shortcut: 'T',
       },
       { id: 'graphics.sep1', kind: 'separator' },
       {
@@ -622,21 +640,18 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'item',
         label: 'Zoom In',
         action: 'view.zoomIn',
-        shortcut: '+',
       },
       {
         id: 'view.zoomOut',
         kind: 'item',
         label: 'Zoom Out',
         action: 'view.zoomOut',
-        shortcut: '−',
       },
       {
         id: 'view.zoomFit',
         kind: 'item',
         label: 'Zoom to Fit Sequence',
         action: 'view.zoomFit',
-        shortcut: '\\',
       },
       { id: 'view.sep1', kind: 'separator' },
       {
@@ -644,7 +659,6 @@ export const MENU_SPECS: MenuSpec[] = [
         kind: 'checkbox',
         label: 'Snapping',
         action: 'view.toggleSnap',
-        shortcut: 'S',
         checked: (ctx) => ctx.snapEnabled,
       },
       {
@@ -771,7 +785,7 @@ export function buildMenus(ctx: MenuContext): BuiltMenu[] {
   return MENU_SPECS.map((menu) => ({
     spec: menu,
     items: menu.items.map((spec) => ({
-      spec,
+      spec: spec.action ? { ...spec, shortcut: ctx.shortcuts[spec.action] } : spec,
       enabled: spec.enabled ? spec.enabled(ctx) : true,
       checked: spec.checked ? spec.checked(ctx) : false,
     })),

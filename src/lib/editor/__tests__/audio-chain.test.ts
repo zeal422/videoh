@@ -226,7 +226,11 @@ describe('context without a stereo panner (0.31.x)', () => {
     expect(bus.input.gain.value).toBe(0.5)
     expect((bus.panner as unknown as FakeStereoPannerNode).pan.value).toBe(-0.25)
     expect((bus.head as unknown as FakeAudioNode).connections).toContain(destination)
-    applyTrackBus(bus, createTrack('audio', 1, { id: 'audio', gain: 1, pan: 0.5 }))
+    applyTrackBus(
+      supported as unknown as BaseAudioContext,
+      bus,
+      createTrack('audio', 1, { id: 'audio', gain: 1, pan: 0.5 }),
+    )
     expect(bus.input.gain.value).toBe(1)
     expect((bus.panner as unknown as FakeStereoPannerNode).pan.value).toBe(0.5)
     const noPanBus = buildTrackBus(
@@ -237,7 +241,56 @@ describe('context without a stereo panner (0.31.x)', () => {
     )
     expect(noPanBus.panner).toBeNull()
     expect(noPanBus.pannerAvailable).toBe(false)
-    applyTrackBus(noPanBus, createTrack('audio', 1, { id: 'audio', gain: 0.75 }))
+    applyTrackBus(
+      supported as unknown as BaseAudioContext,
+      noPanBus,
+      createTrack('audio', 1, { id: 'audio', gain: 0.75 }),
+    )
     expect(noPanBus.input.gain.value).toBe(0.75)
+  })
+
+  it('builds the shared track bus EQ from the saved track settings', () => {
+    // The offline exporter schedules every clip into this same bus input, so
+    // these gains are what makes a nonzero track EQ audible in the export.
+    const ctx = new FakeAudioContext()
+    const destination = new FakeAudioNode()
+    const track = createTrack('audio', 1, {
+      id: 'audio',
+      eq: { low: 6, mid: -3, high: 12 },
+    })
+    const bus = buildTrackBus(
+      ctx as unknown as BaseAudioContext,
+      track,
+      destination as unknown as AudioNode,
+      true,
+    )
+    const [low, mid, high] = bus.eqNodes as unknown as FakeBiquadFilterNode[]
+    expect(low!.gain.value).toBe(6)
+    expect(mid!.gain.value).toBe(-3)
+    expect(high!.gain.value).toBe(12)
+    expect((bus.input as unknown as FakeGainNode).connections).toEqual([low])
+    expect(low!.connections).toEqual([mid])
+    expect(mid!.connections).toEqual([high])
+    expect(high!.connections).toEqual([bus.panner])
+    expect((bus.head as unknown as FakeAudioNode).connections).toContain(destination)
+  })
+
+  it('updates gain and pan on a bus built without EQ nodes', () => {
+    const ctx = {
+      createGain: () => new FakeGainNode(),
+      createStereoPanner: () => new FakeStereoPannerNode(),
+    } as unknown as BaseAudioContext
+    const track = createTrack('audio', 1, {
+      id: 'audio',
+      gain: 0.5,
+      pan: -0.25,
+      eq: { low: 6, mid: -3, high: 12 },
+    })
+    const destination = new FakeAudioNode()
+    const bus = buildTrackBus(ctx, track, destination as unknown as AudioNode, true)
+    expect(bus.eqNodes).toHaveLength(0)
+    applyTrackBus(ctx, bus, createTrack('audio', 1, { id: 'audio', gain: 0.75, pan: 0.5 }))
+    expect(bus.input.gain.value).toBe(0.75)
+    expect((bus.panner as unknown as FakeStereoPannerNode).pan.value).toBe(0.5)
   })
 })

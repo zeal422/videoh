@@ -6,6 +6,9 @@ import { useIsMobile } from '@/hooks/use-mobile'
 
 import { NamedSlider } from '@/components/editor/NamedSlider'
 import { AppearanceDialog } from '@/components/editor/AppearanceDialog'
+import { ReplaceClipDialog } from '@/components/editor/ReplaceClipDialog'
+import { RecentProjectsDialog } from '@/components/editor/RecentProjectsDialog'
+import { VersionHistoryDialog } from '@/components/editor/VersionHistoryDialog'
 import { StickerPicker } from '@/components/editor/StickerPicker'
 import { BrandKitPanel } from '@/components/editor/BrandKitPanel'
 import { TemplateGallery } from '@/components/editor/TemplateGallery'
@@ -46,7 +49,7 @@ import {
   canSplitAnySelectedAt,
   linkedAudioTwin,
 } from '@/lib/editor/links'
-import { EditorCommandError } from '@/lib/editor/commands'
+import { canReplaceClipSelection, EditorCommandError } from '@/lib/editor/commands'
 import { activeSequenceDuration, activeTracks, findClip } from '@/lib/editor/factories'
 import { sequenceRangeActive, sequenceRangeMin } from '@/lib/editor/sequence-range'
 import { cn } from '@/lib/utils'
@@ -55,13 +58,22 @@ import { buildMenus, type MenuActionId, type MenuContext } from '@/lib/editor/me
 import { CURRENT_VERSION } from '@/lib/releases'
 import { hasNavigableMarkers, markerSelectionExists } from '@/lib/editor/markers'
 import { canCloseGaps, canJoinClips } from '@/lib/editor/timeline-edit-plan'
-import { canFreezeFrame } from '@/lib/editor/freeze-plan'
+import { canFreezeFrame, canExportStillFrame } from '@/lib/editor/freeze-plan'
 import { useCaptionDialogStore } from '@/lib/editor/caption-dialog-store'
 import { PANEL_BOUNDS, PANEL_IDS } from '@/lib/editor/workspace'
 import { useWorkspaceStore } from '@/lib/editor/workspace-store'
 import { useEditorStore, useStableDoc } from '@/lib/editor/store'
 import { UI_EVENTS } from '@/lib/editor/ui-contracts'
 import { executeAction } from '@/lib/editor/action-executor'
+import {
+  menuShortcutMap,
+  formatCombo,
+  comboFromEvent,
+  MOUSE_SHORTCUT_ROWS,
+  replacePrimaryCombo,
+  SHORTCUT_SCOPES,
+} from '@/lib/editor/shortcuts'
+import { isMacPlatform, useShortcutStore } from '@/lib/editor/shortcut-store'
 import { createActionContext } from '@/hooks/editor/action-context'
 import { hasClipboardContent } from '@/lib/editor/clipboard'
 import {
@@ -83,6 +95,25 @@ function activeSequenceField(path: readonly string[]): { sequenceId?: string } {
   const id = path[path.length - 1]
   return id ? { sequenceId: id } : {}
 }
+
+/** Keydown keys that are only modifiers; capture keeps waiting for a real key. */
+const MODIFIER_KEYS = new Set([
+  'Shift',
+  'Control',
+  'Alt',
+  'Meta',
+  'AltGraph',
+  'OS',
+  'Super',
+  'Hyper',
+  'Fn',
+  'FnLock',
+  'CapsLock',
+  'NumLock',
+  'ScrollLock',
+  'Symbol',
+  'SymbolLock',
+])
 
 /** Page fullscreen is a browser API, not editor state; the event is the truth. */
 function subscribeFullscreen(onChange: () => void) {
@@ -130,8 +161,18 @@ export function MenuBar({
   const sizes = useWorkspaceStore((s) => s.sizes)
   const libraryTab = useWorkspaceStore((s) => s.libraryTab)
   const toggleHidden = useWorkspaceStore((s) => s.toggleHidden)
+  const shortcutBindings = useShortcutStore((s) => s.resolved)
+  const isMac = useMemo(() => isMacPlatform(), [])
+  const shortcutDisplay = useMemo(
+    () => menuShortcutMap(shortcutBindings, isMac),
+    [shortcutBindings, isMac],
+  )
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [replaceClipOpen, setReplaceClipOpen] = useState(false)
+  const [replaceClipTarget, setReplaceClipTarget] = useState<string | null>(null)
+  const [recentProjectsOpen, setRecentProjectsOpen] = useState(false)
+  const [versionHistoryOpen, setVersionHistoryOpen] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
   const [gainOpen, setGainOpen] = useState(false)
   const [stickersOpen, setStickersOpen] = useState(false)
@@ -181,6 +222,10 @@ export function MenuBar({
     () => canFreezeFrame(doc, activeSequencePath, playhead),
     [doc, activeSequencePath, playhead],
   )
+  const exportStillFrameAvailable = useMemo(
+    () => canExportStillFrame(doc, activeSequencePath, playhead),
+    [doc, activeSequencePath, playhead],
+  )
 
   const allClipIds = useMemo(
     () => activeTracks(doc, activeSequencePath).flatMap((t) => t.clips.map((c) => c.id)),
@@ -219,6 +264,8 @@ export function MenuBar({
     canCloseGaps: closeGapsAvailable,
     canJoinClips: joinClipsAvailable,
     canFreezeFrame: freezeFrameAvailable,
+    canExportStillFrame: exportStillFrameAvailable,
+    canReplaceClip: canReplaceClipSelection(doc, selections),
     canCreateCompound: selections.length > 0,
     canGroupTracks: selectedTrackIds.size >= 2,
     hasMarkers,
@@ -232,6 +279,7 @@ export function MenuBar({
     proxiesEnabled,
     panelHidden,
     libraryTab,
+    shortcuts: shortcutDisplay,
     isMobile,
     workspaceDirty:
       PANEL_IDS.some((id) => panelHidden[id]) ||
@@ -317,6 +365,18 @@ export function MenuBar({
     return () => window.removeEventListener(UI_EVENTS.AUDIO_GAIN, openGainDialog)
   }, [openGainDialog])
 
+  // The ClipView context menu dispatches this event so the dialog stays owned
+  // by this component, like Audio Gain.
+  useEffect(() => {
+    const openReplace = (event: Event) => {
+      const target = (event as CustomEvent<{ clipId?: string }>).detail?.clipId ?? null
+      setReplaceClipTarget(target)
+      setReplaceClipOpen(true)
+    }
+    window.addEventListener(UI_EVENTS.REPLACE_CLIP, openReplace)
+    return () => window.removeEventListener(UI_EVENTS.REPLACE_CLIP, openReplace)
+  }, [])
+
   // Sequence > Sequence Settings: Premiere-style dialog over the shared
   // project settings (sequences carry no settings of their own). Draft lives
   // in local state; OK commits one undoable command, Cancel discards.
@@ -370,13 +430,23 @@ export function MenuBar({
         )
         if (outcome.handled) {
           if (outcome.commands) {
-            const applied = store.apply(outcome.commands)
+            const applied = store.apply(outcome.commands, outcome.label)
             if (applied && outcome.successToast) toast({ title: outcome.successToast })
           }
           return
         }
 
         switch (action) {
+          case 'clip.replaceSource':
+            setReplaceClipTarget(null)
+            setReplaceClipOpen(true)
+            break
+          case 'file.recentProjects':
+            setRecentProjectsOpen(true)
+            break
+          case 'file.versionHistory':
+            setVersionHistoryOpen(true)
+            break
           case 'sequence.generateCaptions':
             useCaptionDialogStore.getState().openDialog()
             break
@@ -589,6 +659,16 @@ export function MenuBar({
         onSave={saveSettingsDialog}
       />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      <ReplaceClipDialog
+        open={replaceClipOpen}
+        clipId={replaceClipTarget}
+        onOpenChange={(next) => {
+          setReplaceClipOpen(next)
+          if (!next) setReplaceClipTarget(null)
+        }}
+      />
+      <RecentProjectsDialog open={recentProjectsOpen} onOpenChange={setRecentProjectsOpen} />
+      <VersionHistoryDialog open={versionHistoryOpen} onOpenChange={setVersionHistoryOpen} />
       <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
       <Dialog
         open={bundleFonts !== null}
@@ -841,38 +921,12 @@ function SequenceSettingsDialog({
   )
 }
 
-/** Help > Keyboard Shortcuts… — mirrors useEditorKeyboard.ts (single source). */
-const SHORTCUT_ROWS: [string, string][] = [
-  ['V / C', 'Selection tool / Razor tool (Escape returns to V)'],
-  ['B / Y', 'Ripple trim tool (one track) / Slip tool'],
-  ['P', 'Pen tool: keyframes on the selected clip'],
-  ['Space', 'Play / pause'],
-  ['J / K / L', 'Shuttle stop / stop / play'],
-  ['← / →', 'Step 1 frame (Shift: 5 frames)'],
-  ['↑ / ↓', 'Previous / next edit point'],
-  ['Home / End', 'Jump to start / end'],
-  ['S', 'Toggle snapping'],
-  ['Ctrl+K', 'Add Edit — split selection (or all tracks) at playhead'],
-  ['Delete / Backspace', 'Delete selection (whole link groups)'],
-  ['Shift+Delete', 'Ripple delete — delete and close the gap'],
-  ['Ctrl+X / Ctrl+C / Ctrl+V', 'Cut / copy / paste the selection'],
-  ['Ctrl+A / Ctrl+Shift+A', 'Select all / deselect all'],
-  ['Shift+click / Ctrl+click', 'Add / toggle clip (its link group) in the selection'],
-  ['Ctrl+L', 'Link selection — or unlink when already linked'],
-  ['D / Ctrl+Shift+/', 'Duplicate selection'],
-  ['M', 'Add marker at playhead (clip marker when a clip is selected)'],
-  ['Shift+M / Ctrl+Shift+M', 'Go to next / previous marker'],
-  ['Shift+E', 'Mute / unmute the selected clip’s audio side'],
-  ['I / O', 'Mark source In / Out; sequence In / Out when no source is loaded'],
-  ['Shift+I / Shift+O', 'Always mark the root sequence In / Out'],
-  [', / .', 'Insert / overwrite the marked source at the playhead'],
-  ['G', 'Audio Gain dialog'],
-  ['T', 'Add text clip at playhead (Type tool)'],
-  ['Ctrl+Z / Ctrl+Shift+Z', 'Undo / redo'],
-  ['Ctrl+S', 'Save project JSON'],
-  ['+ / − / \\', 'Zoom in / out / fit sequence'],
-]
-
+/**
+ * Help > Keyboard Shortcuts (0.37.0): the live registry, grouped by scope.
+ * Clicking Change suspends the global dispatcher and captures the next combo;
+ * a conflict is refused and names the current owner. Mouse chords stay a
+ * static reference section and are not remappable.
+ */
 function ShortcutsDialog({
   open,
   onOpenChange,
@@ -880,21 +934,192 @@ function ShortcutsDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const bindings = useShortcutStore((s) => s.resolved)
+  const overrides = useShortcutStore((s) => s.overrides)
+  const setCombos = useShortcutStore((s) => s.setCombos)
+  const resetBinding = useShortcutStore((s) => s.resetBinding)
+  const resetAll = useShortcutStore((s) => s.resetAll)
+  const setCaptureActive = useShortcutStore((s) => s.setCaptureActive)
+  const [capturing, setCapturing] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const isMac = useMemo(() => isMacPlatform(), [])
+
+  const closeDialog = () => {
+    setCapturing(null)
+    setError(null)
+    setCaptureActive(false)
+    onOpenChange(false)
+  }
+
+  useEffect(() => {
+    if (open) return
+    // A programmatic close bypasses the dialog callback; drop any hidden
+    // capture state so a reopened dialog never resumes listening.
+    queueMicrotask(() => {
+      setCapturing(null)
+      setError(null)
+      setCaptureActive(false)
+    })
+  }, [open, setCaptureActive])
+
+  useEffect(() => {
+    if (!capturing || !open) return
+    setCaptureActive(true)
+    const onKey = (event: KeyboardEvent) => {
+      // Capture phase + stopPropagation: the global dispatcher never sees the
+      // chord being assigned.
+      event.preventDefault()
+      event.stopPropagation()
+      if (
+        event.key === 'Escape' &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
+        setCapturing(null)
+        setError(null)
+        return
+      }
+      const combo = comboFromEvent(event)
+      if (!combo) {
+        // Waiting for the rest of a modifier-only chord. Any other key we
+        // cannot name is a refusal, not silence.
+        if (!MODIFIER_KEYS.has(event.key)) {
+          setError('That key combination cannot be used')
+        }
+        return
+      }
+      const binding = bindings.find((candidate) => candidate.id === capturing)
+      if (!binding) return
+      const nextCombos = replacePrimaryCombo(binding, combo)
+      const result = setCombos(capturing, nextCombos)
+      if (!result.ok) {
+        setError(result.reason)
+        return
+      }
+      setError(null)
+      setCapturing(null)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      setCaptureActive(false)
+    }
+  }, [capturing, open, bindings, setCombos, setCaptureActive])
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-md">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) closeDialog()
+        else onOpenChange(true)
+      }}
+    >
+      <DialogContent
+        className="max-h-[80vh] overflow-y-auto sm:max-w-xl"
+        data-testid="shortcuts-dialog"
+      >
         <DialogHeader>
           <DialogTitle>Keyboard Shortcuts</DialogTitle>
-          <DialogDescription>Shortcuts are ignored while typing in text fields.</DialogDescription>
+          <DialogDescription>
+            Every row is remappable. Shortcuts are ignored while typing in text fields. A conflict
+            is refused and names the shortcut that already owns the keys.
+          </DialogDescription>
         </DialogHeader>
-        <dl className="divide-y">
-          {SHORTCUT_ROWS.map(([keys, action]) => (
-            <div key={keys} className="flex items-center justify-between gap-4 py-2 text-sm">
-              <dt className="text-muted-foreground">{action}</dt>
-              <dd className="font-mono text-xs whitespace-nowrap">{keys}</dd>
-            </div>
-          ))}
-        </dl>
+        {error ? (
+          <p className="text-destructive text-xs" role="alert" data-testid="shortcut-conflict">
+            {error}
+          </p>
+        ) : null}
+        <div className="space-y-3">
+          {SHORTCUT_SCOPES.map((scope) => {
+            const scoped = bindings.filter((binding) => binding.scope === scope.id)
+            if (scoped.length === 0) return null
+            return (
+              <section key={scope.id}>
+                <h3 className="text-muted-foreground mb-1 text-[10px] font-semibold uppercase tracking-wide">
+                  {scope.label}
+                </h3>
+                <ul className="divide-y" data-testid={`shortcuts-${scope.id}`}>
+                  {scoped.map((binding) => (
+                    <li
+                      key={binding.id}
+                      className="flex items-center gap-2 py-1.5 text-xs"
+                      data-testid={`shortcut-row-${binding.id}`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{binding.label}</span>
+                      <span className="font-mono text-[11px] whitespace-nowrap" aria-live="polite">
+                        {capturing === binding.id
+                          ? 'Press keys…'
+                          : binding.combos.map((combo) => formatCombo(combo, isMac)).join(' / ')}
+                      </span>
+                      {capturing === binding.id ? (
+                        <span
+                          className="text-muted-foreground text-[9px] whitespace-nowrap"
+                          data-testid="shortcut-capture-hint"
+                        >
+                          Esc cancels
+                        </span>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-1.5 text-[10px]"
+                        aria-label={`Change ${binding.label}`}
+                        onClick={() => {
+                          setCapturing(binding.id)
+                          setError(null)
+                          // Suspend the global dispatcher in the click itself,
+                          // before the capture effect attaches. A chord that
+                          // arrives in that gap must not undo the project.
+                          setCaptureActive(true)
+                        }}
+                      >
+                        Change
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-1.5 text-[10px]"
+                        aria-label={`Reset ${binding.label}`}
+                        disabled={!overrides[binding.id]}
+                        onClick={() => {
+                          const result = resetBinding(binding.id)
+                          if (!result.ok) setError(result.reason)
+                          else setError(null)
+                        }}
+                      >
+                        Reset
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )
+          })}
+        </div>
+        <div className="border-t pt-2">
+          <h3 className="text-muted-foreground mb-1 text-[10px] font-semibold uppercase tracking-wide">
+            Mouse
+          </h3>
+          <dl className="divide-y">
+            {MOUSE_SHORTCUT_ROWS.map((row) => (
+              <div key={row.keys} className="flex items-center justify-between gap-4 py-1 text-xs">
+                <dt className="text-muted-foreground">{row.action}</dt>
+                <dd className="font-mono whitespace-nowrap">{row.keys}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={resetAll}>
+            Reset all
+          </Button>
+          <Button variant="secondary" onClick={closeDialog}>
+            Close
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

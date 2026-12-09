@@ -17,10 +17,14 @@ import * as ts from 'typescript'
 const ROOT = resolve(__dirname, '..', '..', '..', '..')
 const CORE_DIR = join(ROOT, 'src/lib/editor')
 
-/** The four top-level core modules that are explicitly allowed to touch the DOM. */
+/** The top-level core modules that are explicitly allowed to touch the DOM. */
 const DOM_BOUND_FILES = [
+  'autosave-history-store.ts',
+  'effect-preset-store.ts',
   'persistence.ts',
   'project-io.ts',
+  'recent-projects-store.ts',
+  'shortcut-store.ts',
   'template-store.ts',
   'workspace-store.ts',
 ] as const
@@ -44,12 +48,14 @@ const EXPECTED_CORE_FILES: ReadonlyArray<string> = [
   'constants.ts',
   'ducking.ts',
   'ease-segment.ts',
+  'effect-presets.ts',
   'effects.ts',
   'factories.ts',
   'filmstrip.ts',
   'fonts.ts',
   'frame-blend.ts',
   'freeze-plan.ts',
+  'history-labels.ts',
   'keyframe-graph-gesture.ts',
   'keyframes.ts',
   'links.ts',
@@ -65,12 +71,14 @@ const EXPECTED_CORE_FILES: ReadonlyArray<string> = [
   'project-bundle.ts',
   'project-validation.ts',
   'proxy.ts',
+  'retention.ts',
   'ripple-trim.ts',
   'sequence-browser.ts',
   'sequence-ops.ts',
   'sequence-range.ts',
   'serialization.ts',
   'shapes.ts',
+  'shortcuts.ts',
   'slip.ts',
   'snap.ts',
   'srt.ts',

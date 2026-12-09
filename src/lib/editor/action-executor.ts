@@ -20,6 +20,7 @@ import {
 } from './actions'
 import { commandsToCutClips, commandsToPasteClips, copyClips } from './clipboard'
 import { findClip, uid } from './factories'
+import { batchLabel } from './history-labels'
 import { anySelectionLinked, audibleClipId, canLinkClips } from './links'
 import { markerSelectionExists as markerExists, neighborMarker } from './markers'
 import type { MarkerSelection } from './markers'
@@ -98,6 +99,8 @@ export interface ActionContext {
   openGain: () => void
   /** Freeze Frame: capture the composited frame and add the still (0.23.0). */
   freezeFrame: () => void
+  /** Export Still Frame: download the composited frame, no Doc change. */
+  exportStillFrame: () => void
   editMarker: () => void
   seek: (time: number) => void
   zoomToFit: () => void
@@ -107,6 +110,8 @@ export interface ActionContext {
 export interface ActionOutcome {
   handled: boolean
   commands: EditorCommand[] | null
+  /** History label for the returned batch, from the shared label map. */
+  label?: string
   /** Shown only after the caller's apply succeeds. */
   successToast?: string
 }
@@ -122,6 +127,7 @@ function handled(commands: EditorCommand[] | null = null, successToast?: string)
   return {
     handled: true,
     commands,
+    ...(commands && commands.length > 0 ? { label: batchLabel(commands) } : {}),
     ...(successToast ? { successToast } : {}),
   }
 }
@@ -181,6 +187,9 @@ export function executeAction(action: ExecutorActionId, ctx: ActionContext): Act
       return handled()
     case 'file.exportMedia':
       ctx.openExport()
+      return handled()
+    case 'file.exportStillFrame':
+      ctx.exportStillFrame()
       return handled()
 
     case 'edit.undo':

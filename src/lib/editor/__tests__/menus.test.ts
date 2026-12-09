@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { buildMenus, collectMenuActions, MENU_SPECS, type MenuContext } from '../menus'
+import { DEFAULT_SHORTCUTS, formatCombo, menuShortcutMap } from '../shortcuts'
 import { defaultWorkspace, type PanelId } from '../workspace'
 
 /** Menu bar order mirrors Adobe Premiere Pro's top menu (adapted to the app). */
@@ -26,33 +27,13 @@ const EXPECTED_MENU_ORDER = [
   'Help',
 ]
 
-/** Shortcuts displayed in the menu MUST be wired globally (no dead hints). */
-const REAL_SHORTCUTS = new Set([
-  'Ctrl+Z',
-  'Ctrl+Shift+Z',
-  'Ctrl+S',
-  'Ctrl+X',
-  'Ctrl+C',
-  'Ctrl+V',
-  'Ctrl+K',
-  'Ctrl+L',
-  'Ctrl+A',
-  'Ctrl+Shift+A',
-  'S',
-  'D',
-  'Del',
-  'Shift+Del',
-  'M',
-  'Shift+M',
-  'Ctrl+Shift+M',
-  'Shift+E',
-  'Shift+I',
-  'Shift+O',
-  'T',
-  '+',
-  '−',
-  '\\',
-])
+/** Display strings rendered from the live registry (Ctrl on non-mac). */
+const SHORTCUTS = menuShortcutMap(DEFAULT_SHORTCUTS, false)
+
+/** Every shortcut the rendered menus may show must be a real registry combo. */
+const REAL_SHORTCUTS = new Set(
+  DEFAULT_SHORTCUTS.flatMap((binding) => binding.combos.map((combo) => formatCombo(combo, false))),
+)
 
 function baseCtx(overrides: Partial<MenuContext> = {}): MenuContext {
   return {
@@ -70,6 +51,8 @@ function baseCtx(overrides: Partial<MenuContext> = {}): MenuContext {
     canCloseGaps: false,
     canJoinClips: false,
     canFreezeFrame: false,
+    canExportStillFrame: true,
+    canReplaceClip: false,
     canCreateCompound: false,
     canGroupTracks: false,
     hasMarkers: false,
@@ -88,6 +71,7 @@ function baseCtx(overrides: Partial<MenuContext> = {}): MenuContext {
       timeline: false,
     },
     libraryTab: 'media',
+    shortcuts: SHORTCUTS,
     workspaceDirty: false,
     isMobile: false,
     ...overrides,
@@ -101,10 +85,11 @@ function findMenu(label: string) {
 }
 
 function itemOf(label: string, itemId: string) {
-  const menu = findMenu(label)
-  const item = menu.items.find((i) => i.id === itemId)
+  const menu = buildMenus(baseCtx()).find((m) => m.spec.label === label)
+  expect(menu, `menu "${label}" exists`).toBeDefined()
+  const item = menu!.items.find((i) => i.spec.id === itemId)
   expect(item, `"${label}" > "${itemId}" exists`).toBeDefined()
-  return item!
+  return item!.spec
 }
 
 describe('menu structure (Premiere Pro–style)', () => {

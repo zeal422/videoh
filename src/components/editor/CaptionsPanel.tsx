@@ -11,7 +11,8 @@ import { EditorCommandError, type EditorCommand } from '@/lib/editor/commands'
 import { MIN_CLIP_DURATION } from '@/lib/editor/constants'
 import { docDuration, findSequence } from '@/lib/editor/factories'
 import { compareSrtCues, collectCaptionCues, parseSrt, serializeSrt } from '@/lib/editor/srt'
-import { serializeVtt } from '@/lib/editor/vtt'
+import { parseVtt, serializeVtt } from '@/lib/editor/vtt'
+import { currentProjectToken, isProjectTokenCurrent } from '@/lib/editor/project-io'
 import { useCaptionDialogStore } from '@/lib/editor/caption-dialog-store'
 import { useEditorStore, useStableDoc } from '@/lib/editor/store'
 import { playbackRef } from '@/lib/editor/playback/engine-ref'
@@ -191,39 +192,95 @@ export function CaptionsPanel() {
   }
 
   const importFile = async (file: File) => {
+    // A file read can outlive the project that started it. Capture the install
+    // identity before the read; ordinary edits keep it unchanged.
+    const token = currentProjectToken()
     let text: string
     try {
       text = await file.text()
     } catch {
-      toast({ title: 'Could not read the SRT file', variant: 'destructive' })
+      toast({ title: 'Could not read the caption file', variant: 'destructive' })
       return
     }
-    const { cues, dropped } = parseSrt(text)
+    // Extension OR the WEBVTT signature: a renamed VTT still imports, and an
+    // SRT that happens to contain "WEBVTT" as text is only read as VTT when
+    // its extension says so or the header is the first non-BOM line.
+    const isVtt =
+      /\.vtt$/i.test(file.name) ||
+      text
+        .replace(/^\uFEFF/, '')
+        .trimStart()
+        .startsWith('WEBVTT')
+    let cues: {
+      start: number
+      duration: number
+      text: string
+      bold?: boolean
+      italic?: boolean
+    }[] = []
+    let dropped = 0
+    let partialStyleDrops = 0
+    let cueSettingsDropped = 0
+    if (isVtt) {
+      const parsed = parseVtt(text)
+      dropped = parsed.dropped
+      partialStyleDrops = parsed.partialStyleDrops
+      cueSettingsDropped = parsed.cueSettingsDropped
+      cues = parsed.cues.map((c) => ({
+        start: c.startMs / 1000,
+        duration: (c.endMs - c.startMs) / 1000,
+        text: c.text,
+        bold: c.bold === true,
+        italic: c.italic === true,
+      }))
+    } else {
+      const parsed = parseSrt(text)
+      dropped = parsed.dropped
+      cues = parsed.cues.map((c) => ({
+        start: c.startMs / 1000,
+        duration: (c.endMs - c.startMs) / 1000,
+        text: c.text,
+      }))
+    }
     if (cues.length === 0) {
-      toast({ title: 'No valid cues in the SRT file', variant: 'destructive' })
+      toast({ title: 'No valid cues in the caption file', variant: 'destructive' })
+      return
+    }
+    if (!isProjectTokenCurrent(token)) {
+      toast({
+        title: 'Caption import cancelled',
+        description: 'The project changed while the file was read. The cues were not imported.',
+        variant: 'destructive',
+      })
       return
     }
     try {
       const applied = useEditorStore.getState().apply({
         type: 'importCaptions',
-        cues: cues.map((c) => ({
-          start: c.startMs / 1000,
-          duration: (c.endMs - c.startMs) / 1000,
-          text: c.text,
-        })),
+        cues,
       })
       if (!applied) return
     } catch (error) {
       if (error instanceof EditorCommandError) {
-        toast({ title: 'Could not import the SRT file', variant: 'destructive' })
+        toast({ title: 'Could not import the caption file', variant: 'destructive' })
       } else {
         throw error
       }
       return
     }
-    if (dropped > 0) {
-      toast({ title: `${dropped} cue${dropped === 1 ? '' : 's'} skipped` })
+    const notes: string[] = []
+    if (dropped > 0) notes.push(`${dropped} cue${dropped === 1 ? '' : 's'} skipped`)
+    if (partialStyleDrops > 0) {
+      notes.push(
+        `${partialStyleDrops} cue${partialStyleDrops === 1 ? '' : 's'} had partial styling removed`,
+      )
     }
+    if (cueSettingsDropped > 0) {
+      notes.push(
+        `${cueSettingsDropped} cue${cueSettingsDropped === 1 ? '' : 's'} had positioning settings ignored`,
+      )
+    }
+    if (notes.length > 0) toast({ title: notes.join('. ') })
   }
 
   const downloadCaptions = (format: 'srt' | 'vtt') => {
@@ -292,7 +349,7 @@ export function CaptionsPanel() {
           className="h-6 px-2 text-xs"
           onClick={() => fileRef.current?.click()}
         >
-          Import SRT
+          Import captions
         </Button>
         <Button
           size="sm"
@@ -315,8 +372,8 @@ export function CaptionsPanel() {
         <input
           ref={fileRef}
           type="file"
-          accept=".srt"
-          aria-label="Import SRT file"
+          accept=".srt,.vtt"
+          aria-label="Import captions file"
           data-testid="captions-import"
           className="hidden"
           onChange={(e) => {
@@ -328,8 +385,8 @@ export function CaptionsPanel() {
       </div>
       {entries.length === 0 ? (
         <p className="text-muted-foreground px-3 py-4 text-xs">
-          No captions yet. Generate them from the sequence audio, import an SRT file, or press New
-          Cue to write one at the playhead.
+          No captions yet. Generate them from the sequence audio, import an SRT or VTT file, or
+          press New Cue to write one at the playhead.
         </p>
       ) : (
         <ol

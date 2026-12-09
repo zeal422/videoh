@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Camera,
   Pause,
   Play,
   Scan,
@@ -14,11 +15,13 @@ import {
 
 import { NamedSlider } from '@/components/editor/NamedSlider'
 import { Button } from '@/components/ui/button'
+import { exportStillFrameAtPlayhead } from '@/hooks/editor/action-context'
 import { activeSequenceDuration, findClip, findMedia } from '@/lib/editor/factories'
 import { offlineMediaAt } from '@/lib/editor/offline'
 import { formatTransportTime } from '@/lib/editor/time'
 import { attachPreviewEngine, detachPreviewEngine } from '@/lib/editor/playback/preview'
 import { playbackRef } from '@/lib/editor/playback/engine-ref'
+import { useShortcutDisplay } from '@/lib/editor/shortcut-store'
 import { clamp01, measureTextBox } from '@/lib/editor/playback/text-box'
 import { clipTransform } from '@/lib/editor/export/offline'
 import {
@@ -213,6 +216,7 @@ function postPauseGesture(clipId: string): PostPauseGesture | null {
  * is being moved. Precise/keyboard positioning stays in the Inspector sliders.
  */
 export function PreviewPanel() {
+  const shortcut = useShortcutDisplay()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const doc = useEditorStore((s) => s.doc)
   const activeSequencePath = useEditorStore((s) => s.activeSequencePath)
@@ -1356,7 +1360,7 @@ export function PreviewPanel() {
         <Button
           variant="ghost"
           size="icon"
-          aria-label="Go to start (Home)"
+          aria-label={`Go to start (${shortcut('timeline.start') || 'Home'})`}
           onClick={() => playbackRef.current?.seek(0)}
         >
           <SkipBack className="size-4" />
@@ -1364,7 +1368,7 @@ export function PreviewPanel() {
         <Button
           variant="ghost"
           size="icon"
-          aria-label="Previous frame (←)"
+          aria-label={`Previous frame (${shortcut('timeline.stepBack') || '←'})`}
           onClick={() => playbackRef.current?.stepFrames(-1)}
         >
           <ChevronLeft className="size-4" />
@@ -1372,7 +1376,7 @@ export function PreviewPanel() {
         <Button
           variant="default"
           size="icon"
-          aria-label={playing ? 'Pause (Space)' : 'Play (Space)'}
+          aria-label={`${playing ? 'Pause' : 'Play'} (${shortcut('transport.toggle') || 'Space'})`}
           data-testid="play-pause"
           onClick={() => playbackRef.current?.toggle()}
           disabled={isEmpty}
@@ -1383,7 +1387,7 @@ export function PreviewPanel() {
         <Button
           variant="ghost"
           size="icon"
-          aria-label="Next frame (→)"
+          aria-label={`Next frame (${shortcut('timeline.stepForward') || '→'})`}
           onClick={() => playbackRef.current?.stepFrames(1)}
         >
           <ChevronRight className="size-4" />
@@ -1391,10 +1395,20 @@ export function PreviewPanel() {
         <Button
           variant="ghost"
           size="icon"
-          aria-label="Go to end (End)"
+          aria-label={`Go to end (${shortcut('timeline.end') || 'End'})`}
           onClick={() => playbackRef.current?.seek(duration)}
         >
           <SkipForward className="size-4" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Export still frame"
+          title="Export Still Frame"
+          data-testid="export-still-frame"
+          onClick={() => void exportStillFrameAtPlayhead()}
+        >
+          <Camera className="size-4" />
         </Button>
         <div
           className="ml-3 whitespace-nowrap font-mono text-xs text-zinc-300"

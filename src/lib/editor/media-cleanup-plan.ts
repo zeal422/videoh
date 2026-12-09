@@ -3,10 +3,10 @@
  * Clean Unused Media action (0.23.0).
  *
  * The clean action may only delete a stored hash when nothing can still reach
- * it: the live doc, either history stack, the autosave slot, or a claim shard
- * from an explicit save/open. A missing or unreadable claims directory means
- * the closed-copy set is unknown, so content-hash deletion is disabled and only
- * temporary files may go.
+ * it: the live doc, either history stack, the autosave slot, a retained
+ * version-history snapshot, or a claim shard from an explicit save/open. A
+ * missing or unreadable claims directory means the closed-copy set is unknown,
+ * so content-hash deletion is disabled and only temporary files may go.
  *
  * The store call that actually deletes takes the same reference set again at
  * delete time, so a reference that appeared while the confirmation was open is
@@ -66,7 +66,9 @@ export interface MediaReferenceInput {
  * The union of hashes reachable from the live doc, both history stacks, and the
  * autosave slot for the SAME project. An autosave for another project cannot
  * keep this project's bytes alive; a malformed slot keeps nothing (the doc and
- * history still do, and claims cover saved copies).
+ * history still do, and claims cover saved copies). Version-history snapshots
+ * live in a browser store, so a caller that retains them (the Storage dialog)
+ * merges their hashes into this set before cleaning.
  */
 export function collectReferencedHashes(input: MediaReferenceInput): Set<string> {
   const referenced = new Set<string>()

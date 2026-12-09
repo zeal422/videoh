@@ -5,6 +5,78 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.37.0] - 2026-12-08
+
+### Added
+
+- Undo history panel: every committed edit carries a human label, batch labels include the count, transient gestures store their own label, and clicking a row jumps the document atomically. Installing a project resets history.
+- Dirty tracking: `dirty` and `docRevision` live in the store. Explicit saves, bundle exports, and manual snapshots clear dirty only for the captured revision; an edit that lands during an async save keeps it set. Every install path asks through one shared `ConfirmDialog`.
+- Autosave version history: automatic five-minute checkpoints plus install, save, and manual snapshots, kept per project (20 snapshots, 200 MB), with listing and dedupe scoped by durable document; restore goes through the normal open path. `File > Version History…` lists, restores, deletes, and clears them.
+- Recent projects: `File > Recent Projects…` keeps the ten newest saved projects (200 MB) as serialized copies, lists them from metadata without materializing every payload, and reads one stored copy when it opens through the same validated open path.
+- Effect presets: save and apply global crop, chroma key, motion blur, and track-matte stacks. Track mattes travel as an original id, relative offset, and name, resolve against the target sequence, and allow a per-matte override. Apply merges by effect type and preserves intentional duplicates.
+- Replace Clip: swap an unlinked clip or a complete linked group through the Clip menu or the clip context menu. Effects, keyframes, markers, LUT, opacity, blend, transforms, audio flags, and transitions are preserved; timing clamps or refuses by the documented rules.
+- VTT import: `CaptionsPanel` accepts `.srt` and `.vtt`, maps whole-cue bold and italic, strips partial styling, ignores cue settings, and reports malformed, partial-style, and cue-settings counts separately.
+- Export Still Frame: `File > Export Still Frame` and a monitor button download an opaque black-backed PNG without changing the document.
+- Track audio effects: audio tracks gain a three-band EQ, compressor, and denoise state, persisted in project format v14 and controlled from a collapsible FX row in each Mixer strip. The track bus keeps its input, EQ, panner, and output nodes stable across topology changes.
+- Marker list tab: search, colour and scope filters, seek, and edit through the existing `MarkerDialog`. A marker past the sequence end stays visible and editable but cannot be seeked.
+- Shortcut remapping: every shortcut is remappable in the Keyboard Shortcuts dialog, with alias sets, one global conflict namespace, capture-time dispatch suspension, per-binding and reset-all actions, and a static mouse reference. Menus, the toolbar, the clip menu, and Inspector hints read the resolved display.
+- The battery grows to 90 steps with one step per feature and shard counts 35/17/20/18.
+
+### Changed
+
+- Project format v14 persists track effects. v14 files cannot be opened by 0.36.0 or older; there is no downgrade.
+- `replaceDoc` installs without pushing the previous project onto history. Cross-project undo and its font/lock re-sync machinery are removed.
+- The Mixer's track pan comment now describes the summed track bus rather than per-clip panning.
+- `trackMixKey` remains audibility-only (`gain:pan`); track EQ, compression, and denoise are deliberately excluded from the offline shared-window key.
+
+### Fixed
+
+- Version History lists and deduplicates snapshots by a durable `Project.documentId`, not the session-only `projectEpoch`, so history survives a reload, restores do not hide the other versions, and a same-id replacement stays separate.
+- Clean Unused Media treats media referenced by retained snapshots as live, so restoring a snapshot after a clean still finds its media.
+- Explicit saves and bundle exports capture the pre-gesture stable document, so a save during a drag cannot be marked clean after that drag is cancelled.
+- Replace Clip marks a video source placed on an audio lane as `audioOnly`, and a shorter replacement must preserve the real transition overlap with the next clip.
+- A VTT timing line with no end timestamp is counted and skipped instead of throwing and losing the whole file.
+- A refused effect-preset save no longer commits its planned evictions.
+- Closing the shortcut dialog while capturing stops the hidden capture listener.
+- A shortcut override saved in canonical `mod+...` form is accepted by the store instead of being rejected as malformed.
+- Space is recognized as a combo even though its key value trims to an empty string.
+- The track bus rebuild tolerates a test context without `disconnect` or `createBiquadFilter`, while real contexts keep the full stable-node topology.
+- Clean Unused Media reads retained snapshots through a fail-closed hash helper: stored hashes are reused, a legacy payload is parsed, and an unreadable or hostile row blocks cleanup. Clear All still loads usage when the snapshot scan fails, and closing the dialog or a late checkpoint cannot shrink the protected set.
+- New Project rechecks the dirty revision and project token after the lock wait, so an edit made while waiting still asks again. Replace Clip refuses a pure-audio source on a video lane and any non-finite replacement duration.
+- Playback clears a clip's mute and retry state when its asset URL changes, and when the source changes after the errored element was already released.
+- Keyboard Shortcuts names each Change and Reset button with its binding, announces the combo politely, keeps waiting on modifier-only presses, and reports an unusable captured key. Bare Tab and Enter are refused unless the chord carries the primary modifier or Alt.
+- Effect presets evict oldest-first, measure the library budget in UTF-8 bytes, and disable a favorite button while its write is pending. A matte confirmation revalidates the chosen track and disables Apply when no eligible track remains.
+- Recent Projects and Version History require a confirmation before Clear all, and Replace Clip resets its source choice whenever the controlled dialog closes.
+- VTT keeps class-bearing whole-cue emphasis, bounds deeply nested wrappers, and parses a STYLE or REGION block as a cue when its second line is a timing line.
+- The battery PNG decoder requires IEND, validates chunk bounds and CRCs, rejects scanline filters outside 0-4, checks every pixel for opacity and black, and rejects RGB tRNS transparency instead of treating it as opaque.
+- The Mixer commits the band value carried by a keyboard EQ release before the controlled change runs, so one step records one undo entry and leaves no transient gesture.
+- A missing or failed dirty-change confirmation now reports a load, restore, or import error and leaves the current project unchanged. It no longer looks like a user cancel, and a prepared lock or rehydrated URL is released on the failure path.
+- New Project bumps the project generation before its first await, so an older in-flight open cannot install while New Project waits for its confirmation or lock.
+- Clean Unused Media re-reads live references after the last snapshot scan and rechecks the project identity after every awaited read, so an edit or install during the scan cannot delete a newly referenced hash.
+- A legacy file without a durable `documentId` derives a stable identity from its file text, so reopening the unchanged original keeps its session version history.
+- Clean Unused Media now protects media referenced by retained Recent Projects copies, and it derives every snapshot reference from the stored payload instead of trusting a cached hash list that could omit a reference.
+- A caption import is cancelled with a toast when the project is replaced during the file read.
+- Freeze Frame and Export Still Frame ignore offline audio-only carriers on video lanes.
+- Replace Clip from a clip context menu targets the clicked clip, reports linked groups with multiple sources, and preselects a source only when every member shares one.
+- Version History reports an oversized snapshot instead of silently doing nothing.
+- The preset library shows a Retry state after a failed initial read, blocks duplicate saves, and keeps delete and rename results visible when the follow-up refresh fails.
+- VTT keeps space-only lines as cue text and detects whole-cue emphasis around inline timestamps.
+- New Project checks its captured load generation after every await and in the final install guard.
+- Snapshot checkpoints walk the project index instead of loading every payload, verify dedupe against the payload, and derive the stored byte size from the JSON.
+- The keyboard hook prevents default in one shared guard, and the shortcut capture row says Esc cancels.
+- The battery's VTT, still-frame, Replace Clip, track-FX undo, and New Project confirmation checks now prove both cues, a painted frame, the clicked clip, the intermediate undo state, and either dialog or completion.
+- The History panel keeps the newest edit's label on the Current state row instead of rendering a second row that jumps to the same live state.
+- A manual version-history snapshot captures the stable pre-gesture document, matching explicit saves and bundle exports.
+- Version History's Clear all confirmation is tied to the project and document that showed it, so an install cannot clear another document's history.
+- A snapshot holds media activity from capture through its IndexedDB commit, so a concurrent Clean Unused Media cannot scan before the row exists and delete bytes it references.
+- Declining a bundle import at the revision confirmation restores the live project's pre-import autosave ownership instead of leaving the tab without its coordination record.
+- The Mixer reads the other EQ bands from the live active-sequence track, so a nested-sequence drag does not clear them.
+- The marker list's empty state shows the resolved Add Marker shortcut instead of a hardcoded M.
+- VTT detects whole-cue italic or bold inside a voice, class, or language span that closes implicitly at the end of the cue.
+- Recent Projects derives each stored byte size from its payload and skips the whole-payload `getAll`, so a corrupt metadata size cannot bypass the budget and opening one project does not load all ten.
+- Effect presets cap a matte source name to the preset key limit, so a long track name does not make a saved preset unreadable.
+- Clear All removes a matching snapshot whose corrupt primary key is numeric, not only string-keyed rows.
+
 ## [0.36.0] - 2026-12-07
 
 ### Added
@@ -53,7 +125,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - New `adjustment-layer.test.ts` covers the invariant, hydration preservation, malformed ghosts, placement, blend math, transition selection and suppression, trim/split curve windows, and the surviving-content predicate. The suite now runs 4,692 tests across 156 files; coverage is 98.95/98.52/98.96/99.41 with 124 residual branch arms.
 - Render, export, freeze, monitor, Inspector, Effect Controls, menu, and action tests cover the kind and the transition behavior change.
-- README, architecture, flows, structure, testing, deployment, design-system, roadmap, and the feature checklist are updated for v13 and the 80-step battery.
+- README, architecture, flows, structure, testing, deployment, design-system, and roadmap are updated for v13 and the 80-step battery.
 
 ## [0.35.0] - 2026-12-05
 
@@ -80,7 +152,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Tests and docs
 
 - Added pure track-mix, command, serialization, persistence, bundle, sequence-duplicate, offline-key, export-stage, playback-meter/status, mixer UI, and slider value-text coverage. The suite now runs 155 files and 4,534 tests; `bun run test:coverage` is green at 98.95 statements, 98.55 branches, 98.90 functions, and 99.40 lines with 107 residual branch arms. The battery grows to 79 steps and covers the mixer faders, meters, and undo. The final four-shard pair passed 79/79 on the dev server and 79/79 on the standalone artifact in 219s with `PAIR_EXIT=0`.
-- Updated README, architecture, flows, testing, structure, design-system, deployment, roadmap, release notes, and the feature checklist for v12, the Mixer tab, 92 commands, and 79 battery steps. `bun run check`, `bun run test:coverage`, and `bun run battery:pair` are the release gates.
+- Updated README, architecture, flows, testing, structure, design-system, deployment, roadmap, and release notes for v12, the Mixer tab, 92 commands, and 79 battery steps. `bun run check`, `bun run test:coverage`, and `bun run battery:pair` are the release gates.
 
 ## [0.34.0] - 2026-12-05
 
@@ -108,7 +180,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - The suite now runs 153 files and 4,504 tests. `bun run test:coverage` is green at 98.96 statements, 98.56 branches, 98.88 functions, and 99.4 lines. The residual register remains at 105 branch arms after the line shifts. The battery is 78 steps. The final four-shard pair passed 78/78 on the dev server and 78/78 on the standalone artifact in 215s with `PAIR_EXIT=0` on 2026-12-05. `bun run check` and `bun run test:coverage` are the release gates.
 - Hostile tests cover folder id length and control characters, sequence creation controls, hydration trimming/control stripping, existing-name preservation across a resave, live sequence dialogs, and the folder draft reset. The battery aggregate wording now names all 78 steps.
-- Updated the README, architecture, flows, testing, structure, deployment, design-system, roadmap and feature checklist.
+- Updated the README, architecture, flows, testing, structure, deployment, design-system, and roadmap.
 
 ## [0.33.0] - 2026-12-04
 
@@ -140,7 +212,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Tests and docs
 
 - Added the pure range model, command, builder, serialization, frame-plan, audio-window, preset, dialog, ruler, keyboard, menu, and monitor tests. The suite now runs 148 files and 4,417 tests. `bun run test:coverage` is green at 98.93 statements, 98.56 branches, 98.76 functions, and 99.40 lines. The 76-step battery passes 76/76 on both legs with `PAIR_EXIT=0` in 202s.
-- Updated the README, architecture, flows, testing, structure, design-system, roadmap, and feature checklist.
+- Updated the README, architecture, flows, testing, structure, design-system, and roadmap.
 
 ## [0.32.2] - 2026-12-04
 

@@ -272,30 +272,6 @@ describe('ensureProjectLock ordering', () => {
     await vi.waitFor(() => expect(locks.held(projectLockName('proj_b'))).toBe(0))
   })
 
-  it('re-syncs the shared hold when the doc project changes without an install', async () => {
-    const locks = new FakeLockManager()
-    vi.stubGlobal('navigator', { locks })
-    const docA = createDoc()
-    docA.project.id = 'proj_a'
-    const docB = createDoc()
-    docB.project.id = 'proj_b'
-    const lockA = await ensureProjectLock(docA)
-    installProject(docA)
-    expect(currentProjectLock()).toBe(lockA)
-
-    const preparedB = await ensureProjectLock(docB, { forInstall: true })
-    installProject(docB)
-    expect(currentProjectLock()).toBe(preparedB)
-
-    // An undo that restores A bypasses installProject; the same call the
-    // shell subscription makes re-syncs the hold to the live project.
-    useEditorStore.setState({ doc: docA })
-    await ensureProjectLock(useEditorStore.getState().doc)
-    expect(currentProjectLock()?.projectId).toBe('proj_a')
-    await vi.waitFor(() => expect(locks.held(projectLockName('proj_b'))).toBe(0))
-    expect(locks.held(projectLockName('proj_a'))).toBe(1)
-  })
-
   it('keeps the installed lock until the replacement installs', async () => {
     const locks = new FakeLockManager()
     vi.stubGlobal('navigator', { locks })

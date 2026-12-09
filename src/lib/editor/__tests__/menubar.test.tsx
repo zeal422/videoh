@@ -12,9 +12,18 @@ import { useEditorKeyboard } from '@/hooks/editor/useEditorKeyboard'
 import { playbackRef } from '@/lib/editor/playback/engine-ref'
 import { installBrowserMocks, type MockHarness } from './mocks/browser-mocks'
 import { useEditorStore } from '../store'
+import { useShortcutStore } from '../shortcut-store'
 import { CURRENT_VERSION } from '../../releases'
 import { THEME_STORAGE_KEY } from '../theme'
 import { createClip, createDoc, createMediaAsset, createTrack } from '../factories'
+
+afterEach(() => {
+  // A failed assertion must not leak a capture flag, a rebind, or a playback
+  // stub into the next test.
+  useShortcutStore.getState().setCaptureActive(false)
+  useShortcutStore.getState().resetAll()
+  playbackRef.current = null
+})
 
 /**
  * Menu-bar regression locks: the scrollbar fix, the version label, and the
@@ -586,6 +595,62 @@ describe('menubar fullscreen button', () => {
     // With no button focused, Space still reaches the editor's play/pause map.
     fireEvent.keyDown(window, { key: ' ' })
     expect(toggle).toHaveBeenCalledTimes(1)
+  })
+
+  it('suspends dispatch in the same tick as Change, before capture attaches', async () => {
+    useEditorStore.setState({
+      doc: createDoc(),
+      past: [createDoc()],
+      pastLabels: ['Edit'],
+      dirty: false,
+      docRevision: 1,
+    })
+    useShortcutStore.getState().resetAll()
+    useShortcutStore.getState().setCaptureActive(false)
+    renderBar({ withKeyboard: true })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('menuitem', { name: 'Help' }))
+    await user.click(await screen.findByRole('menuitem', { name: /Keyboard Shortcuts/ }))
+    const change = await screen.findByRole('button', { name: 'Change Undo' })
+    const key = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    // The key arrives before the capture effect can attach. The click's own
+    // suspension must keep the global undo from running.
+    act(() => {
+      change.click()
+      window.dispatchEvent(key)
+    })
+    expect(useShortcutStore.getState().captureActive).toBe(true)
+    expect(useEditorStore.getState().past).toHaveLength(1)
+    useShortcutStore.getState().setCaptureActive(false)
+    useShortcutStore.getState().resetAll()
+  })
+
+  it('reports an unusable captured key but keeps waiting on a modifier', async () => {
+    useShortcutStore.getState().resetAll()
+    renderBar()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('menuitem', { name: 'Help' }))
+    await user.click(await screen.findByRole('menuitem', { name: /Keyboard Shortcuts/ }))
+    await user.click(await screen.findByRole('button', { name: 'Change Undo' }))
+    await screen.findByText('Press keys…')
+    expect(screen.getByTestId('shortcut-capture-hint')).toHaveTextContent('Esc cancels')
+
+    // A modifier-only press is the first half of a chord, not an error.
+    fireEvent.keyDown(window, { key: 'Shift' })
+    expect(screen.queryByTestId('shortcut-conflict')).not.toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'F1' })
+    expect(screen.getByTestId('shortcut-conflict')).toHaveTextContent(
+      'That key combination cannot be used',
+    )
+    // Capture stays open for a usable second attempt.
+    expect(screen.getByText('Press keys…')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    useShortcutStore.getState().setCaptureActive(false)
   })
 
   it('enters fullscreen and swaps the label and icon on fullscreenchange', async () => {

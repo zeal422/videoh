@@ -46,6 +46,7 @@ function makeContext(
     openExport: vi.fn(),
     openGain: vi.fn(),
     freezeFrame: vi.fn(),
+    exportStillFrame: vi.fn(),
     editMarker: vi.fn(),
     seek: vi.fn(),
     zoomToFit: vi.fn(),

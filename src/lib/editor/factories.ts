@@ -223,6 +223,7 @@ export function createTrack(kind: TrackKind, index = 1, partial: Partial<Track> 
 export function createProject(): Project {
   return {
     id: uid('proj'),
+    documentId: uid('doc'),
     name: 'Untitled Project',
     width: 1920,
     height: 1080,

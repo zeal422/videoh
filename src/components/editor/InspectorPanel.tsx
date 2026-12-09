@@ -66,6 +66,7 @@ import {
   TRANSITION_MIN,
 } from '@/lib/editor/constants'
 import { isTransientActive, useEditorStore } from '@/lib/editor/store'
+import { useShortcutDisplay } from '@/lib/editor/shortcut-store'
 import { useTransientOwner } from '@/hooks/editor/useTransientOwner'
 import { BrandColorSwatches } from '@/components/editor/BrandColorSwatches'
 import type {
@@ -1702,6 +1703,7 @@ function TextPresetFields({ clip }: { clip: Clip }) {
 function ProjectInspector() {
   const doc = useEditorStore((s) => s.doc)
   const apply = useEditorStore((s) => s.apply)
+  const shortcut = useShortcutDisplay()
   const missing = doc.media.filter((m) => m.missing)
 
   return (
@@ -1754,25 +1756,30 @@ function ProjectInspector() {
       <Section title="Shortcuts">
         <ul className="space-y-1 text-[11px] leading-relaxed text-muted-foreground">
           <li>
-            <Kbd>Space</Kbd> play / pause
+            <Kbd>{shortcut('transport.toggle')}</Kbd> play / pause
           </li>
           <li>
-            <Kbd>S</Kbd> snapping · <Kbd>D</Kbd> duplicate
+            <Kbd>{shortcut('view.toggleSnap')}</Kbd> snapping ·{' '}
+            <Kbd>{shortcut('clip.duplicate')}</Kbd> duplicate
           </li>
           <li>
-            <Kbd>Ctrl+K</Kbd> split at playhead · <Kbd>M</Kbd> add marker
+            <Kbd>{shortcut('clip.split')}</Kbd> split at playhead ·{' '}
+            <Kbd>{shortcut('marker.add')}</Kbd> add marker
           </li>
           <li>
-            <Kbd>Del</Kbd> delete clip · <Kbd>Shift+E</Kbd> mute
+            <Kbd>{shortcut('clip.delete')}</Kbd> delete clip ·{' '}
+            <Kbd>{shortcut('clip.toggleMute')}</Kbd> mute
           </li>
           <li>
-            <Kbd>T</Kbd> add text · <Kbd>←→</Kbd> step frame
+            <Kbd>{shortcut('graphics.newText')}</Kbd> add text ·{' '}
+            <Kbd>{shortcut('timeline.stepBack')}</Kbd>
+            <Kbd>{shortcut('timeline.stepForward')}</Kbd> step frame
           </li>
           <li>
-            <Kbd>Ctrl+Z</Kbd> undo · <Kbd>Ctrl+Shift+Z</Kbd> redo
+            <Kbd>{shortcut('edit.undo')}</Kbd> undo · <Kbd>{shortcut('edit.redo')}</Kbd> redo
           </li>
           <li>
-            <Kbd>Ctrl+S</Kbd> save project · <Kbd>Ctrl+Wheel</Kbd> zoom
+            <Kbd>{shortcut('file.saveProject')}</Kbd> save project · <Kbd>Ctrl+Wheel</Kbd> zoom
           </li>
         </ul>
       </Section>

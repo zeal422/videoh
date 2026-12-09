@@ -116,7 +116,7 @@ if [ "$TIMING" = "1" ]; then
   : >"$TIMING_OUT" || { echo "cannot write the timing file $TIMING_OUT" >&2; exit 9; }
 fi
 
-# Optional sharding. BATTERY_SHARDS=1 is the registered 1-80 sequence with no
+# Optional sharding. BATTERY_SHARDS=1 is the registered 1-90 sequence with no
 # filter and no seed, exactly the pre-shard behavior. BATTERY_SHARDS=4 runs one
 # of four independent partitions; every step still registers once, and the
 # coordinator (run-battery.sh) launches one process per BATTERY_SHARD. Only the
@@ -169,6 +169,8 @@ ADJUST_LUT_FIXTURE=''
 # trap below to clean them, by VARIABLE like the two above, never a glob:
 # /tmp/battery-captions.* is shared with parallel A/B runs.
 CAPTIONS_TMPS=''
+# Still-frame and recent-project downloads from the 0.37.0 steps.
+STILL_TMPS=''
 # The pasted copy's label time, recorded by f02_copy_paste and consumed by
 # f08_ripple_delete: it depends on the clip layout the earlier steps leave, so
 # it is read back live instead of hardcoded.
@@ -192,6 +194,7 @@ cleanup_temps() {
   [ -n "$LUT_FIXTURE" ] && rm -f "$LUT_FIXTURE"
   [ -n "$ADJUST_LUT_FIXTURE" ] && rm -f "$ADJUST_LUT_FIXTURE"
   [ -n "$CAPTIONS_TMPS" ] && rm -f $CAPTIONS_TMPS
+  [ -n "$STILL_TMPS" ] && rm -f $STILL_TMPS
   [ -n "$BROWSER_DOWNLOADS_OWNED" ] && rm -rf "$BROWSER_DOWNLOADS"
   return 0
 }
@@ -205,7 +208,8 @@ trap 'cleanup_temps; exit 130' INT TERM
 ab() { agent-browser --session "$SESSION" "$@"; }
 # Committed battery fixtures (0.18.0): uploaded through the media bin's real
 # file input, so the battery no longer depends on the removed sample button.
-FIXTURES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures"
+E2E_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FIXTURES_DIR="$E2E_DIR/fixtures"
 # Capture-phase change listener on the bin input: it runs before the app's own
 # handler clears `input.value`, so the fixture File survives for the blend-parity
 # reference decoder (f05).
@@ -430,6 +434,32 @@ step() {
   fi
 }
 
+# A dirty document raises the shared ConfirmDialog before an install. Poll for
+# either that dialog or the completed action, because the dialog can mount
+# after the click and a clean transition can finish before this check starts.
+confirm_dirty_action() { # <confirm label>
+  local deadline=$((SECONDS + 10))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if [ "$(evaln 'document.querySelector("[data-testid=confirm-dialog]") ? "1" : "0"')" = "1" ]; then
+      ab find role button click --name "$1" >/dev/null 2>&1 || {
+        echo "confirm_dirty_action: could not confirm $1" >&2
+        return 1
+      }
+      wait_until 5 'document.querySelector("[data-testid=confirm-dialog]") ? "bad" : "ok"' ok || {
+        echo "confirm_dirty_action: dialog did not close for $1" >&2
+        return 1
+      }
+      return 0
+    fi
+    if [ "$(evaln 'document.body.innerText.includes("New project created") ? "1" : "0"')" = "1" ]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "confirm_dirty_action: neither the dialog nor completion appeared for $1" >&2
+  return 1
+}
+
 # Scroll an Inspector control into view before touching it — see the header note.
 # Never assume a control is on screen just because the a11y snapshot lists it.
 insp() { # insp <selector inside the Inspector>
@@ -457,9 +487,37 @@ select_option() { # select_option <combobox-name> <downs>
   ab press Enter >/dev/null 2>&1 && sleeps 0.5
 }
 
+
+select_combo_named() { # select_combo_named <combobox-name> <option-name>
+  local r; r=$(firstref "combobox \"$1\"")
+  [ -n "$r" ] || { echo "select_combo_named: no combobox $1" >&2; return 1; }
+  insp "[aria-label=\"$1\"]"
+  ab click "@$r" >/dev/null 2>&1
+  wait_until 3 'document.querySelector("[role=listbox]") ? "ok" : "bad"' ok || {
+    echo "select_combo_named: menu did not open for $1" >&2; return 1; }
+  ab find role option click --name "$2" >/dev/null 2>&1 || {
+    echo "select_combo_named: option $2 missing for $1" >&2; return 1; }
+  wait_until 3 'document.querySelector("[role=listbox]") ? "bad" : "ok"' ok || {
+    echo "select_combo_named: menu did not close after selecting $2 for $1" >&2
+    return 1
+  }
+}
+
 click_clip() { # click_clip <name-regex>
   local r; r=$(firstref "button \"Clip $1")
-  [ -n "$r" ] || return 1
+  if [ -z "$r" ]; then
+    # An scrolled-out clip can be absent from the a11y snapshot. Fall back to
+    # the DOM (which keeps every clip), scroll it in, and click its testid.
+    local tid
+    tid=$(evaln "(() => { const el=[...document.querySelectorAll('[data-testid^=clip-][role=button]')].find((candidate) => (candidate.getAttribute('aria-label') || '').includes('$1')); return el ? el.dataset.testid : ''; })()")
+    [ -n "$tid" ] || return 1
+    ab scrollintoview "[data-testid=$tid]" >/dev/null 2>&1 && sleeps 0.2
+    # A failed DOM click must fail the fallback so the caller can run its
+    # own recovery path; only a successful click returns success.
+    ab click "[data-testid=$tid]" >/dev/null 2>&1 || return 1
+    sleeps 0.5
+    return 0
+  fi
   # The timeline is a scroll area too — a clip can sit below its visible edge,
   # where a blind click lands on the footer instead of selecting the clip.
   ab scrollintoview "@$r" >/dev/null 2>&1 && sleeps 0.2
@@ -1577,19 +1635,15 @@ f03_crossfade() {
 # --- T spatial transitions (0.8.4) ---
 t01_wipe() {
   click_clip 'sample-video' || { echo "t01: video clip not found" >&2; return 1; }
-  # Type select opens on Cross dissolve (first option): two downs reach Wipe.
-  select_option 'Transition type' 2 || return 1
-  snap | grep -q 'combobox "Transition direction"' || {
-    echo "t01: direction select missing" >&2; return 1
-  }
-  # Direction opens on From left: one down reaches From right.
-  select_option 'Transition direction' 1 || return 1
-  # Edge opens on Hard: one down reaches Feathered.
-  select_option 'Wipe edge' 1 || return 1
-  snap | grep -q 'Wipe feather width' || {
-    echo "t01: feather slider missing" >&2; return 1
-  }
-  snap | grep -q 'Wipe' || { echo "t01: wipe type not shown" >&2; return 1; }
+  select_combo_named 'Transition type' 'Wipe' || return 1
+  wait_until 5 'document.querySelector("[aria-label=\"Transition direction\"]") ? "ok" : "bad"' ok || {
+    echo "t01: direction select missing" >&2; return 1; }
+  select_combo_named 'Transition direction' 'From right' || return 1
+  select_combo_named 'Wipe edge' 'Feathered' || return 1
+  wait_until 5 'document.querySelector("[aria-label=\"Wipe feather width\"]") ? "ok" : "bad"' ok || {
+    echo "t01: feather slider missing" >&2; return 1; }
+  wait_until 5 'document.querySelector("[aria-label=\"Transition type\"]")?.innerText.includes("Wipe") ? "ok" : "bad"' ok || {
+    echo "t01: wipe type not shown" >&2; return 1; }
   if snap | grep -q 'Update failed'; then
     echo "t01: error toast shown" >&2
     return 1
@@ -1598,15 +1652,16 @@ t01_wipe() {
 
 t02_slide_push() {
   click_clip 'sample-video' || { echo "t02: video clip not found" >&2; return 1; }
-  # From Wipe (third option): one down reaches Slide, another reaches Push.
-  select_option 'Transition type' 1 || return 1
-  snap | grep -q 'Slide' || { echo "t02: slide type not shown" >&2; return 1; }
-  snap | grep -q 'From right' || {
+  select_combo_named 'Transition type' 'Slide' || return 1
+  wait_until 5 'document.querySelector("[aria-label=\"Transition type\"]")?.innerText.includes("Slide") ? "ok" : "bad"' ok || {
+    echo "t02: slide type not shown" >&2; return 1; }
+  wait_until 5 'document.querySelector("[aria-label=\"Transition direction\"]")?.innerText.includes("From right") ? "ok" : "bad"' ok || {
     echo "t02: direction did not persist across the type switch" >&2; return 1
   }
-  select_option 'Transition type' 1 || return 1
-  snap | grep -q 'Push' || { echo "t02: push type not shown" >&2; return 1; }
-  snap | grep -q 'From right' || {
+  select_combo_named 'Transition type' 'Push' || return 1
+  wait_until 5 'document.querySelector("[aria-label=\"Transition type\"]")?.innerText.includes("Push") ? "ok" : "bad"' ok || {
+    echo "t02: push type not shown" >&2; return 1; }
+  wait_until 5 'document.querySelector("[aria-label=\"Transition direction\"]")?.innerText.includes("From right") ? "ok" : "bad"' ok || {
     echo "t02: direction did not persist across the type switch" >&2; return 1
   }
 }
@@ -3766,6 +3821,7 @@ f07_open_project() {
   # File > New drops the editor to a bare 4-track doc (toast confirms).
   ab find role menuitem click --name 'File' >/dev/null 2>&1 && sleeps 0.4
   ab find role menuitem click --name 'New Project' >/dev/null 2>&1 && sleeps 0.8
+  confirm_dirty_action 'New Project' || return 1
   ab wait --text 'New project created' --timeout 5000 >/dev/null 2>&1 || return 1
   [ "$(clipcount)" = "0" ] || { echo "f07: New Project left clips behind" >&2; return 1; }
   # Open the captured .veproj.json through the toolbar's hidden input (the
@@ -4644,6 +4700,7 @@ f02_ratestretch_relinked() {
   sleeps 0.4
   ab find role menuitem click --name 'File' >/dev/null 2>&1 && sleeps 0.4
   ab find role menuitem click --name 'New Project' >/dev/null 2>&1 && sleeps 0.8
+  confirm_dirty_action 'New Project' || { clean_relink; return 1; }
   ab wait --text 'New project created' --timeout 5000 >/dev/null 2>&1 || {
     echo "f02_ratestretch_relinked: New Project did not confirm" >&2
     clean_relink
@@ -4825,6 +4882,7 @@ f02_ratestretch_relinked() {
 f12_setup() {
   ab find role menuitem click --name 'File' >/dev/null 2>&1 && sleeps 0.4
   ab find role menuitem click --name 'New Project' >/dev/null 2>&1 && sleeps 0.8
+  confirm_dirty_action 'New Project' || return 1
   ab wait --text 'New project created' --timeout 5000 >/dev/null 2>&1 || {
     echo "f12: New Project did not confirm" >&2
     return 1
@@ -5048,6 +5106,362 @@ f13_mixer() {
   }
 }
 
+
+# ----- 0.37.0 feature steps -----
+f15_vtt_import() {
+  open_captions_tab || return 1
+  local vtt; vtt="${TMPDIR:-/tmp}/battery-captions-$$.vtt"
+  printf 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<i>Italic cue</i>\n\n00:00:02.500 --> 00:00:03.500 line:0\nSecond cue\n' > "$vtt"
+  ab upload '[data-testid=captions-import]' "$vtt" >/dev/null 2>&1
+  local rc=$?
+  rm -f "$vtt"
+  [ "$rc" = "0" ] || { echo "f15: the VTT upload failed" >&2; return 1; }
+  local landed=0 i
+  for i in $(seq 1 20); do
+    if [ "$(evaln '(() => { const values=[...document.querySelectorAll("textarea[aria-label^=\"Cue \"]")].map((el) => el.value); return values.includes("Italic cue") && values.includes("Second cue") ? "yes" : ""; })()')" = "yes" ]; then
+      landed=1
+      break
+    fi
+    sleep 0.25
+  done
+  [ "$landed" = "1" ] || { echo "f15: both VTT cues never landed" >&2; return 1; }
+  # The warning is a toast: the interactive-only snapshot may omit it, and it
+  # auto-dismisses, so poll the page text right after the import.
+  wait_until 5 'document.body.innerText.includes("positioning settings ignored") ? "ok" : "bad"' ok || {
+    echo "f15: the cue-settings warning did not appear" >&2; return 1; }
+}
+
+f16_still_frame() {
+  local w h png empty decoded edecoded
+  # Park on the fixture at the timeline head: the normal still must be a
+  # painted frame, while the sequence-end still stays opaque black.
+  ab find role button click --name 'Go to start (Home)' >/dev/null 2>&1 && sleeps 0.4
+  w=$(evaln 'document.querySelector("[data-testid=preview-canvas]")?.width ?? 0')
+  h=$(evaln 'document.querySelector("[data-testid=preview-canvas]")?.height ?? 0')
+  [ "$w" -gt 0 ] && [ "$h" -gt 0 ] || { echo "f16: no project canvas" >&2; return 1; }
+  png=$(mktemp /tmp/battery-still.XXXXXX.png)
+  STILL_TMPS="$STILL_TMPS $png"
+  ab download '[data-testid=export-still-frame]' "$png" >/dev/null 2>&1 || {
+    echo "f16: the normal still download failed" >&2; return 1; }
+  [ -s "$png" ] || { echo "f16: the normal still is empty" >&2; return 1; }
+  decoded=$(node "$E2E_DIR/png-decode.mjs" "$png" "$w" "$h") || {
+    echo "f16: the normal still is not a valid PNG: $decoded" >&2; return 1; }
+  case "$decoded" in *"alpha=true"*) ;; *) echo "f16: the normal still has transparent pixels: $decoded" >&2; return 1 ;; esac
+  case "$decoded" in *"black=false"*) ;; *) echo "f16: the normal still is black: $decoded" >&2; return 1 ;; esac
+  # An empty frame at the sequence end must decode as opaque black.
+  ab find role button click --name 'Go to end (End)' >/dev/null 2>&1 && sleeps 0.4
+  empty=$(mktemp /tmp/battery-still-empty.XXXXXX.png)
+  STILL_TMPS="$STILL_TMPS $empty"
+  ab download '[data-testid=export-still-frame]' "$empty" >/dev/null 2>&1 || {
+    echo "f16: the empty still download failed" >&2; return 1; }
+  [ -s "$empty" ] || { echo "f16: the empty still is empty" >&2; return 1; }
+  edecoded=$(node "$E2E_DIR/png-decode.mjs" "$empty" "$w" "$h") || {
+    echo "f16: the empty still is not a valid PNG: $edecoded" >&2; return 1; }
+  case "$edecoded" in *"alpha=true"*) ;; *) echo "f16: the empty still is transparent: $edecoded" >&2; return 1 ;; esac
+  case "$edecoded" in *"black=true"*) ;; *) echo "f16: the empty still is not black: $edecoded" >&2; return 1 ;; esac
+}
+
+f17_replace_clip() {
+  # The sequential order can arrive inside a compound from f13; the image
+  # clip lives on the root timeline. The breadcrumb's first button is Project.
+  if [ "$(evaln 'document.querySelector("[data-testid=sequence-breadcrumb]") ? "yes" : ""')" = "yes" ]; then
+    ab click '[data-testid=sequence-breadcrumb] button' >/dev/null 2>&1
+    wait_until 5 'document.querySelector("[data-testid=sequence-breadcrumb]") ? "bad" : "ok"' ok || {
+      echo "f17: could not return to the root timeline" >&2; return 1; }
+  fi
+  if ! click_clip 'sample-image' >/dev/null 2>&1; then
+    # A sequential run can fold the original image into a compound (f13), and
+    # the media bin can still be filtered to a folder. Open the Media tab,
+    # clear the filter/search, and add a fresh image clip to replace.
+    ab click '#media-bin-tab-media' >/dev/null 2>&1 && sleeps 0.3
+    if [ -n "$(evaln 'document.querySelector("[data-testid=media-folder-all]") ? "yes" : ""')" ]; then
+      ab click '[data-testid=media-folder-all]' >/dev/null 2>&1 && sleeps 0.3
+    fi
+    if [ -n "$(evaln 'document.querySelector("[data-testid=media-search]") ? "yes" : ""')" ]; then
+      ab fill '[data-testid=media-search]' '' >/dev/null 2>&1 && sleeps 0.3
+    fi
+    local added
+    add_image() {
+      evaln '(() => {
+        const row=[...document.querySelectorAll("[data-testid^=media-item-]")].find((item)=>item.innerText.includes("sample-image"));
+        const button=row?.querySelector("button[aria-label=\"Add to timeline\"]");
+        if(!button) return "missing"; if(button.disabled) return "disabled"; button.click(); return "clicked";
+      })()'
+    }
+    added=$(add_image)
+    if [ "$added" != "clicked" ]; then
+      ab upload 'aside[aria-label="Media bin"] input[type=file][multiple]' "$FIXTURES_DIR/sample-image.png" >/dev/null 2>&1
+      sleep 0.8
+      added=$(add_image)
+    fi
+    [ "$added" = "clicked" ] || {
+      echo "f17: no image clip and the bin add was $added (clips=$(evaln '[...document.querySelectorAll("[data-testid^=clip-][role=button]")].map((el) => el.getAttribute("aria-label")).join("|")'))" >&2
+      return 1; }
+    wait_until 5 '[...document.querySelectorAll("[data-testid^=clip-][role=button]")].some((el) => (el.getAttribute("aria-label") || "").includes("sample-image")) ? "ok" : "bad"' ok || {
+      echo "f17: adding the image from the bin produced no clip" >&2; return 1; }
+    click_clip 'sample-image' >/dev/null 2>&1 || {
+      echo "f17: the added image clip did not become selectable" >&2; return 1; }
+  fi
+  # Keep the selected clip's own id: a sample-video clip already exists from
+  # f02, so "some sample-video clip exists" would pass without a replacement.
+  ab eval 'window.__replaceTarget = (() => {
+    const el=[...document.querySelectorAll("[data-testid^=clip-][role=button]")].find((candidate) =>
+      (candidate.getAttribute("aria-label") || "").includes("sample-image") &&
+      (candidate.className || "").includes("ring-rose-400"));
+    return el ? el.dataset.testid : "";
+  })()' >/dev/null 2>&1
+  [ -n "$(evaln 'window.__replaceTarget')" ] || { echo "f17: could not capture the image clip id" >&2; return 1; }
+  ab find role menuitem click --name 'Clip' >/dev/null 2>&1 && sleeps 0.3
+  local r; r=$(firstref 'menuitem "Replace Clip')
+  [ -n "$r" ] || { echo "f17: Replace Clip menu row missing" >&2; return 1; }
+  ab click "@$r" >/dev/null 2>&1 && sleeps 0.4
+  wait_until 8 'document.body.innerText.includes("Current source:") ? "ok" : "bad"' ok || {
+    echo "f17: the Replace Clip dialog did not open" >&2; return 1; }
+  local picked
+  picked=$(evaln '(() => {
+    const b=[...document.querySelectorAll("[data-testid^=replace-clip-asset-]")].find((x)=>x.innerText.includes("sample-video"));
+    if(!b) return "missing"; if(b.disabled) return "disabled"; b.click(); return "clicked";
+  })()')
+  [ "$picked" = "clicked" ] || { echo "f17: image replacement row $picked" >&2; return 1; }
+  sleeps 0.3
+  ab find role button click --name 'Replace' >/dev/null 2>&1 && sleeps 0.6
+  wait_until 8 '(() => {
+    const el=document.querySelector("[data-testid=\"" + window.__replaceTarget + "\"]");
+    return el && (el.getAttribute("aria-label") || "").includes("sample-video") ? "ok" : "bad";
+  })()' ok || {
+    echo "f17: the replacement source did not land on the selected clip" >&2; return 1; }
+}
+
+f18_track_fx() {
+  ab scrollintoview '#media-bin-tab-mixer' >/dev/null 2>&1
+  ab click '#media-bin-tab-mixer' >/dev/null 2>&1 && sleeps 0.4
+  local id; id=$(evaln 'document.querySelector("[data-testid^=mixer-fx-toggle-]")?.getAttribute("data-testid")?.replace("mixer-fx-toggle-","")')
+  [ -n "$id" ] || { echo "f18: no mixer strip" >&2; return 1; }
+  ab click "[data-testid=mixer-fx-toggle-$id]" >/dev/null 2>&1 && sleeps 0.3
+  ab click "[data-testid=mixer-compressor-$id]" >/dev/null 2>&1 && sleeps 0.3
+  [ "$(evaln "document.querySelector('[data-testid=mixer-compressor-$id]')?.getAttribute('aria-pressed')")" = "true" ] || {
+    echo "f18: the compressor switch did not turn on" >&2; return 1; }
+  ab click "[data-testid=mixer-denoise-$id]" >/dev/null 2>&1 && sleeps 0.3
+  [ "$(evaln "document.querySelector('[data-testid=mixer-denoise-$id]')?.getAttribute('aria-pressed')")" = "true" ] || {
+    echo "f18: the denoise switch did not turn on" >&2; return 1; }
+  [ "$(evaln 'document.querySelectorAll("[data-testid^=mixer-fx-active-]").length')" -ge 1 ] || {
+    echo "f18: the active dot did not appear" >&2; return 1; }
+  # Each switch is one committed command. The first undo must revert only the
+  # last one (denoise), leaving the compressor on; the second clears it.
+  ab press Control+z >/dev/null 2>&1 && sleeps 0.3
+  [ "$(evaln "document.querySelector('[data-testid=mixer-compressor-$id]')?.getAttribute('aria-pressed')")" = "true" ] || {
+    echo "f18: the first undo cleared the compressor" >&2; return 1; }
+  [ "$(evaln "document.querySelector('[data-testid=mixer-denoise-$id]')?.getAttribute('aria-pressed')")" = "false" ] || {
+    echo "f18: the first undo did not clear denoise" >&2; return 1; }
+  ab press Control+z >/dev/null 2>&1 && sleeps 0.3
+  [ "$(evaln "document.querySelector('[data-testid=mixer-compressor-$id]')?.getAttribute('aria-pressed')")" = "false" ] || {
+    echo "f18: the second undo did not clear the compressor" >&2; return 1; }
+  [ "$(evaln "document.querySelector('[data-testid=mixer-denoise-$id]')?.getAttribute('aria-pressed')")" = "false" ] || {
+    echo "f18: undo did not clear denoise" >&2; return 1; }
+}
+
+f19_history_jump() {
+  ab scrollintoview '#media-bin-tab-history' >/dev/null 2>&1
+  ab click '#media-bin-tab-history' >/dev/null 2>&1 && sleeps 0.4
+  [ -n "$(evaln 'document.querySelector("[data-testid=history-list]") ? "yes" : ""')" ] || {
+    echo "f19: the History tab has no list" >&2; return 1; }
+  [ -n "$(evaln 'document.querySelector("[data-testid=history-current]") ? "yes" : ""')" ] || {
+    echo "f19: the History current row is missing" >&2; return 1; }
+  local rows; rows=$(evaln 'document.querySelectorAll("[data-testid=history-row]").length')
+  [ "$rows" -gt 0 ] || { echo "f19: the History list has no past rows" >&2; return 1; }
+  ab eval 'window.__historyRows = document.querySelectorAll("[data-testid=history-row]").length; "ok"' >/dev/null 2>&1
+  # Jump to the oldest edit, prove the position moved (the original row, a
+  # labeled current row, and the restored future rows), then return to the tip
+  # so a one-shard run still has sample-video for f21.
+  ab eval 'document.querySelector("[data-testid=history-row]")?.click(); "ok"' >/dev/null 2>&1
+  wait_until 8 '(() => {
+    const past=document.querySelectorAll("[data-testid=history-row]").length;
+    const future=document.querySelectorAll("[data-testid=history-future]").length;
+    const current=document.querySelector("[data-testid=history-current]");
+    const row=current?.closest("li");
+    const original=row?.previousElementSibling?.querySelector("[data-testid=history-original]");
+    return past === 0 && future >= Number(window.__historyRows) - 1 && original ? "ok" : "bad";
+  })()' ok || {
+    echo "f19: the history jump did not restore the first state (past=$(evaln 'document.querySelectorAll("[data-testid=history-row]").length') future=$(evaln 'document.querySelectorAll("[data-testid=history-future]").length') rows=$rows)" >&2
+    return 1; }
+  local tries=0
+  while [ "$(evaln 'document.querySelectorAll("[data-testid=history-future]").length')" -gt 0 ] && [ "$tries" -lt 30 ]; do
+    ab eval '(() => { const rows=[...document.querySelectorAll("[data-testid=history-future]")]; rows[rows.length - 1]?.click(); return "ok"; })()' >/dev/null 2>&1
+    sleeps 0.2
+    tries=$((tries + 1))
+  done
+  [ "$(evaln 'document.querySelectorAll("[data-testid=history-future]").length')" = "0" ] || {
+    echo "f19: the history tip did not come back" >&2; return 1; }
+  # The one-shard order runs f21 next; it needs the sample-video fixture.
+  [ "$(evaln '[...document.querySelectorAll("[data-testid^=clip-][role=button]")].some((el) => (el.getAttribute("aria-label") || "").includes("sample-video")) ? "yes" : ""')" = "yes" ] || {
+    echo "f19: the restored tip lost the sample-video fixture" >&2; return 1; }
+}
+
+f20_marker_list() {
+  ab press m >/dev/null 2>&1 && sleeps 0.3
+  ab scrollintoview '#media-bin-tab-markers' >/dev/null 2>&1
+  ab click '#media-bin-tab-markers' >/dev/null 2>&1 && sleeps 0.4
+  [ -n "$(evaln 'document.querySelector("[data-testid=marker-list]") ? "yes" : ""')" ] || {
+    echo "f20: the Markers list did not render" >&2; return 1; }
+  local editref; editref=$(firstref 'button "Edit marker')
+  [ -n "$editref" ] || { echo "f20: no marker edit action" >&2; return 1; }
+  ab click "@$editref" >/dev/null 2>&1 && sleeps 0.4
+  wait_until 8 'document.querySelector("[data-testid=marker-dialog]") ? "ok" : "bad"' ok || {
+    echo "f20: the shared marker dialog did not open" >&2; return 1; }
+  ab press Escape >/dev/null 2>&1
+  wait_until 3 'document.querySelector("[data-testid=marker-dialog]") ? "open" : "closed"' closed || {
+    # Escape can be swallowed while the name field owns focus; the dialog's own
+    # Close button is the fallback, and a still-mounted dialog fails the step.
+    local close; close=$(firstref 'button "Close"')
+    [ -n "$close" ] && ab click "@$close" >/dev/null 2>&1
+    wait_until 3 'document.querySelector("[data-testid=marker-dialog]") ? "open" : "closed"' closed || {
+      echo "f20: the marker dialog did not close" >&2; return 1; }
+  }
+}
+
+f21_effect_preset() {
+  click_clip 'sample-video' >/dev/null 2>&1 || { echo "f21: no sample-video clip to select" >&2; return 1; }
+  # Selecting a clip remounts the Inspector on its Clip tab; the effects
+  # controls (and Add effect) live behind the Effect Controls tab.
+  ab click '[data-testid=inspector-tab-effects]' >/dev/null 2>&1 && sleeps 0.3
+  [ "$(evaln 'document.querySelector("[data-testid=inspector-tab-effects]")?.getAttribute("aria-selected")')" = "true" ] || {
+    echo "f21: the Inspector Effect Controls tab did not activate" >&2; return 1; }
+  local add; add=$(firstref 'button "Add effect"')
+  [ -n "$add" ] || { echo "f21: Add effect is missing" >&2; return 1; }
+  ab click "@$add" >/dev/null 2>&1 && sleeps 0.3
+  ab find role menuitem click --name 'Crop' >/dev/null 2>&1 && sleeps 0.4
+  local left; left=$(firstref 'slider "Left value"')
+  [ -n "$left" ] || { echo "f21: the crop Left slider is missing" >&2; return 1; }
+  ab focus "@$left" >/dev/null 2>&1
+  local i
+  for i in 1 2 3 4; do ab press ArrowRight >/dev/null 2>&1; sleeps 0.15; done
+  [ "$(evaln '(() => { const el=[...document.querySelectorAll("[role=slider]")].find((candidate)=>candidate.getAttribute("aria-label")==="Left value"); return el?.getAttribute("aria-valuenow") ?? ""; })()')" = "2" ] || {
+    echo "f21: the crop value did not reach 2 percent" >&2; return 1; }
+  ab scrollintoview '[data-testid=effect-presets]' >/dev/null 2>&1
+  local nameinput; nameinput=$(firstref 'textbox "Preset name"')
+  [ -n "$nameinput" ] || { echo "f21: the preset name field is missing" >&2; return 1; }
+  ab fill "@$nameinput" 'Battery preset' >/dev/null 2>&1
+  ab click '[data-testid=effect-preset-save]' >/dev/null 2>&1 && sleeps 0.5
+  wait_until 8 'document.body.innerText.includes("Battery preset") ? "ok" : "bad"' ok || {
+    echo "f21: the preset did not appear in the list" >&2; return 1; }
+  # Move the live crop away from the saved value, then apply and prove the
+  # write: the list name alone would pass even if the preset never applied.
+  left=$(firstref 'slider "Left value"')
+  [ -n "$left" ] || { echo "f21: the crop Left slider disappeared" >&2; return 1; }
+  ab focus "@$left" >/dev/null 2>&1
+  for i in 1 2 3 4; do ab press ArrowLeft >/dev/null 2>&1; sleeps 0.15; done
+  [ "$(evaln '(() => { const el=[...document.querySelectorAll("[role=slider]")].find((candidate)=>candidate.getAttribute("aria-label")==="Left value"); return el?.getAttribute("aria-valuenow") ?? ""; })()')" = "0" ] || {
+    echo "f21: the crop value did not reset before applying" >&2; return 1; }
+  local applyref; applyref=$(firstref 'button "Apply"')
+  [ -n "$applyref" ] || { echo "f21: the preset Apply button is missing" >&2; return 1; }
+  ab click "@$applyref" >/dev/null 2>&1 && sleeps 0.3
+  ab find role button click --name 'Apply preset' >/dev/null 2>&1 && sleeps 0.4
+  wait_until 8 '(() => { const el=[...document.querySelectorAll("[role=slider]")].find((candidate)=>candidate.getAttribute("aria-label")==="Left value"); return el?.getAttribute("aria-valuenow") === "2" ? "ok" : "bad"; })()' ok || {
+    echo "f21: applying the preset did not write the saved crop" >&2; return 1; }
+}
+
+f22_version_history() {
+  # Add a real doc change before the manual snapshot. An automatic checkpoint
+  # may already hold the current document, and recordSnapshot deliberately
+  # dedupes an identical document, so a new row is not otherwise guaranteed.
+  ab find role menuitem click --name 'Marker' >/dev/null 2>&1 && sleeps 0.3
+  ab find role menuitem click --name 'Add Marker' >/dev/null 2>&1 && sleeps 0.4
+  ab press Escape >/dev/null 2>&1
+  ab find role menuitem click --name 'File' >/dev/null 2>&1
+  wait_until 3 'document.querySelector("[role=menu]") ? "ok" : "bad"' ok || {
+    ab find role menuitem click --name 'File' >/dev/null 2>&1
+    wait_until 3 'document.querySelector("[role=menu]") ? "ok" : "bad"' ok || {
+      echo "f22: the File menu did not open" >&2; return 1
+    }
+  }
+  local r; r=$(firstref 'menuitem "Version History')
+  [ -n "$r" ] || { echo "f22: Version History menu row missing" >&2; return 1; }
+  ab click "@$r" >/dev/null 2>&1 && sleeps 0.4
+  wait_until 8 'document.querySelector("[data-testid=version-history-dialog]") ? "ok" : "bad"' ok || {
+    echo "f22: the Version History dialog did not open" >&2; return 1; }
+  # Snapshot now may dedupe into an automatic checkpoint that captured the
+  # marker edit while the dialog was opening, so a new row is not guaranteed.
+  # The manual action's proof is its saved toast plus a restorable row.
+  ab find role button click --name 'Snapshot now' >/dev/null 2>&1 && sleeps 0.6
+  wait_until 8 'document.body.innerText.includes("Snapshot saved") ? "ok" : "bad"' ok || {
+    echo "f22: Snapshot now did not report a saved snapshot" >&2; return 1; }
+  [ -n "$(evaln 'document.querySelector("[data-testid^=version-restore-]") ? "yes" : ""')" ] || {
+    echo "f22: the version history has no restorable row" >&2; return 1; }
+  # Leave no dialog (or its exit overlay) covering the next save download.
+  # Escape can be consumed by the menu or toast layer right after Snapshot
+  # now, so close through the dialog's own X button instead.
+  ab click '[data-testid="version-history-dialog"] [data-slot="dialog-close"]' >/dev/null 2>&1
+  wait_until 5 'document.querySelector("[data-testid=version-history-dialog]") ? "bad" : "ok"' ok || {
+    echo "f22: the Version History dialog did not close" >&2; return 1; }
+}
+
+f23_recent_projects() {
+  local save; save=$(mktemp /tmp/battery-recent.XXXXXX.veproj.json)
+  STILL_TMPS="$STILL_TMPS $save"
+  # A distinct name before the save proves this step recorded THIS project:
+  # the list may already hold "Battery Project" from an earlier save/open, so
+  # a nonempty list alone does not show the save wrote a recent record.
+  local name='Battery Recent Project'
+  ab fill 'input[aria-label="Project name"]' "$name" >/dev/null 2>&1 || {
+    echo "f23: could not name the project" >&2; return 1; }
+  ab press Enter >/dev/null 2>&1 && sleeps 0.3
+  wait_until 5 'document.querySelector("input[aria-label=\"Project name\"]")?.value === "Battery Recent Project" ? "ok" : "bad"' ok || {
+    echo "f23: the project name did not commit" >&2; return 1; }
+  ab download 'button[aria-label^="Save project"]' "$save" >/dev/null 2>&1 || {
+    echo "f23: the save download failed" >&2; return 1; }
+  [ -s "$save" ] || { echo "f23: the save is empty" >&2; return 1; }
+  ab find role menuitem click --name 'File' >/dev/null 2>&1 && sleeps 0.3
+  local r; r=$(firstref 'menuitem "Recent Projects')
+  [ -n "$r" ] || { echo "f23: Recent Projects menu row missing" >&2; return 1; }
+  ab click "@$r" >/dev/null 2>&1 && sleeps 0.5
+  wait_until 8 '[...document.querySelectorAll("[data-testid=recent-projects-list] li")].some((li) => li.innerText.includes("Battery Recent Project")) ? "ok" : "bad"' ok || {
+    echo "f23: the saved project is not in the recent list" >&2; return 1; }
+  # Close through the dialog's own X; a leftover menu/dialog here hides Help
+  # from the a11y tree and breaks f24 in the one-shard order.
+  ab click '[data-testid="recent-projects-dialog"] [data-slot="dialog-close"]' >/dev/null 2>&1
+  wait_until 5 'document.querySelector("[data-testid=recent-projects-dialog]") ? "bad" : "ok"' ok || {
+    echo "f23: the Recent Projects dialog did not close" >&2; return 1; }
+  ab press Escape >/dev/null 2>&1
+}
+
+f24_shortcut_remap() {
+  ab find role menuitem click --name 'Help' >/dev/null 2>&1
+  wait_until 3 'document.querySelector("[role=menu]") ? "ok" : "bad"' ok || {
+    ab find role menuitem click --name 'Help' >/dev/null 2>&1
+    wait_until 3 'document.querySelector("[role=menu]") ? "ok" : "bad"' ok || {
+      echo "f24: the Help menu did not open" >&2; return 1
+    }
+  }
+  local r; r=$(firstref 'menuitem "Keyboard Shortcuts')
+  [ -n "$r" ] || { echo "f24: the shortcuts menu row is missing" >&2; return 1; }
+  ab click "@$r" >/dev/null 2>&1 && sleeps 0.4
+  # The buttons are named "Change <shortcut>" for screen readers, so select
+  # Undo's Change through its row instead of an ambiguous plain "Change".
+  ab click '[data-testid="shortcut-row-edit.undo"] button' >/dev/null 2>&1
+  wait_until 5 'document.body.innerText.includes("Press keys…") ? "ok" : "bad"' ok || {
+    echo "f24: the first Change did not start capture" >&2; return 1; }
+  ab press Control+u >/dev/null 2>&1
+  wait_until 5 'document.body.innerText.includes("Ctrl+U") ? "ok" : "bad"' ok || {
+    echo "f24: the rebind did not display Ctrl+U" >&2; return 1; }
+  # A second binding on the same chord must be refused with the owner name.
+  # Click the row's real Change button: the first Change on screen is Undo's,
+  # and a plain button click keeps the dialog's focus handling intact.
+  ab click '[data-testid="shortcut-row-edit.redo"] button' >/dev/null 2>&1
+  wait_until 5 '[...document.querySelectorAll("[data-testid^=shortcut-row-]")].some((row) => row.innerText.includes("Press keys…")) ? "ok" : "bad"' ok || {
+    echo "f24: the redo Change did not start capture" >&2; return 1; }
+  ab press Control+u >/dev/null 2>&1
+  wait_until 5 'document.querySelector("[data-testid=shortcut-conflict]") ? "ok" : "bad"' ok || {
+    echo "f24: the conflicting rebind was not refused" >&2; return 1; }
+  case "$(evaln 'document.querySelector("[data-testid=shortcut-conflict]").innerText')" in
+    *Undo*) ;;
+    *) echo "f24: the conflict does not name Undo" >&2; return 1 ;;
+  esac
+  ab find role button click --name 'Reset all' >/dev/null 2>&1
+  wait_until 5 'document.querySelector("[data-testid=\"shortcut-row-edit.undo\"]").innerText.includes("Ctrl+Z") ? "ok" : "bad"' ok || {
+    echo "f24: Reset all did not restore Undo" >&2; return 1; }
+  ab press Escape >/dev/null 2>&1
+}
+
 # ----- shard manifest and seeds -----
 # One owner per registered step function. The manifest is total: a function
 # missing here records a FAIL instead of being skipped, and battery-runner.test.ts
@@ -5060,16 +5474,16 @@ f13_mixer() {
 # step() runs it in every shard.
 shard_of() {
   case "$1" in
-    s01_public | s02_boot | s03_fresh | f01_import | f01b_import_real_file | f02_add | zoom_out | f02b_insert_place | f09_marquee | f09_marquee_clear | f11_whatsnew_opens | f11_whatsnew_once | f10_markers_sequence | f10_markers_clip | f06_play | f06_canvas | f06_scopes | f02_split | f08_undo | f08_redo | f02_trim | f02_duplicate | f02_copy_paste | f02_link_unlink | f03_crossfade | t01_wipe | t02_slide_push | f04_text_add | f04_text_edit | f08_ripple_delete | g03_text_animation | g04_font_pick)
+    s01_public | s02_boot | s03_fresh | f01_import | f01b_import_real_file | f02_add | zoom_out | f02b_insert_place | f09_marquee | f09_marquee_clear | f11_whatsnew_opens | f11_whatsnew_once | f10_markers_sequence | f10_markers_clip | f06_play | f06_canvas | f06_scopes | f02_split | f08_undo | f08_redo | f02_trim | f02_duplicate | f02_copy_paste | f02_link_unlink | f03_crossfade | t01_wipe | t02_slide_push | f04_text_add | f04_text_edit | f08_ripple_delete | g03_text_animation | g04_font_pick | f17_replace_clip | f19_history_jump | f20_marker_list)
       echo 1
       ;;
-    c01_captions_import | c02_captions_export | c03_captions_entry | e00_effects_tab | e01_crop_add_remove | e02_blend_mode | e03_chroma_hex | e04_matte_masks_and_survives_hide | e05_blur_accumulates | e06_effects_export | f05_reverse | f05_reverse_frame | f05b_curve_handles | g01_shape | g02_sticker)
+    c01_captions_import | c02_captions_export | c03_captions_entry | e00_effects_tab | e01_crop_add_remove | e02_blend_mode | e03_chroma_hex | e04_matte_masks_and_survives_hide | e05_blur_accumulates | e06_effects_export | f05_reverse | f05_reverse_frame | f05b_curve_handles | g01_shape | g02_sticker | f15_vtt_import | f21_effect_preset)
       echo 2
       ;;
-    panels_close_media | panels_close_preview | panels_hide_upper | panels_close_bottom | panels_close_all | panels_reset_all | panels_reset_reduced | f08_autosave | f08_capture_project | f08_save | f07_open_project | f07_prep | f07_export | f07_close_dialog | f07b_range | f13_media_org | f13_sequence)
+    panels_close_media | panels_close_preview | panels_hide_upper | panels_close_bottom | panels_close_all | panels_reset_all | panels_reset_reduced | f08_autosave | f08_capture_project | f08_save | f07_open_project | f07_prep | f07_export | f07_close_dialog | f07b_range | f13_media_org | f13_sequence | f16_still_frame | f22_version_history | f23_recent_projects)
       echo 3
       ;;
-    f05_blend_parity | f05_mute | f05_gain | panels_double_click | menus_open | menu_snapping | settings_width | f06_scopes_fill | f02_ratestretch_relinked | f06_lut | f14_adjustment | f12_ripple | f12_slip | f12_pen | f13_mixer | console_clean)
+    f05_blend_parity | f05_mute | f05_gain | panels_double_click | menus_open | menu_snapping | settings_width | f06_scopes_fill | f02_ratestretch_relinked | f06_lut | f14_adjustment | f12_ripple | f12_slip | f12_pen | f13_mixer | f18_track_fx | f24_shortcut_remap | console_clean)
       echo 4
       ;;
     *) return 1 ;;
@@ -5344,8 +5758,19 @@ f13_sequence() {
     echo "f13 sequence: rename Save failed" >&2
     return 1
   }
-  wait_until 5 'document.body.innerText.includes("Battery Sequence") ? "ok" : "bad"' ok || {
-    echo "f13 sequence: rename did not update the row" >&2
+  # The dialog owns a real exit animation, and the still-frame export behind
+  # it refuses a click while it is mounted. Enter commits the same dialog if
+  # the click landed before its state settled; Escape is the last resort.
+  wait_until 5 'document.querySelector("#sequence-rename-name") ? "bad" : "ok"' ok || {
+    ab press Enter >/dev/null 2>&1
+    wait_until 3 'document.querySelector("#sequence-rename-name") ? "bad" : "ok"' ok || {
+      ab press Escape >/dev/null 2>&1
+      echo "f13 sequence: rename dialog did not close" >&2
+      return 1
+    }
+  }
+  wait_until 5 '[...document.querySelectorAll("[data-testid^=sequence-row-]")].some((row) => row.innerText.includes("Battery Sequence")) ? "ok" : "bad"' ok || {
+    echo "f13 sequence: rename did not update a sequence row" >&2
     return 1
   }
 
@@ -5488,6 +5913,16 @@ step "f12 pen: click adds an opacity point, one undo removes it" f12_pen
 step "f13 media: folder, favorite and filter persist through save/open" f13_media_org
 step "f13 mixer: faders, meters, and undo" f13_mixer
 step "f13 sequences: new, rename, duplicate, open" f13_sequence
+step "f15 VTT: italic cue and cue-settings warning import" f15_vtt_import
+step "f16 still: normal and empty PNGs decode opaque" f16_still_frame
+step "f17 replace: an image clip takes a video source" f17_replace_clip
+step "f18 track FX: compressor, denoise, and active dot" f18_track_fx
+step "f19 history: rows list and a jump keeps a current state" f19_history_jump
+step "f20 markers: list renders and the shared dialog opens" f20_marker_list
+step "f21 presets: save a crop preset and apply it" f21_effect_preset
+step "f22 version history: save a snapshot and find a restorable row" f22_version_history
+step "f23 recent projects: saving records an openable entry" f23_recent_projects
+step "f24 shortcuts: rebind, refuse a conflict, reset" f24_shortcut_remap
 step "console: zero page errors across battery"    console_clean
 
 passed=$(grep -c '^PASS' "$OUT"); failed=$(grep -c '^FAIL' "$OUT")

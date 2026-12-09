@@ -506,9 +506,22 @@ export interface Track {
   gain?: number
   /**
    * Track pan (0.35.0). Audio tracks only; absent means center (0), range
-   * -1..1. Applied per clip, not as a summed track bus.
+   * -1..1. Applied to the summed lane on the track bus, after the clip sum.
    */
   pan?: number
+  /**
+   * Track three-band EQ (0.37.0). Audio tracks only; dB gains -24..24 (low
+   * shelf 200 Hz, mid peak 1 kHz, high shelf 4 kHz). Undefined = flat.
+   * All three bands are required when present.
+   */
+  eq?: { low: number; mid: number; high: number }
+  /** Track DynamicsCompressor with the fixed musical defaults (0.37.0). Audio tracks only. */
+  compressor?: boolean
+  /**
+   * Track broadband noise reduction (0.37.0): the same fixed Web Audio
+   * biquads the clip chain builds. Undefined = off. Audio tracks only.
+   */
+  denoise?: boolean
   /**
    * Track lock (0.14.0). Absent means false. A locked track's clips cannot be
    * moved, trimmed, split, deleted, or property-edited; playback, selection and
@@ -547,6 +560,13 @@ export interface MediaFolder {
 
 export interface Project {
   id: string
+  /**
+   * Durable document identity (0.37.0), distinct from the project id. A
+   * same-id replacement gets a new document id, so version history never mixes
+   * two documents. A missing or invalid value is regenerated as a random id
+   * during load and persisted on the next save.
+   */
+  documentId?: string
   name: string
   width: number
   height: number

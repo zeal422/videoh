@@ -89,8 +89,7 @@ export function planCloseGaps(doc: Doc, trackId: string): CloseGapsPlan {
     if (selfError) return { ok: false, reason: selfError }
     for (const member of linkedClips(doc, clip.id)) {
       if (member.id === clip.id) continue
-      const owner = findClip(doc, member.id)
-      if (!owner) continue
+      const owner = findClip(doc, member.id)!
       const partnerError = add(owner.clip, owner.track.id, delta)
       if (partnerError) return { ok: false, reason: partnerError }
     }
@@ -109,15 +108,13 @@ export function planCloseGaps(doc: Doc, trackId: string): CloseGapsPlan {
   // new overlap (two clips colliding on a partner lane).
   const startsByTrack = new Map<string, Map<string, number>>()
   for (const move of moves.values()) {
-    const owner = findClip(doc, move.clipId)
-    if (!owner) continue
+    const owner = findClip(doc, move.clipId)!
     const starts = startsByTrack.get(owner.track.id) ?? new Map<string, number>()
     starts.set(move.clipId, move.start)
     startsByTrack.set(owner.track.id, starts)
   }
   for (const [id, starts] of startsByTrack) {
-    const owner = findTrackIn(doc, id)
-    if (!owner) continue
+    const owner = findTrackIn(doc, id)!
     const lane = owner.track.clips
     for (let i = 0; i < lane.length; i++) {
       for (let j = i + 1; j < lane.length; j++) {
@@ -173,10 +170,7 @@ export function planJoinSelection(doc: Doc, clipIds: readonly string[]): JoinPla
   if (groups.length !== 2) {
     return { ok: false, reason: 'Select exactly two clips from the same source' }
   }
-  const [first, second] = groups
-  if (!first || !second) {
-    return { ok: false, reason: 'Select exactly two clips from the same source' }
-  }
+  const [first, second] = groups as [Clip[], Clip[]]
   const startOf = (group: Clip[]) => Math.min(...group.map((clip) => clip.start))
   const [previous, next] = startOf(first) <= startOf(second) ? [first, second] : [second, first]
   return planJoinGroups(doc, previous, next)
@@ -195,7 +189,6 @@ export function planJoinGroup(doc: Doc, clipId: string, nextId: string): JoinPla
   }
   const previous = linkedClips(doc, a.clip.id)
   const next = linkedClips(doc, b.clip.id)
-  if (previous.length === 0 || next.length === 0) return { ok: false, reason: 'Unknown clip' }
   return planJoinGroups(doc, previous, next)
 }
 
@@ -203,9 +196,8 @@ function planJoinGroups(doc: Doc, previousGroup: Clip[], nextGroup: Clip[]): Joi
   const paired = pairByTrack(doc, previousGroup, nextGroup)
   if (!paired.ok) return paired
   for (const pair of paired.pairs) {
-    const previous = findClip(doc, pair.previousId)?.clip
-    const next = findClip(doc, pair.nextId)?.clip
-    if (!previous || !next) return { ok: false, reason: 'Unknown clip' }
+    const previous = findClip(doc, pair.previousId)!.clip
+    const next = findClip(doc, pair.nextId)!.clip
     const reason = joinRefusal(previous, next)
     if (reason) return { ok: false, reason }
   }
@@ -246,8 +238,7 @@ function pairByTrack(
   const lanes = (group: Clip[]): Map<string, Clip> | null => {
     const map = new Map<string, Clip>()
     for (const clip of group) {
-      const owner = findClip(doc, clip.id)
-      if (!owner) continue
+      const owner = findClip(doc, clip.id)!
       if (map.has(owner.track.id)) return null
       map.set(owner.track.id, clip)
     }
@@ -430,6 +421,5 @@ export function canJoinClips(doc: Doc, clipIds: readonly string[]): boolean {
   const plan = planJoinSelection(doc, clipIds)
   if (!plan.ok) return false
   const [first] = plan.pairs
-  if (!first) return false
-  return !findLockedTrack(clipGroupTracks(doc, [first.previousId, first.nextId]))
+  return !findLockedTrack(clipGroupTracks(doc, [first!.previousId, first!.nextId]))
 }

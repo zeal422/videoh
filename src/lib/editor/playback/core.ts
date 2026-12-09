@@ -453,6 +453,12 @@ export class PlaybackCore {
   private explicitAudioRetries = new Set<string>()
   /** Timeline time of the read that produced each mute (one-second seek window). */
   private failedAudioAt = new Map<string, number>()
+  /**
+   * The asset id and effective URL that owned each mute. A failed retry
+   * releases its errored element but keeps the badge pending, so the pool can
+   * no longer answer "which source was muted"; this map can.
+   */
+  private mutedAudioSources = new Map<string, string>()
   /** Per-clip retry generation: a late readiness event from an old retry is ignored. */
   private audioRetryTokens = new Map<string, number>()
   /** The expected timeline and source time of each element's current read. */
@@ -816,8 +822,62 @@ export class PlaybackCore {
    * undo can restore it.
    */
   noteDocChanged(doc: Doc): void {
+    this.releaseReplacedSources(doc)
     this.releaseMissingClips(doc)
     this.pruneTrackBuses(this.activeBusKeys(doc))
+  }
+
+  /**
+   * A clip whose source changed (Replace Clip, undo/redo, relink) must not keep
+   * the old element or the mute and recovery state that element owned: a
+   * retained `failedAudioClips` entry makes syncMedia skip the clip forever, so
+   * the new source would never be acquired. An edit that leaves the source
+   * unchanged keeps the element and its state (a mute survives a trim).
+   */
+  private releaseReplacedSources(doc: Doc): void {
+    for (const clipId of [...this.pool.ids()]) {
+      const el = this.pool.peek(clipId)
+      const found = findClip(doc, clipId)
+      if (!el || !found) continue
+      const asset = findMedia(doc, found.clip.mediaId)
+      // Relinking keeps the asset id and changes its URL. The pooled source
+      // must be released for that change too, or a retained mute would keep
+      // skipping the clip before the pool can acquire the new URL.
+      const sameAsset = el.dataset.assetId === found.clip.mediaId
+      const sameUrl = !asset || el.getAttribute('src') === this.mediaUrl(asset)
+      if (sameAsset && sameUrl) continue
+      this.releaseClip(clipId)
+      this.releasePartner(clipId)
+      this.clearMutedAudio(clipId)
+      this.recoveryRecords.delete(clipId)
+      this.noticeRanges.delete(clipId)
+      this.deferredErrors.delete(clipId)
+      this.opts.onMediaError?.(null, clipId)
+    }
+    // A mute can outlive its pooled element: marking a retry pending releases
+    // an errored element. Compare the recorded source identity so a relink or
+    // proxy URL change drops the stale mute even with no element to inspect.
+    for (const clipId of new Set([
+      ...this.failedAudioClips,
+      ...this.pendingAudioRetries,
+      ...this.explicitAudioRetries,
+    ])) {
+      const recorded = this.mutedAudioSources.get(clipId)
+      if (recorded === undefined) continue
+      const found = findClip(doc, clipId)
+      if (!found) continue
+      const asset = findMedia(doc, found.clip.mediaId)
+      if (!asset) continue
+      if (recorded === this.sourceIdentity(found.clip.mediaId ?? '', this.mediaUrl(asset))) {
+        continue
+      }
+      this.clearMutedAudio(clipId)
+    }
+  }
+
+  /** Stable text identity for the asset and effective source URL of a mute. */
+  private sourceIdentity(assetId: string, url: string): string {
+    return `${assetId}\n${url}`
   }
 
   /** Every audio suffix currently reachable from the open sequence. */
@@ -1032,7 +1092,7 @@ export class PlaybackCore {
     const key = trackPathKey(path)
     const existing = this.trackBuses.get(key)
     if (existing) {
-      applyTrackBus(existing, path[0])
+      applyTrackBus(this.audio, existing, path[0])
       if (path[1]?.kind === 'audio') this.trackBus(path.slice(1))
       return existing
     }
@@ -1134,11 +1194,16 @@ export class PlaybackCore {
     return false
   }
 
-  /** True when the in-flight recovery belongs to a replaced project. */
+  /** True when the in-flight recovery belongs to a replaced project or source. */
   private recoveryIsStale(): boolean {
+    if (this.recoveryInFlight === null) return false
+    if (this.recoveryProjectEpoch !== (this.opts.getProjectEpoch?.() ?? 0)) return true
+    // Replace Clip and relink release the pooled element without moving the
+    // project epoch. The recovery captured that element; once the pool no
+    // longer holds it, the recovery must not keep the clip out of a refresh.
     return (
-      this.recoveryInFlight !== null &&
-      this.recoveryProjectEpoch !== (this.opts.getProjectEpoch?.() ?? 0)
+      this.recoveryElement !== null &&
+      this.pool.peek(this.recoveryInFlight) !== this.recoveryElement
     )
   }
 
@@ -1575,6 +1640,10 @@ export class PlaybackCore {
     const at = this.audioReadTimes.get(el) ?? this.time
     const code = el.error?.code ?? 3
     this.failedAudioClips.add(clipId)
+    this.mutedAudioSources.set(
+      clipId,
+      this.sourceIdentity(el.dataset.assetId ?? '', el.getAttribute('src') ?? ''),
+    )
     this.pendingAudioRetries.delete(clipId)
     this.explicitAudioRetries.delete(clipId)
     this.failedAudioAt.set(clipId, at)
@@ -1640,6 +1709,7 @@ export class PlaybackCore {
     this.pendingAudioRetries.delete(clipId)
     this.explicitAudioRetries.delete(clipId)
     this.failedAudioAt.delete(clipId)
+    this.mutedAudioSources.delete(clipId)
     this.audioRetryTokens.delete(clipId)
     this.detachAudioRetryWatch(clipId)
     this.opts.onAudioMutedChange?.(clipId, false)
@@ -1651,6 +1721,7 @@ export class PlaybackCore {
     const pending = this.pendingAudioRetries.delete(clipId)
     const explicit = this.explicitAudioRetries.delete(clipId)
     this.failedAudioAt.delete(clipId)
+    this.mutedAudioSources.delete(clipId)
     this.audioRetryTokens.delete(clipId)
     this.detachAudioRetryWatch(clipId)
     if (failed || pending || explicit) this.opts.onAudioMutedChange?.(clipId, false)

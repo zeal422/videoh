@@ -16,7 +16,12 @@ import {
   Unlink,
   ClipboardPaste,
 } from 'lucide-react'
-import { applyCommands, previewInsertTrackName, type EditorCommand } from '@/lib/editor/commands'
+import {
+  applyCommands,
+  canReplaceClipSelection,
+  previewInsertTrackName,
+  type EditorCommand,
+} from '@/lib/editor/commands'
 import { MIN_CLIP_DURATION } from '@/lib/editor/constants'
 import {
   activeSequenceId,
@@ -27,7 +32,7 @@ import {
 } from '@/lib/editor/factories'
 import { hasTimeScaleCurve } from '@/lib/editor/keyframes'
 import { shapeKindLabel } from '@/lib/editor/shapes'
-import { TIMELINE_SCROLL_SELECTOR } from '@/lib/editor/ui-contracts'
+import { TIMELINE_SCROLL_SELECTOR, UI_EVENTS } from '@/lib/editor/ui-contracts'
 import { computeSnapPoints, withLiveSnapPoint } from '@/lib/editor/snap'
 import { playbackRef } from '@/lib/editor/playback/engine-ref'
 import {
@@ -57,6 +62,7 @@ import {
 } from '@/lib/editor/actions'
 import { canCloseGaps, canJoinClips } from '@/lib/editor/timeline-edit-plan'
 import { canFreezeFrame } from '@/lib/editor/freeze-plan'
+import { useShortcutDisplay } from '@/lib/editor/shortcut-store'
 import { useCaptionDialogStore } from '@/lib/editor/caption-dialog-store'
 import { executeAction } from '@/lib/editor/action-executor'
 import { createActionContext } from '@/hooks/editor/action-context'
@@ -135,12 +141,13 @@ export function ClipView({
 }) {
   const selections = useEditorStore((s) => s.selections)
   const activeTool = useEditorStore((s) => s.activeTool)
+  const shortcut = useShortcutDisplay()
   const audioMutedClipIds = useEditorStore((s) => s.audioMutedClipIds)
   // Right-click must (a) select the clip BEFORE any menu action runs and
   // (b) re-evaluate clipboard/split enablement at open time — both are
   // store-external facts (module clipboard, live playhead) that a plain
   // render could leave stale, so opening the menu bumps a re-render tick.
-  const [, setMenuTick] = useState(0)
+  const [menuOpen, setMenuOpen] = useState(false)
   /** Live slip readout: source in/out and the actual delta. */
   const [slipHud, setSlipHud] = useState<null | {
     inPoint: number
@@ -1142,6 +1149,11 @@ export function ClipView({
       executeAction('clip.freezeFrame', createActionContext())
     })
 
+  const onMenuReplaceClip = () =>
+    runMenuAction(() => {
+      window.dispatchEvent(new CustomEvent(UI_EVENTS.REPLACE_CLIP, { detail: { clipId: clip.id } }))
+    })
+
   const onMenuLink = () =>
     runMenuAction(() => {
       const store = useEditorStore.getState()
@@ -1196,16 +1208,20 @@ export function ClipView({
   const canSplitHere = canSplitAnySelectedAt(doc, selIds, menuPlayhead)
   const canLink = canLinkClips(doc, selIds)
   const canUnlink = anySelectionLinked(doc, selIds)
+  // The context-menu row targets the clicked clip's own group, not whichever
+  // clip happens to be primary in a multi-selection. Compute it only while
+  // this row's menu is open instead of for every rendered clip.
+  const canReplace = menuOpen && canReplaceClipSelection(doc, [clip.id])
 
   return (
     <ContextMenu
       onOpenChange={(open) => {
+        setMenuOpen(open)
         if (open) {
           // Right-click selects the clip — but NEVER collapses an existing
           // multi-selection (Premiere acts on the whole selection).
           const live = useEditorStore.getState()
           if (!clipIsSelected(live.doc, live.selections, clip)) live.select(clip.id)
-          setMenuTick((n) => n + 1)
         }
       }}
     >
@@ -1453,11 +1469,11 @@ export function ClipView({
       <ContextMenuContent data-testid="clip-context-menu">
         <ContextMenuItem data-testid="menu-cut" onSelect={onMenuCut}>
           <Scissors className="mr-2 size-4" /> Cut
-          <ContextMenuShortcut>Ctrl+X</ContextMenuShortcut>
+          <ContextMenuShortcut>{shortcut('clip.cut')}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem data-testid="menu-copy" onSelect={onMenuCopy}>
           <Copy className="mr-2 size-4" /> Copy
-          <ContextMenuShortcut>Ctrl+C</ContextMenuShortcut>
+          <ContextMenuShortcut>{shortcut('clip.copy')}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem
           data-testid="menu-paste"
@@ -1465,16 +1481,16 @@ export function ClipView({
           onSelect={onMenuPaste}
         >
           <ClipboardPaste className="mr-2 size-4" /> Paste
-          <ContextMenuShortcut>Ctrl+V</ContextMenuShortcut>
+          <ContextMenuShortcut>{shortcut('clip.paste')}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem data-testid="menu-split" disabled={!canSplitHere} onSelect={onMenuSplit}>
           <Split className="mr-2 size-4" /> Split at Playhead
-          <ContextMenuShortcut>Ctrl+K</ContextMenuShortcut>
+          <ContextMenuShortcut>{shortcut('clip.split')}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem data-testid="menu-duplicate" onSelect={onMenuDuplicate}>
           <CopyPlus className="mr-2 size-4" /> Duplicate
-          <ContextMenuShortcut>D</ContextMenuShortcut>
+          <ContextMenuShortcut>{shortcut('clip.duplicate')}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem data-testid="menu-create-compound" onSelect={onMenuCreateCompound}>
           <Layers className="mr-2 size-4" /> Create Compound Clip
@@ -1506,6 +1522,13 @@ export function ClipView({
         >
           <Camera className="mr-2 size-4" /> Freeze Frame
         </ContextMenuItem>
+        <ContextMenuItem
+          data-testid="menu-replace-clip"
+          disabled={!canReplace}
+          onSelect={onMenuReplaceClip}
+        >
+          Replace Clip…
+        </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem
           data-testid="menu-generate-captions"
@@ -1516,18 +1539,18 @@ export function ClipView({
         <ContextMenuSeparator />
         <ContextMenuItem data-testid="menu-link" disabled={!canLink} onSelect={onMenuLink}>
           <Link2 className="mr-2 size-4" /> Link
-          <ContextMenuShortcut>Ctrl+L</ContextMenuShortcut>
+          <ContextMenuShortcut>{shortcut('keyboard.linkToggle')}</ContextMenuShortcut>
         </ContextMenuItem>
         {canUnlink && (
           <ContextMenuItem data-testid="menu-unlink" onSelect={onMenuUnlink}>
             <Unlink className="mr-2 size-4" /> Unlink Audio/Video
-            <ContextMenuShortcut>Ctrl+L</ContextMenuShortcut>
+            <ContextMenuShortcut>{shortcut('keyboard.linkToggle')}</ContextMenuShortcut>
           </ContextMenuItem>
         )}
         <ContextMenuSeparator />
         <ContextMenuItem data-testid="menu-delete" variant="destructive" onSelect={onMenuDelete}>
           <Trash2 className="mr-2 size-4" /> Delete
-          <ContextMenuShortcut>Del</ContextMenuShortcut>
+          <ContextMenuShortcut>{shortcut('clip.delete')}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem
           data-testid="menu-ripple-delete"
@@ -1535,7 +1558,7 @@ export function ClipView({
           onSelect={onMenuRippleDelete}
         >
           <Trash2 className="mr-2 size-4" /> Ripple Delete
-          <ContextMenuShortcut>Shift+Del</ContextMenuShortcut>
+          <ContextMenuShortcut>{shortcut('clip.rippleDelete')}</ContextMenuShortcut>
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

@@ -1,0 +1,459 @@
+/**
+ * autosave-history-store.ts (0.37.0): the browser-bound IndexedDB snapshot
+ * ring behind File > Version History.
+ *
+ * A snapshot is a full serialized project plus small metadata. Records are
+ * scoped by project id AND project epoch: a same-id replacement starts a new
+ * document, so its snapshots must not mix with the previous document's.
+ * Budgets are per project. Corrupt records are refused on read, never thrown
+ * into the UI.
+ */
+import { AUTOSAVE_HISTORY_BYTES, AUTOSAVE_HISTORY_LIMIT } from './constants'
+import { collectMediaHashes } from './media-cleanup-plan'
+import { beginMediaActivityWhenIdle, endMediaActivity } from './media/persist'
+import { isValidContentHash } from './project-validation'
+import { planRetention, snapshotDedupeHash } from './retention'
+import { parseSerializedDoc, serializeDoc, SERIALIZATION_VERSION } from './serialization'
+import type { Doc } from './types'
+
+const DB_NAME = 'videoh-autosave-history'
+const DB_VERSION = 1
+const STORE_NAME = 'snapshots'
+
+export type SnapshotReason = 'manual' | 'install' | 'checkpoint' | 'snapshot'
+
+export interface SnapshotRecord {
+  id: string
+  projectId: string
+  /** Durable document identity; absent on records written before 0.37.0. */
+  documentId?: string
+  projectEpoch: number
+  name: string
+  savedAt: string
+  reason: SnapshotReason
+  version: number
+  json: string
+  bytes: number
+  /** Hashes the snapshot references, so cleanup need not parse the whole JSON. */
+  mediaHashes?: string[]
+  /** Stable hash of the savedAt-free JSON, so dedupe need not re-parse it. */
+  dedupeKey?: string
+}
+
+const REASONS: readonly SnapshotReason[] = ['manual', 'install', 'checkpoint', 'snapshot']
+
+/** The metadata retention needs; never the payload. */
+interface SnapshotSummary {
+  id: string
+  projectId: string
+  documentId?: string
+  savedAt: string
+  bytes: number
+  dedupeKey?: string
+}
+
+function summaryOf(record: SnapshotRecord): SnapshotSummary {
+  return {
+    id: record.id,
+    projectId: record.projectId,
+    documentId: record.documentId,
+    savedAt: record.savedAt,
+    bytes: record.bytes,
+    dedupeKey: record.dedupeKey,
+  }
+}
+
+export function snapshotHistorySupported(): boolean {
+  return typeof indexedDB !== 'undefined'
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (!snapshotHistorySupported()) {
+      reject(new Error('This browser cannot store version history'))
+      return
+    }
+    const request = indexedDB.open(DB_NAME, DB_VERSION)
+    request.onupgradeneeded = () => {
+      const database = request.result
+      if (!database.objectStoreNames.contains(STORE_NAME)) {
+        const store = database.createObjectStore(STORE_NAME, { keyPath: 'id' })
+        store.createIndex('projectId', 'projectId')
+        store.createIndex('projectEpoch', 'projectEpoch')
+      }
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('Could not open the version history'))
+  })
+}
+
+function byteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length
+  return text.length
+}
+
+function randomId(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID()
+  return `snap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** The record shape check every read pays before touching the UI. */
+function parseSnapshotRecord(raw: unknown, validatePayload = true): SnapshotRecord | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  if (typeof record.id !== 'string' || record.id.trim() === '') return null
+  if (typeof record.projectId !== 'string' || record.projectId.trim() === '') return null
+  if (record.documentId !== undefined && typeof record.documentId !== 'string') return null
+  if (typeof record.projectEpoch !== 'number' || !Number.isInteger(record.projectEpoch)) return null
+  if (typeof record.name !== 'string') return null
+  if (typeof record.savedAt !== 'string' || !Number.isFinite(Date.parse(record.savedAt)))
+    return null
+  if (typeof record.reason !== 'string' || !REASONS.includes(record.reason as SnapshotReason)) {
+    return null
+  }
+  if (typeof record.version !== 'number' || !Number.isInteger(record.version)) return null
+  if (typeof record.json !== 'string' || record.json.trim() === '') return null
+  if (
+    record.dedupeKey !== undefined &&
+    (typeof record.dedupeKey !== 'string' || !/^[0-9a-f]{16}$/.test(record.dedupeKey))
+  ) {
+    return null
+  }
+  if (validatePayload) {
+    // A non-empty string is not a serialized project. Validate the payload on
+    // reads so a corrupt or future-version row is skipped by the list and
+    // cannot be armed for Restore. Checkpoint writes use the shape check only.
+    try {
+      parseSerializedDoc(record.json)
+    } catch {
+      return null
+    }
+  }
+  if (
+    record.mediaHashes !== undefined &&
+    (!Array.isArray(record.mediaHashes) ||
+      record.mediaHashes.some((hash) => typeof hash !== 'string'))
+  ) {
+    return null
+  }
+  // The byte budget is a trust boundary: derive the size from the payload
+  // instead of accepting an understated stored value.
+  return { ...record, bytes: byteLength(record.json) } as unknown as SnapshotRecord
+}
+
+export interface RecordSnapshotInput {
+  doc: Doc
+  projectEpoch: number
+  name?: string
+  reason: SnapshotReason
+  savedAt?: string
+}
+
+/**
+ * Serialize and record one snapshot. Returns the existing id when a snapshot
+ * for the same project and epoch already holds an identical document (with
+ * `savedAt` removed), so a restore or a repeated save does not add an
+ * invisible duplicate. A record larger than the whole per-project budget is
+ * skipped rather than evicting every older snapshot.
+ */
+export async function recordSnapshot(input: RecordSnapshotInput): Promise<string | null> {
+  // A clean re-scans retained snapshot hashes before deleting. Hold media
+  // activity from before the payload is captured until the row is committed,
+  // so the scan cannot miss this snapshot and delete bytes it references.
+  await beginMediaActivityWhenIdle()
+  try {
+    return await recordSnapshotLocked(input)
+  } finally {
+    endMediaActivity()
+  }
+}
+
+async function recordSnapshotLocked(input: RecordSnapshotInput): Promise<string | null> {
+  const savedAt = input.savedAt ?? new Date().toISOString()
+  const json = JSON.stringify(serializeDoc(input.doc, savedAt))
+  // Capture the reference set with the serialized text. The record write
+  // awaits IndexedDB; recomputing later could pair this JSON with a doc that
+  // an in-place caller changed in the meantime.
+  const mediaHashes = collectMediaHashes(input.doc)
+  // Capture the identity with the payload. The record write awaits
+  // IndexedDB, and a caller that mutated its doc in place could otherwise
+  // look up or store a different project than the serialized text.
+  const projectId = input.doc.project.id
+  const documentId = input.doc.project.documentId ?? projectId
+  const name = (input.name ?? input.doc.project.name ?? 'Snapshot').trim() || 'Snapshot'
+  const bytes = byteLength(json)
+  if (bytes > AUTOSAVE_HISTORY_BYTES) return null
+  const dedupeKey = snapshotDedupeHash(json)
+  if (dedupeKey === null) throw new Error('Could not serialize the snapshot')
+  const database = await openDatabase()
+  try {
+    return await new Promise<string | null>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, 'readwrite')
+      const store = transaction.objectStore(STORE_NAME)
+      const request = store.index('projectId').openCursor(projectId)
+      const summaries: SnapshotSummary[] = []
+      const duplicateRaw = new Map<string, unknown>()
+      let failure: Error | null = null
+      let resultId: string | null = null
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (cursor) {
+          try {
+            const raw = cursor.value
+            const parsed = parseSnapshotRecord(raw, false)
+            if (parsed) {
+              const key = parsed.dedupeKey ?? snapshotDedupeHash(parsed.json)
+              summaries.push(summaryOf({ ...parsed, dedupeKey: key ?? undefined }))
+              if (key === dedupeKey) duplicateRaw.set(parsed.id, raw)
+            }
+          } catch (error) {
+            failure = error instanceof Error ? error : new Error(String(error))
+            return
+          }
+          cursor.continue()
+          return
+        }
+        try {
+          // Dedupe within the durable document, not one session epoch: epochs
+          // are in-memory and reset on reload. A same-id replacement carries a
+          // different documentId and must not reuse the old document's rows.
+          const duplicates = summaries.filter(
+            (record) =>
+              record.projectId === projectId &&
+              (record.documentId ?? record.projectId) === documentId &&
+              record.dedupeKey === dedupeKey,
+          )
+          // A cached dedupe key only shortlists. The payload must still hash to
+          // the same savedAt-free document before its id can stand for this
+          // save, so a stale key cannot return another document's id.
+          const invalid = new Set<string>()
+          for (const candidate of duplicates) {
+            const raw = duplicateRaw.get(candidate.id)
+            if (raw === undefined) {
+              invalid.add(candidate.id)
+              continue
+            }
+            const readable = parseSnapshotRecord(raw)
+            if (readable === null) {
+              // A corrupt row with a matching key cannot stand for this save.
+              invalid.add(candidate.id)
+              continue
+            }
+            if (snapshotDedupeHash(readable.json) !== dedupeKey) continue
+            resultId = candidate.id
+            return
+          }
+          if (invalid.size > 0) {
+            for (let index = summaries.length - 1; index >= 0; index -= 1) {
+              if (invalid.has(summaries[index]!.id)) summaries.splice(index, 1)
+            }
+            for (const id of invalid) store.delete(id)
+          }
+          const record: SnapshotRecord = {
+            id: randomId(),
+            projectId,
+            documentId,
+            projectEpoch: input.projectEpoch,
+            name,
+            savedAt,
+            reason: input.reason,
+            version: SERIALIZATION_VERSION,
+            json,
+            bytes,
+            mediaHashes,
+            dedupeKey,
+          }
+          // Per-project cap: keep the newest by savedAt within both budgets.
+          const { keep, evict } = planRetention(
+            [...summaries, summaryOf(record)],
+            AUTOSAVE_HISTORY_LIMIT,
+            AUTOSAVE_HISTORY_BYTES,
+            (candidate) => candidate.id === record.id,
+          )
+          // A refused write must not commit evictions for a replacement that
+          // will not be stored. Check the incoming record first, then delete.
+          if (!keep.some((candidate) => candidate.id === record.id)) {
+            resultId = null
+            return
+          }
+          for (const candidate of evict) store.delete(candidate.id)
+          store.put(record)
+          resultId = record.id
+        } catch (error) {
+          failure = error instanceof Error ? error : new Error(String(error))
+        }
+      }
+      request.onerror = () => reject(request.error ?? new Error('Version history storage failed'))
+      transaction.oncomplete = () => {
+        if (failure) reject(failure)
+        else resolve(resultId)
+      }
+      transaction.onerror = () =>
+        reject(transaction.error ?? new Error('Version history storage failed'))
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error('Version history storage aborted'))
+    })
+  } finally {
+    database.close()
+  }
+}
+
+/** Snapshots for one project document, newest first. Corrupt rows are skipped. */
+export async function listSnapshots(
+  projectId: string,
+  documentId?: string,
+): Promise<SnapshotRecord[]> {
+  const database = await openDatabase()
+  try {
+    const raw = await new Promise<unknown[]>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, 'readonly')
+      const request = transaction.objectStore(STORE_NAME).index('projectId').getAll(projectId)
+      request.onsuccess = () => resolve(request.result as unknown[])
+      request.onerror = () =>
+        reject(transaction.error ?? new Error('Version history storage failed'))
+    })
+    const records: SnapshotRecord[] = []
+    for (const entry of raw) {
+      const parsed = parseSnapshotRecord(entry)
+      if (!parsed || parsed.projectId !== projectId) continue
+      // Records from before the durable identity fall back to the project id.
+      if (documentId && (parsed.documentId ?? parsed.projectId) !== documentId) continue
+      records.push(parsed)
+    }
+    return records.sort((a, b) => {
+      const at = Date.parse(a.savedAt)
+      const bt = Date.parse(b.savedAt)
+      if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return bt - at
+      if (Number.isFinite(at) !== Number.isFinite(bt)) return Number.isFinite(at) ? -1 : 1
+      return b.savedAt.localeCompare(a.savedAt)
+    })
+  } finally {
+    database.close()
+  }
+}
+
+/**
+ * Every media hash a project's retained snapshots need, for the cleanup
+ * reference set. The payload is always parsed: a cached `mediaHashes` list is
+ * only a cross-check, because an empty or stale list could otherwise omit a
+ * reference and let cleanup delete a restorable snapshot's media. Any row for
+ * the project that cannot be read throws, so the caller blocks cleanup instead
+ * of deleting on a partial reference set.
+ */
+export async function listSnapshotMediaHashes(projectId: string): Promise<string[]> {
+  const database = await openDatabase()
+  try {
+    const raw = await new Promise<unknown[]>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, 'readonly')
+      const request = transaction.objectStore(STORE_NAME).index('projectId').getAll(projectId)
+      request.onsuccess = () => resolve(request.result as unknown[])
+      request.onerror = () =>
+        reject(transaction.error ?? new Error('Version history storage failed'))
+    })
+    const hashes = new Set<string>()
+    for (const entry of raw) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new Error('A saved version row is unreadable')
+      }
+      if ((entry as { projectId?: unknown }).projectId !== projectId) continue
+      const record = parseSnapshotRecord(entry, false)
+      if (!record) throw new Error('A saved version row is unreadable')
+      if (record.mediaHashes !== undefined) {
+        if (!record.mediaHashes.every(isValidContentHash)) {
+          throw new Error('A saved version has an invalid media reference')
+        }
+      }
+      // The payload is the complete reference set. A cached list is not
+      // trusted on its own; a corrupt payload fails the whole scan closed.
+      for (const hash of collectMediaHashes(snapshotDoc(record))) hashes.add(hash)
+    }
+    return [...hashes]
+  } finally {
+    database.close()
+  }
+}
+
+/** One snapshot by id, validated, or null. */
+export async function readSnapshot(id: string): Promise<SnapshotRecord | null> {
+  const database = await openDatabase()
+  try {
+    const raw = await new Promise<unknown>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, 'readonly')
+      const request = transaction.objectStore(STORE_NAME).get(id)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () =>
+        reject(transaction.error ?? new Error('Version history storage failed'))
+    })
+    return parseSnapshotRecord(raw)
+  } finally {
+    database.close()
+  }
+}
+
+/** Delete one snapshot. */
+export async function deleteSnapshot(id: string): Promise<void> {
+  const database = await openDatabase()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, 'readwrite')
+      transaction.objectStore(STORE_NAME).delete(id)
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () =>
+        reject(transaction.error ?? new Error('Version history delete failed'))
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error('Version history delete aborted'))
+    })
+  } finally {
+    database.close()
+  }
+}
+
+/** Delete every snapshot for a project (all epochs). */
+export async function clearSnapshots(projectId: string, documentId?: string): Promise<void> {
+  const database = await openDatabase()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, 'readwrite')
+      const store = transaction.objectStore(STORE_NAME)
+      // The projectId index limits the scan to this project's rows; the parsed
+      // filter below still guards a malformed or mismatched record.
+      const request = store.index('projectId').getAll(projectId)
+      request.onsuccess = () => {
+        for (const raw of request.result as unknown[]) {
+          // Delete by the primary key without validating the payload: a row
+          // whose JSON or hash list is corrupt is exactly what Clear needs to
+          // remove. The index already scoped the scan to this project.
+          if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
+          const record = raw as Record<string, unknown>
+          if (record.projectId !== projectId) continue
+          if (documentId) {
+            const recordDocument =
+              typeof record.documentId === 'string' ? record.documentId : record.projectId
+            if (recordDocument !== documentId) continue
+          }
+          // A corrupt row can carry any valid IndexedDB key, not only the
+          // string ids this store mints. The index row always has one, so
+          // delete every match instead of leaving a numeric key behind.
+          const key = record.id
+          if (key !== undefined && key !== null) store.delete(key as IDBValidKey)
+        }
+      }
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () =>
+        reject(transaction.error ?? new Error('Version history clear failed'))
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error('Version history clear aborted'))
+    })
+  } finally {
+    database.close()
+  }
+}
+
+/**
+ * Parse a stored snapshot back into a Doc with the same validation the open
+ * path applies. The dialog uses this to build the restore File; a corrupt
+ * record refuses instead of installing garbage.
+ */
+export function snapshotDoc(record: SnapshotRecord): Doc {
+  return parseSerializedDoc(record.json).doc
+}

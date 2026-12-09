@@ -161,7 +161,16 @@ function MixerChannel({
   const apply = useEditorStore((s) => s.apply)
   const gain = trackGain(track)
   const pan = trackPan(track)
-
+  const [fxOpen, setFxOpen] = React.useState(false)
+  const trackEq = track.eq ?? { low: 0, mid: 0, high: 0 }
+  const eqKey = `${trackEq.low}|${trackEq.mid}|${trackEq.high}`
+  const [eqDraft, setEqDraft] = React.useState<{
+    key: string
+    eq: { low: number; mid: number; high: number }
+  } | null>(null)
+  // A local draft wins only while it matches the installed track values; an
+  // external clear or undo falls back to the track's state without an effect.
+  const eq = eqDraft?.key === eqKey ? eqDraft.eq : trackEq
   const changeGain = (next: number) => {
     const store = useEditorStore.getState()
     if (!isTransientActive()) store.beginTransient()
@@ -172,6 +181,54 @@ function MixerChannel({
     if (!isTransientActive()) store.beginTransient()
     store.applyTransient({ type: 'setTrackPan', trackId: track.id, pan: next })
   }
+  const changeEq = (band: 'low' | 'mid' | 'high', value: number) => {
+    const next = { ...eq, [band]: value }
+    setEqDraft({ key: `${next.low}|${next.mid}|${next.high}`, eq: next })
+    const store = useEditorStore.getState()
+    if (!isTransientActive()) store.beginTransient()
+    // Every transient frame carries all three bands: the release apply rolls
+    // the gesture back to its base first, so a partial patch would revert the
+    // bands this drag did not touch.
+    store.applyTransient({
+      type: 'setTrackAudioEffects',
+      trackId: track.id,
+      patch: { eq: next },
+    })
+  }
+  const commitEq = (band: 'low' | 'mid' | 'high', value: number) => {
+    // Radix runs onValueCommit BEFORE the controlled onValueChange for a
+    // keyboard step, so a local ref can still hold the previous frame (or a
+    // band an undo just removed). Take the committed band from the callback
+    // and read the other bands from the live installed track, which already
+    // has every pending pointer frame. The release patch must be complete
+    // because apply() rolls the gesture back to its base.
+    // The strip can belong to a nested sequence, so look it up in the active
+    // track list, not only the root project.
+    const state = useEditorStore.getState()
+    const installed = activeTracks(state.doc, state.activeSequencePath).find(
+      (candidate) => candidate.id === track.id,
+    )?.eq ?? {
+      low: 0,
+      mid: 0,
+      high: 0,
+    }
+    const next = { ...installed, [band]: value }
+    apply({
+      type: 'setTrackAudioEffects',
+      trackId: track.id,
+      patch: {
+        eq: next,
+        compressor: track.compressor === true,
+        denoise: track.denoise === true,
+      },
+    })
+  }
+  const effectsActive =
+    eq.low !== 0 ||
+    eq.mid !== 0 ||
+    eq.high !== 0 ||
+    track.compressor === true ||
+    track.denoise === true
 
   return (
     <section
@@ -220,6 +277,96 @@ function MixerChannel({
         onValueChange={([v]) => changePan(v)}
         onValueCommit={([v]) => apply({ type: 'setTrackPan', trackId: track.id, pan: v })}
       />
+      <button
+        type="button"
+        aria-label={`${track.name} effects`}
+        aria-expanded={fxOpen}
+        aria-controls={`mixer-fx-${track.id}`}
+        data-testid={`mixer-fx-toggle-${track.id}`}
+        className="flex items-center justify-between gap-1 rounded border border-border px-1 py-0.5 text-[9px] font-semibold text-muted-foreground"
+        onClick={() => setFxOpen((open) => !open)}
+      >
+        <span>FX</span>
+        <span className="flex items-center gap-1">
+          {effectsActive ? (
+            <span
+              aria-label="Track effects active"
+              data-testid={`mixer-fx-active-${track.id}`}
+              className="bg-chart-2 inline-block size-1.5 rounded-full"
+            />
+          ) : null}
+          <span aria-hidden="true">{fxOpen ? '−' : '+'}</span>
+        </span>
+      </button>
+      {fxOpen ? (
+        <div
+          id={`mixer-fx-${track.id}`}
+          className="flex flex-col gap-1"
+          data-testid={`mixer-fx-${track.id}`}
+        >
+          {(['low', 'mid', 'high'] as const).map((band) => (
+            <div key={band} className="flex items-center gap-1">
+              <span className="w-3 shrink-0 text-[8px] uppercase text-muted-foreground">
+                {band[0]}
+              </span>
+              <NamedSlider
+                aria-label={`${track.name} ${band} EQ`}
+                aria-valuetext={`${eq[band].toFixed(1)} dB`}
+                value={[eq[band]]}
+                min={-24}
+                max={24}
+                step={0.5}
+                className="min-w-0 flex-1"
+                data-testid={`mixer-eq-${band}-${track.id}`}
+                onValueChange={([v]) => changeEq(band, v)}
+                onValueCommit={([v]) => commitEq(band, v)}
+              />
+            </div>
+          ))}
+          <div className="flex items-center justify-between gap-1">
+            <button
+              type="button"
+              aria-label={`${track.name} compressor`}
+              aria-pressed={track.compressor === true}
+              data-testid={`mixer-compressor-${track.id}`}
+              className={`h-5 min-w-7 rounded border px-1 text-[8px] font-semibold ${
+                track.compressor
+                  ? 'border-primary bg-primary text-primary-foreground'
+                  : 'border-border text-muted-foreground'
+              }`}
+              onClick={() =>
+                apply({
+                  type: 'setTrackAudioEffects',
+                  trackId: track.id,
+                  patch: { compressor: track.compressor !== true },
+                })
+              }
+            >
+              CMP
+            </button>
+            <button
+              type="button"
+              aria-label={`${track.name} denoise`}
+              aria-pressed={track.denoise === true}
+              data-testid={`mixer-denoise-${track.id}`}
+              className={`h-5 min-w-7 rounded border px-1 text-[8px] font-semibold ${
+                track.denoise
+                  ? 'border-primary bg-primary text-primary-foreground'
+                  : 'border-border text-muted-foreground'
+              }`}
+              onClick={() =>
+                apply({
+                  type: 'setTrackAudioEffects',
+                  trackId: track.id,
+                  patch: { denoise: track.denoise !== true },
+                })
+              }
+            >
+              DN
+            </button>
+          </div>
+        </div>
+      ) : null}
       <div className="flex items-center justify-between gap-1">
         <button
           type="button"

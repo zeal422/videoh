@@ -1,0 +1,117 @@
+import type { EditorCommand } from './commands'
+
+/**
+ * Human-readable undo labels (0.37.0). The record is exhaustive over the
+ * command union: adding a command without a label is a type error, so the
+ * History panel can never show a blank row or a raw discriminant.
+ */
+export const COMMAND_LABELS: Record<EditorCommand['type'], string> = {
+  addMediaAsset: 'Add media',
+  removeMediaAsset: 'Remove media',
+  relinkMedia: 'Relink media',
+  addMediaFolder: 'Add folder',
+  renameMediaFolder: 'Rename folder',
+  removeMediaFolder: 'Remove folder',
+  setMediaFolder: 'Move media',
+  setMediaFavorite: 'Favorite media',
+  addSequence: 'Add sequence',
+  renameSequence: 'Rename sequence',
+  removeSequence: 'Remove sequence',
+  createCompoundClip: 'Create compound clip',
+  addTrack: 'Add track',
+  removeTrack: 'Remove track',
+  renameTrack: 'Rename track',
+  toggleTrackMute: 'Mute track',
+  setTrackSolo: 'Solo track',
+  setTrackLocked: 'Lock track',
+  setTrackGain: 'Adjust track gain',
+  setTrackPan: 'Adjust track pan',
+  setTrackAudioEffects: 'Adjust track effects',
+  createTrackGroup: 'Group tracks',
+  renameTrackGroup: 'Rename track group',
+  addTrackToGroup: 'Add track to group',
+  removeTrackFromGroup: 'Remove track from group',
+  removeTrackGroup: 'Remove track group',
+  setTrackGroupFlag: 'Change track group',
+  applyTemplate: 'Apply template',
+  addClip: 'Add clip',
+  moveClip: 'Move clip',
+  trimClip: 'Trim clip',
+  splitClip: 'Split clip',
+  closeGaps: 'Close gaps',
+  joinClips: 'Join clips',
+  deleteClip: 'Delete clip',
+  unlinkClip: 'Unlink clips',
+  linkClips: 'Link clips',
+  replaceClipSource: 'Replace clip source',
+  setClipGain: 'Adjust clip gain',
+  setClipMuted: 'Mute clip',
+  setClipOpacity: 'Adjust clip opacity',
+  setClipRotation: 'Rotate clip',
+  setClipFlip: 'Flip clip',
+  setClipStretch: 'Stretch clip',
+  setClipKeyframes: 'Edit keyframes',
+  setKeyframeDefault: 'Change keyframe easing',
+  setClipSpeed: 'Change clip speed',
+  setClipInPoint: 'Slip clip',
+  setClipReverse: 'Reverse clip',
+  setClipPan: 'Adjust clip pan',
+  setClipEq: 'Adjust clip EQ',
+  setClipCompressor: 'Toggle clip compressor',
+  setClipDenoise: 'Toggle clip denoise',
+  setClipColorParams: 'Adjust clip color',
+  importProjectLut: 'Import LUT',
+  setClipLut: 'Apply LUT',
+  setClipAnimStatic: 'Adjust clip value',
+  setTextContent: 'Edit text',
+  setTextStyle: 'Edit text style',
+  saveTextPreset: 'Save text preset',
+  renameTextPreset: 'Rename text preset',
+  deleteTextPreset: 'Delete text preset',
+  addProjectFont: 'Add font',
+  removeProjectFont: 'Remove font',
+  renameProjectFont: 'Rename font',
+  addBrandColor: 'Add brand color',
+  renameBrandColor: 'Rename brand color',
+  removeBrandColor: 'Remove brand color',
+  addBrandFont: 'Add brand font',
+  removeBrandFont: 'Remove brand font',
+  setClipShape: 'Edit shape',
+  applyTextAnimation: 'Apply text animation',
+  importCaptions: 'Import captions',
+  addCaptionCue: 'Add caption cue',
+  addTransition: 'Add transition',
+  removeTransition: 'Remove transition',
+  addEffect: 'Add effect',
+  removeEffect: 'Remove effect',
+  setEffectEnabled: 'Toggle effect',
+  resetEffect: 'Reset effect',
+  setEffectParams: 'Adjust effect',
+  setEffectKeyframes: 'Edit effect keyframes',
+  applyEffectPreset: 'Apply effect preset',
+  setClipBlendMode: 'Change blend mode',
+  setTrackVisible: 'Toggle track visibility',
+  addSequenceMarker: 'Add marker',
+  moveSequenceMarker: 'Move marker',
+  updateSequenceMarker: 'Edit marker',
+  deleteSequenceMarker: 'Delete marker',
+  addClipMarker: 'Add clip marker',
+  moveClipMarker: 'Move clip marker',
+  updateClipMarker: 'Edit clip marker',
+  deleteClipMarker: 'Delete clip marker',
+  setSequenceRange: 'Set sequence range',
+  setProjectSettings: 'Change sequence settings',
+}
+
+/** Label for one command type. */
+export function commandLabel(type: EditorCommand['type']): string {
+  return COMMAND_LABELS[type]
+}
+
+/** Label for a batch: the first command's label plus the batch size. */
+export function batchLabel(commands: readonly EditorCommand[]): string {
+  const first = commands[0]
+  if (!first) return 'Edit'
+  const label = commandLabel(first.type)
+  return commands.length === 1 ? label : `${label} (${commands.length})`
+}

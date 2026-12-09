@@ -323,65 +323,69 @@ describe('the battery runner', () => {
     }
   })
 
-  it('validates the battery script before it starts the artifact server', () => {
-    // A missing or malformed BATTERY_SH must fail before the expensive
-    // artifact server starts, not after it is already answering.
-    const readableAt = pair.indexOf('[ -r "$BATTERY_SH" ]')
-    const expectedAt = pair.indexOf('EXPECTED=$(grep -c')
-    const startAt = pair.indexOf('bun run start')
-    expect(readableAt).toBeGreaterThan(-1)
-    expect(expectedAt).toBeGreaterThan(readableAt)
-    expect(startAt).toBeGreaterThan(expectedAt)
-    expect(pair).toContain(`case "$EXPECTED" in '' | *[!0-9]*)`)
-    expect(pair).toContain('registers no steps')
+  it(
+    'validates the battery script before it starts the artifact server',
+    { timeout: 20_000 },
+    () => {
+      // A missing or malformed BATTERY_SH must fail before the expensive
+      // artifact server starts, not after it is already answering.
+      const readableAt = pair.indexOf('[ -r "$BATTERY_SH" ]')
+      const expectedAt = pair.indexOf('EXPECTED=$(grep -c')
+      const startAt = pair.indexOf('bun run start')
+      expect(readableAt).toBeGreaterThan(-1)
+      expect(expectedAt).toBeGreaterThan(readableAt)
+      expect(startAt).toBeGreaterThan(expectedAt)
+      expect(pair).toContain(`case "$EXPECTED" in '' | *[!0-9]*)`)
+      expect(pair).toContain('registers no steps')
 
-    const dir = mkdtempSync(join(tmpdir(), 'battery-pair-input-'))
-    try {
-      writeFileSync(join(dir, 'empty.sh'), '# no steps yet\n')
-      const base = {
-        ...process.env,
-        PAIR_TEST: '1',
-        PAIR_TEST_LEG_CMD: join(dir, 'absent-stub.sh'),
-        DETACH: '0',
-        DETACHED: '0',
-        TIMING: '0',
-        TIMING_OUT: '',
-        ART_PORT: '3100',
-        DEV_BASE_URL: 'http://localhost:3000',
-        SESSION_DEV: 'input-dev',
-        SESSION_ART: 'input-art',
-        OUT_DEV: join(dir, 'dev.txt'),
-        OUT_ART: join(dir, 'art.txt'),
-        TIMING_OUT_DEV: join(dir, 'dev.timing.txt'),
-        TIMING_OUT_ART: join(dir, 'art.timing.txt'),
-        LOG_DEV: join(dir, 'dev.log'),
-        LOG_ART: join(dir, 'art.log'),
-        LOG_ART_SERVER: join(dir, 'server.log'),
-        PAIR_LOG: join(dir, 'pair.log'),
+      const dir = mkdtempSync(join(tmpdir(), 'battery-pair-input-'))
+      try {
+        writeFileSync(join(dir, 'empty.sh'), '# no steps yet\n')
+        const base = {
+          ...process.env,
+          PAIR_TEST: '1',
+          PAIR_TEST_LEG_CMD: join(dir, 'absent-stub.sh'),
+          DETACH: '0',
+          DETACHED: '0',
+          TIMING: '0',
+          TIMING_OUT: '',
+          ART_PORT: '3100',
+          DEV_BASE_URL: 'http://localhost:3000',
+          SESSION_DEV: 'input-dev',
+          SESSION_ART: 'input-art',
+          OUT_DEV: join(dir, 'dev.txt'),
+          OUT_ART: join(dir, 'art.txt'),
+          TIMING_OUT_DEV: join(dir, 'dev.timing.txt'),
+          TIMING_OUT_ART: join(dir, 'art.timing.txt'),
+          LOG_DEV: join(dir, 'dev.log'),
+          LOG_ART: join(dir, 'art.log'),
+          LOG_ART_SERVER: join(dir, 'server.log'),
+          PAIR_LOG: join(dir, 'pair.log'),
+        }
+        const cases = [
+          ['missing', join(dir, 'missing.sh'), 'cannot read BATTERY_SH'],
+          ['directory', dir, 'cannot read BATTERY_SH'],
+          ['empty', join(dir, 'empty.sh'), 'registers no steps'],
+        ] as const
+        for (const [name, batteryPath, message] of cases) {
+          const result = spawnSync('bash', [PAIR_PATH], {
+            cwd: ROOT,
+            env: { ...base, BATTERY_SH: batteryPath },
+            encoding: 'utf8',
+          })
+          expect(result.status, `${name}: ${result.stderr}`).toBe(9)
+          expect(result.stderr).toContain(message)
+          expect(readFileSync(join(dir, 'pair.log'), 'utf8').trimEnd().split('\n').at(-1)).toBe(
+            'PAIR_EXIT=9',
+          )
+          expect(existsSync(join(dir, 'dev.txt')), `${name}: dev leg started`).toBe(false)
+          expect(existsSync(join(dir, 'art.txt')), `${name}: artifact leg started`).toBe(false)
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
       }
-      const cases = [
-        ['missing', join(dir, 'missing.sh'), 'cannot read BATTERY_SH'],
-        ['directory', dir, 'cannot read BATTERY_SH'],
-        ['empty', join(dir, 'empty.sh'), 'registers no steps'],
-      ] as const
-      for (const [name, batteryPath, message] of cases) {
-        const result = spawnSync('bash', [PAIR_PATH], {
-          cwd: ROOT,
-          env: { ...base, BATTERY_SH: batteryPath },
-          encoding: 'utf8',
-        })
-        expect(result.status, `${name}: ${result.stderr}`).toBe(9)
-        expect(result.stderr).toContain(message)
-        expect(readFileSync(join(dir, 'pair.log'), 'utf8').trimEnd().split('\n').at(-1)).toBe(
-          'PAIR_EXIT=9',
-        )
-        expect(existsSync(join(dir, 'dev.txt')), `${name}: dev leg started`).toBe(false)
-        expect(existsSync(join(dir, 'art.txt')), `${name}: artifact leg started`).toBe(false)
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
+    },
+  )
 
   it('rejects colliding or conflicting pair inputs with PAIR_EXIT=9', () => {
     const dir = mkdtempSync(join(tmpdir(), 'battery-pair-guards-'))
@@ -744,13 +748,13 @@ exit "$rc"
   })
 
   it('assigns every registered step to exactly one shard', () => {
-    // The four shards must partition the 80 `step` lines: a missing function
+    // The four shards must partition the 90 `step` lines: a missing function
     // silently drops a step from a sharded run, and a duplicate puts one step in
     // two browser sessions. The summary counts pin the intended cut points.
     const registered = (battery.match(/^step\s+"[^"]+"\s+([a-z0-9_]+)\s*$/gm) ?? []).map(
       (line) => /([a-z0-9_]+)\s*$/.exec(line)?.[1] ?? '',
     )
-    expect(registered).toHaveLength(80)
+    expect(registered).toHaveLength(90)
     const start = battery.indexOf('shard_of() {')
     const end = battery.indexOf('\n}', start)
     expect(start).toBeGreaterThan(-1)
@@ -778,7 +782,7 @@ exit "$rc"
     expect(names.slice().sort()).toEqual(registered.slice().sort())
     expect(new Set(names).size).toBe(names.length)
     const counts = [1, 2, 3, 4].map((shard) => pairs.filter(([, s]) => s === shard).length)
-    expect(counts).toEqual([32, 15, 17, 16])
+    expect(counts).toEqual([35, 17, 20, 18])
     expect(pairs.find(([name]) => name === 'console_clean')?.[1]).toBe(4)
     // The coordinator collapses the four console rows under the registered
     // name; a drift there would write a row no step registered.

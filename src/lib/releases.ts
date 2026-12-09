@@ -22,6 +22,20 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.37.0',
+    date: '2026-12-08',
+    highlights: [
+      'A labeled History panel lists every committed edit and jumps the project back or forward in one click',
+      'Every keyboard shortcut is remappable, with aliases, conflict detection, and a persistent override store',
+      'Version History keeps automatic checkpoints and manual snapshots; Recent Projects reopens the ten newest saves',
+      'Effect presets save and apply crop, chroma key, motion blur, and portable track mattes across clips and sequences',
+      'Replace Clip swaps a source or a whole linked group while preserving effects, keyframes, markers, and transforms',
+      'VTT captions import with whole-cue bold and italic; Export Still Frame writes an opaque PNG; track EQ, compression, and denoise join the Mixer',
+      'Project files move to format v14; a v14 project cannot be opened by 0.36.0 or older, and there is no downgrade',
+      'The battery grows to 90 steps, one per feature',
+    ],
+  },
+  {
     version: '0.36.0',
     date: '2026-12-07',
     highlights: [

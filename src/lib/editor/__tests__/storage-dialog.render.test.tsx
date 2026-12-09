@@ -12,7 +12,15 @@ const cleanMock = vi.hoisted(() => vi.fn())
 const clearMock = vi.hoisted(() => vi.fn())
 const supportedMock = vi.hoisted(() => vi.fn())
 const persistMock = vi.hoisted(() => vi.fn())
+const listSnapshotHashesMock = vi.hoisted(() => vi.fn())
+const recentHashesMock = vi.hoisted(() => vi.fn())
 
+vi.mock('@/lib/editor/autosave-history-store', () => ({
+  listSnapshotMediaHashes: listSnapshotHashesMock,
+}))
+vi.mock('@/lib/editor/recent-projects-store', () => ({
+  listRecentProjectMediaHashes: recentHashesMock,
+}))
 vi.mock('@/lib/editor/media/persist', () => ({
   listUnusedMedia: listUnusedMock,
   cleanUnusedMedia: cleanMock,
@@ -47,6 +55,9 @@ beforeEach(() => {
   cleanMock.mockResolvedValue({ status: 'ran', report: { deleted: ['h'], reclaimed: 2_000_000 } })
   clearMock.mockResolvedValue({ status: 'ran', result: { deleted: 2, reclaimed: 4_000_000 } })
   persistMock.mockResolvedValue(true)
+  listSnapshotHashesMock.mockResolvedValue([])
+  recentHashesMock.mockReset()
+  recentHashesMock.mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -66,6 +77,163 @@ describe('StorageDialog', () => {
     expect(screen.queryByTestId('storage-clean')).not.toBeInTheDocument()
   })
 
+  it('blocks cleanup when saved versions cannot be read', async () => {
+    listSnapshotHashesMock.mockRejectedValue(new Error('IndexedDB unavailable'))
+    renderDialog()
+    await waitFor(() =>
+      expect(screen.getByTestId('storage-dialog')).toHaveTextContent(
+        /Saved versions could not be read/,
+      ),
+    )
+    expect(screen.getByTestId('storage-clean')).toBeDisabled()
+    expect(cleanMock).not.toHaveBeenCalled()
+    // Usage and Clear All do not depend on the snapshot scan: the dialog must
+    // still offer the documented recovery path when saved versions are lost.
+    expect(screen.getByTestId('storage-usage')).toHaveTextContent('2.0 KB')
+    expect(screen.getByTestId('storage-clear')).toBeEnabled()
+  })
+
+  it('blocks cleanup when a legacy snapshot payload cannot parse', async () => {
+    listSnapshotHashesMock.mockRejectedValue(new Error('corrupt snapshot'))
+    renderDialog()
+    await waitFor(() =>
+      expect(screen.getByTestId('storage-dialog')).toHaveTextContent(
+        /Saved versions could not be read/,
+      ),
+    )
+    expect(screen.getByTestId('storage-clean')).toBeDisabled()
+  })
+
+  it('invalidates snapshot hashes when the document identity changes', async () => {
+    const docA = createDoc()
+    docA.project.documentId = 'doc-a'
+    const docB = createDoc()
+    docB.project.documentId = 'doc-b'
+    useEditorStore.setState({ doc: docA })
+    listSnapshotHashesMock.mockResolvedValueOnce(['a'.repeat(64)])
+    renderDialog()
+    await waitFor(() => expect(listUnusedMock).toHaveBeenCalled())
+    expect(listSnapshotHashesMock.mock.calls[0]).toHaveLength(1)
+    const firstHashes = listUnusedMock.mock.calls.at(-1)?.[1] as Set<string>
+    expect(firstHashes.has('a'.repeat(64))).toBe(true)
+
+    listSnapshotHashesMock.mockResolvedValueOnce([])
+    act(() => useEditorStore.setState({ doc: docB }))
+    await waitFor(() => expect(listSnapshotHashesMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(listUnusedMock).toHaveBeenCalledTimes(2))
+    const secondHashes = listUnusedMock.mock.calls.at(-1)?.[1] as Set<string>
+    expect(secondHashes.has('a'.repeat(64))).toBe(false)
+  })
+
+  it('rescans snapshots immediately before cleaning and again inside the cleaner', async () => {
+    const hash = 'b'.repeat(64)
+    const finalHash = 'c'.repeat(64)
+    listSnapshotHashesMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([hash])
+      .mockResolvedValueOnce([finalHash])
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('storage-clean'))
+    fireEvent.click(screen.getByTestId('storage-clean-confirm'))
+    await waitFor(() => expect(cleanMock).toHaveBeenCalledTimes(1))
+    const input = cleanMock.mock.calls[0][0]
+    const hashes = await input.referenced()
+    expect(hashes.has(hash)).toBe(true)
+    expect(hashes.has(finalHash)).toBe(true)
+    expect(listSnapshotHashesMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('re-reads live references after the cleaner-time snapshot scan', async () => {
+    const hash = 'e'.repeat(64)
+    let releaseScan!: (hashes: string[]) => void
+    const heldScan = new Promise<string[]>((resolve) => {
+      releaseScan = resolve
+    })
+    listSnapshotHashesMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(heldScan)
+    let captured!: ReadonlySet<string>
+    cleanMock.mockImplementation(
+      async (input: { referenced: () => Promise<ReadonlySet<string>> }) => {
+        captured = await input.referenced()
+        return { status: 'ran', report: { deleted: [], reclaimed: 0 } }
+      },
+    )
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('storage-clean'))
+    fireEvent.click(screen.getByTestId('storage-clean-confirm'))
+    await waitFor(() => expect(listSnapshotHashesMock).toHaveBeenCalledTimes(3))
+
+    // The live document gains a stored reference while the final snapshot
+    // scan is pending. The keep set must be read again after the await.
+    const doc = useEditorStore.getState().doc
+    const late = createMediaAsset({
+      kind: 'video',
+      name: 'late.mp4',
+      duration: 2,
+      url: 'blob:late',
+      contentHash: hash,
+    })
+    act(() => useEditorStore.setState({ doc: { ...doc, media: [...doc.media, late] } }))
+    releaseScan([])
+    await waitFor(() => expect(captured).toBeDefined())
+    expect(captured.has(hash)).toBe(true)
+  })
+
+  it('protects media referenced only by a retained recent copy', async () => {
+    const hash = 'f'.repeat(64)
+    recentHashesMock.mockResolvedValue([hash])
+    let captured!: ReadonlySet<string>
+    cleanMock.mockImplementation(
+      async (input: { referenced: () => Promise<ReadonlySet<string>> }) => {
+        captured = await input.referenced()
+        return { status: 'ran', report: { deleted: [], reclaimed: 0 } }
+      },
+    )
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('storage-clean'))
+    fireEvent.click(screen.getByTestId('storage-clean-confirm'))
+    await waitFor(() => expect(captured).toBeDefined())
+    expect(captured.has(hash)).toBe(true)
+  })
+
+  it('keeps the pre-clean snapshot hashes after the dialog closes mid-clean', async () => {
+    const hash = 'd'.repeat(64)
+    let releaseFinalScan!: (hashes: string[]) => void
+    const finalScan = new Promise<string[]>((resolve) => {
+      releaseFinalScan = resolve
+    })
+    listSnapshotHashesMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([hash])
+      .mockReturnValueOnce(finalScan)
+    let releaseReferences!: (set: ReadonlySet<string>) => void
+    const references = new Promise<ReadonlySet<string>>((resolve) => {
+      releaseReferences = resolve
+    })
+    cleanMock.mockImplementation(
+      async (input: { referenced: () => Promise<ReadonlySet<string>> }) => {
+        releaseReferences(await input.referenced())
+        return { status: 'ran', report: { deleted: [], reclaimed: 0 } }
+      },
+    )
+    const { rerender } = render(<StorageDialog open onOpenChange={() => {}} />)
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('storage-clean'))
+    fireEvent.click(screen.getByTestId('storage-clean-confirm'))
+    // The cleaner's last scan is in flight when the dialog closes, which
+    // clears the shared hash ref.
+    await waitFor(() => expect(listSnapshotHashesMock).toHaveBeenCalledTimes(3))
+    rerender(<StorageDialog open={false} onOpenChange={() => {}} />)
+    releaseFinalScan([])
+    const hashes = await references
+    expect(hashes.has(hash)).toBe(true)
+  })
+
   it('reads the pending-install state after Clean starts', async () => {
     // Exercise the callback the dialog passes at clean time, not just the
     // refusal copy: the obligation appears while Clean waits, after the
@@ -81,7 +249,7 @@ describe('StorageDialog', () => {
         : { status: 'ran', report: { deleted: [], reclaimed: 0 } }
     })
     renderDialog()
-    await waitFor(() => expect(screen.getByTestId('storage-usage')).toHaveTextContent('2.0 KB'))
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
     fireEvent.click(screen.getByTestId('storage-clean'))
     fireEvent.click(screen.getByTestId('storage-clean-confirm'))
     await waitFor(() => expect(cleanMock).toHaveBeenCalledTimes(1))
@@ -99,6 +267,7 @@ describe('StorageDialog', () => {
   it('lists the usage and requires a confirmation before cleaning', async () => {
     renderDialog()
     await waitFor(() => expect(screen.getByTestId('storage-usage')).toHaveTextContent('2.0 KB'))
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
     expect(cleanMock).not.toHaveBeenCalled()
     expect(screen.getByTestId('storage-clean')).toHaveTextContent('Clean Unused Media')
 
@@ -274,11 +443,11 @@ describe('StorageDialog', () => {
     fireEvent.click(screen.getByTestId('storage-clean-confirm'))
     await waitFor(() => expect(cleanMock).toHaveBeenCalledTimes(1))
 
-    const referenced = cleanMock.mock.calls[0][0].referenced as () => ReadonlySet<string>
+    const referenced = cleanMock.mock.calls[0][0].referenced as () => Promise<ReadonlySet<string>>
     const later = createMediaAsset({ kind: 'video', name: 'b.mp4', contentHash: 'b'.repeat(64) })
     act(() => useEditorStore.setState({ doc: { ...doc, media: [...doc.media, later] } }))
 
-    expect(referenced().has('b'.repeat(64))).toBe(true)
+    expect((await referenced()).has('b'.repeat(64))).toBe(true)
   })
 
   it('returns to ready when a clean rejects', async () => {
@@ -295,6 +464,116 @@ describe('StorageDialog', () => {
           variant: 'destructive',
         }),
       ),
+    )
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+  })
+
+  it.each([
+    ['a non-array mediaHashes value', 'mediaHashes is not an array'],
+    ['a non-string media hash', 'mediaHashes contains a non-string'],
+    ['a wrong-case or wrong-length hash', 'mediaHashes contains an invalid content hash'],
+  ])('blocks cleanup when a snapshot row has %s', async (_label, reason) => {
+    listSnapshotHashesMock.mockRejectedValue(new Error(reason))
+    renderDialog()
+    await waitFor(() =>
+      expect(screen.getByTestId('storage-dialog')).toHaveTextContent(
+        /Saved versions could not be read/,
+      ),
+    )
+    expect(screen.getByTestId('storage-clean')).toBeDisabled()
+    expect(cleanMock).not.toHaveBeenCalled()
+  })
+
+  it('does not mark a reopened visit failed when an older pre-clean scan rejects', async () => {
+    let rejectPreClean!: (error: Error) => void
+    const preClean = new Promise<string[]>((_resolve, reject) => {
+      rejectPreClean = reject
+    })
+    listSnapshotHashesMock
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(preClean)
+      .mockResolvedValueOnce([])
+    const view = render(<StorageDialog open onOpenChange={() => {}} />)
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('storage-clean'))
+    fireEvent.click(screen.getByTestId('storage-clean-confirm'))
+    await waitFor(() => expect(listSnapshotHashesMock).toHaveBeenCalledTimes(2))
+
+    // Close and reopen while the old pre-clean scan is in flight. The reopen
+    // starts a fresh visit and its own successful scan.
+    view.rerender(<StorageDialog open={false} onOpenChange={() => {}} />)
+    view.rerender(<StorageDialog open onOpenChange={() => {}} />)
+    await waitFor(() => expect(listSnapshotHashesMock).toHaveBeenCalledTimes(3))
+    await act(async () => {
+      rejectPreClean(new Error('the previous visit failed'))
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    expect(screen.getByTestId('storage-dialog')).not.toHaveTextContent(
+      /Saved versions could not be read/,
+    )
+    expect(toastMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: expect.stringContaining('Saved versions could not be read'),
+      }),
+    )
+  })
+
+  it('blocks cleanup when the pre-clean rescan rejects', async () => {
+    listSnapshotHashesMock
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('the snapshot store is unreadable'))
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('storage-clean'))
+    fireEvent.click(screen.getByTestId('storage-clean-confirm'))
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Clean Unused Media is unavailable',
+          description: expect.stringContaining('Saved versions could not be read'),
+          variant: 'destructive',
+        }),
+      ),
+    )
+    expect(cleanMock).not.toHaveBeenCalled()
+    // The failed final scan clears readiness, so the action stays blocked.
+    expect(screen.getByTestId('storage-clean')).toBeDisabled()
+  })
+
+  it('returns to ready without deleting when the cleaner-time rescan rejects', async () => {
+    const hash = 'e'.repeat(64)
+    listSnapshotHashesMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([hash])
+      .mockRejectedValueOnce(new Error('the snapshot store failed inside the lock'))
+    cleanMock.mockImplementation(
+      async (input: { referenced: () => Promise<ReadonlySet<string>> }) => {
+        await input.referenced()
+        return { status: 'ran', report: { deleted: [hash], reclaimed: 1 } }
+      },
+    )
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('storage-clean'))
+    fireEvent.click(screen.getByTestId('storage-clean-confirm'))
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Clean Unused Media failed',
+          description: 'the snapshot store failed inside the lock',
+          variant: 'destructive',
+        }),
+      ),
+    )
+    expect(listSnapshotHashesMock).toHaveBeenCalledTimes(3)
+    // No cleanup-success toast may surface, whatever the reclaimed amount or
+    // formatted size would have been.
+    expect(toastMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringMatching(/^(Reclaimed |Nothing to clean$)/),
+      }),
     )
     await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
   })

@@ -559,13 +559,13 @@ describe('surviving content predicate', () => {
   })
 })
 
-describe('hydration v13', () => {
-  it('round-trips an adjustment and reports v13', () => {
+describe('hydration v14', () => {
+  it('round-trips an adjustment and reports v14', () => {
     const { doc, video } = setup()
     doc.project.luts = [lut()]
     const next = addClip(doc, video, adjustment({ opacity: 0.5, lutId: 'lut_1' }))
     const wire = serializeDoc(next)
-    expect(wire.version).toBe(13)
+    expect(wire.version).toBe(14)
     const back = deserializeDoc(JSON.parse(JSON.stringify(wire))).doc
     const clip = back.project.tracks[0].clips[0]
     expect(clip.adjustment).toBe(true)
@@ -1875,7 +1875,7 @@ describe('branch coverage for the adjustment boundary', () => {
     ).toThrow(/incompatible/)
   })
 
-  it('refuses invalid adjustment values through addSequence and hydrates v13 safely', () => {
+  it('refuses invalid adjustment values through addSequence and hydrates v14 safely', () => {
     const { doc } = setup()
     const sequence = (clip: Clip) => ({
       id: 'seq_boundary',

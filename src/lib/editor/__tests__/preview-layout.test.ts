@@ -46,12 +46,13 @@ describe('preview panel layout wiring', () => {
 
   it('repaints the monitor once a project font load lands', () => {
     const shell = read('src/components/editor/EditorShell.tsx')
-    // Both activation paths (initial mount and a cross-project undo) must chain
-    // the repaint. A bare fire-and-forget activation leaves a paused monitor
-    // showing the Arial fallback frame until the user seeks or edits.
+    // The install/mount activation chains the repaint. A bare fire-and-forget
+    // activation leaves a paused monitor showing the Arial fallback frame until
+    // the user seeks or edits. Undo no longer crosses projects, so this is the
+    // one remaining activation path.
     const chained =
       shell.match(/activateProjectFonts\([^\n]*\)\.then\(refreshPausedPreview\)/g) ?? []
-    expect(chained).toHaveLength(2)
+    expect(chained).toHaveLength(1)
   })
 
   it('keeps the transport row fixed-height and shrink-0 (always visible)', () => {

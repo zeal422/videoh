@@ -147,7 +147,7 @@ async function loadFace(
 
 /**
  * Replaces the active font set with this doc's project fonts. Used for
- * committed ownership changes (undo across projects, the export barrier's
+ * committed ownership changes (a project install, the export barrier's
  * fallback); file opens stage with `stageProjectFontFaces` instead so a
  * superseded request never touches the registry. A superseded live load
  * aborts at its generation guard and registers nothing further.

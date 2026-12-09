@@ -1,6 +1,7 @@
 import type { Track, TrackKind } from './types'
 import { clamp } from './time'
 import { sanitizeGain } from './project-validation'
+import { EQ_DB_MAX, EQ_DB_MIN } from './constants'
 
 /**
  * Track-mix helpers (0.35.0): the ONE normalization, path, key, and display
@@ -36,6 +37,37 @@ export function trackPan(track: Pick<Track, 'pan'>): number {
   return track.pan ?? 0
 }
 
+/** The stored EQ, with the absent default at flat (all bands 0 dB). */
+export function trackEq(track: Pick<Track, 'eq'>): { low: number; mid: number; high: number } {
+  return track.eq ?? { low: 0, mid: 0, high: 0 }
+}
+
+/**
+ * Finite EQ bands clamped to the shared clip-EQ range, or undefined when any
+ * band is invalid. All three bands travel together: a partial payload is
+ * refused rather than silently defaulting a band.
+ */
+export function sanitizeTrackEq(
+  value: unknown,
+): { low: number; mid: number; high: number } | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const eq = value as Record<string, unknown>
+  const band = (raw: unknown): number | undefined => {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
+    return clamp(raw, EQ_DB_MIN, EQ_DB_MAX)
+  }
+  const low = band(eq.low)
+  const mid = band(eq.mid)
+  const high = band(eq.high)
+  if (low === undefined || mid === undefined || high === undefined) return undefined
+  return { low, mid, high }
+}
+
+/** True when every EQ band is neutral (0 dB), so the value can be omitted. */
+export function eqIsNeutral(eq: { low: number; mid: number; high: number }): boolean {
+  return eq.low === 0 && eq.mid === 0 && eq.high === 0
+}
+
 /**
  * Sanitizes a supplied track's mix fields in place. Audio-only, finite,
  * clamped, and neutral values omitted. Other track fields are untouched.
@@ -44,6 +76,9 @@ export function sanitizeTrackMix(track: Track, kind: TrackKind = track.kind): vo
   if (kind !== 'audio') {
     delete track.gain
     delete track.pan
+    delete track.eq
+    delete track.compressor
+    delete track.denoise
     return
   }
   const gain = sanitizeGain(track.gain)
@@ -52,6 +87,13 @@ export function sanitizeTrackMix(track: Track, kind: TrackKind = track.kind): vo
   const pan = sanitizeTrackPan(track.pan)
   if (pan === undefined || pan === 0) delete track.pan
   else track.pan = pan
+  const eq = sanitizeTrackEq(track.eq)
+  if (eq === undefined || eqIsNeutral(eq)) delete track.eq
+  else track.eq = eq
+  if (track.compressor === true) track.compressor = true
+  else delete track.compressor
+  if (track.denoise === true) track.denoise = true
+  else delete track.denoise
 }
 
 /** Copies the sanitized mix fields from a source lane onto a fresh lane. */
@@ -63,6 +105,13 @@ export function copyTrackMix(source: Track, target: Track): void {
   const pan = sanitizeTrackPan(source.pan)
   if (pan !== undefined && pan !== 0) target.pan = pan
   else delete target.pan
+  const eq = sanitizeTrackEq(source.eq)
+  if (eq !== undefined && !eqIsNeutral(eq)) target.eq = eq
+  else delete target.eq
+  if (source.compressor === true) target.compressor = true
+  else delete target.compressor
+  if (source.denoise === true) target.denoise = true
+  else delete target.denoise
 }
 
 /**

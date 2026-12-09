@@ -91,7 +91,7 @@ Stable hooks used across flows and tests:
   `role="alert"` errors. Folder names are trimmed, 1..80 characters, and unique case-insensitively.
 - Query state resets on `projectEpoch` (including a same-id reinstall) and when the selected folder id
   disappears. Only `Project.mediaFolders` and the per-asset `folderId`/`favorite` persist, in project
-  format v13. Filtering never clears the Source monitor's selection.
+  format v14. Filtering never clears the Source monitor's selection.
 
 ## Filmstrips
 
@@ -927,8 +927,8 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
 
 ## Save, load, autosave, restore
 
-- **Save (`Ctrl+S`)** serializes to `.veproj.json` (version 13; versions 1 to 12 still load, and a
-  v13 file needs this build; 0.35.0 or older cannot open it and there is no downgrade), including the media content hashes, the flat media folders and per-asset
+- **Save (`Ctrl+S`)** serializes to `.veproj.json` (version 14; versions 1 to 13 still load, and a
+  v14 file needs this build; 0.36.0 or older cannot open it and there is no downgrade), including the media content hashes, the flat media folders and per-asset
   folder/favorite fields, the project font library, track groups, the brand kit, shape clips, the root
   sequence In/Out range, and the static stretch pair (clamped 0.1..4, absent at 1), writes a claim shard for every hash the snapshot references, and downloads the file. A
   refused claim downloads nothing: a copy is never written with unclaimed media. Object URLs are
@@ -981,8 +981,9 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
   only when the slot is unchanged. A same-session takeover keeps the record the probe found
   unanswered: one that appears or changes while the claim waits is refused instead of replaced. A
   restart keeps an existing read-only tab read-only when the
-  slot changed with no live owner, and a completed write marks saved only while the live doc is
-  still the one it serialized. The recheck also requires the slot to still match the text
+  slot changed with no live owner, and a completed write records the autosave timestamp only while
+  the live doc is still the one it serialized. Explicit saves, bundle exports, and manual snapshots
+  are what clear `dirty`. The recheck also requires the slot to still match the text
   this tab last saw or wrote; if an import replaced it, the tab stays read-only instead of resuming
   over the imported project. A resume also leaves a pending restore banner alone, so the saved
   session stays until the user chooses Restore or Discard. A resumed tab writes its pending
@@ -1020,10 +1021,12 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
   transaction store is not treated as coordination. Normal editing still uses the slot. Coordination
   teardown drops the transient pause state and a remount re-evaluates the ownership record, so a
   missed pause resume cannot leave the editor paused until a full page reload.
-- On startup a valid autosave raises a banner: **Restore** rehydrates and installs the doc (undoable)
-  or **Discard** clears it. Discarding a restore that is still rehydrating prevents it from installing.
-  A restore writes no claim; the autosave slot is a live reference, so Clean Unused Media keeps its
-  hashes until the slot stops referencing them.
+- On startup a valid autosave raises a banner: **Restore** rehydrates and installs the doc, resetting
+  history and marking the restored document dirty (0.37.0), or **Discard** clears it. Every install
+  path, including this one, asks the shared dirty confirmation when the live document has unsaved
+  changes. Discarding a restore that is still rehydrating prevents it from installing. A restore
+  writes no claim; the autosave slot is a live reference, so Clean Unused Media keeps its hashes
+  until the slot stops referencing them.
 
 ## Project bundle (0.28.0)
 
@@ -1196,8 +1199,12 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
   hash is referenced by the saved snapshot or protected by a claim; a no-hash save clears only when
   existing claims protect every stored hash, which is the path after Clear All.
 - Clean Unused Media lists candidates with their sizes and requires confirmation. It keeps every hash
-  reachable from the live doc, both history stacks, the autosave slot for this project, and every claim
-  shard, and it reports the reclaimed size. Same-tab imports, relinks, Freeze Frame writes, and
+  reachable from the live doc, both history stacks, the autosave slot for this project, every retained
+  version-history snapshot for the project (all document ids), every retained Recent Projects copy,
+  and every claim shard, and it reports the reclaimed size. The snapshot scan derives references from
+  each payload and blocks cleanup if any row for the project is unreadable, so a cached or partial
+  list can never delete protected media.
+  Same-tab imports, relinks, Freeze Frame writes, and
   rehydration wait for a running clean, so a candidate hash cannot be rewritten between the reference
   snapshot and the delete. A nested operation passes its parent reservation token while a clean
   drains that reservation, so an import staging a claim or a font cannot deadlock Clear All; an
@@ -1205,7 +1212,9 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
   imported project's install record is still
   pending, so recovery cannot retire the import's claim before the registry append lands. The
   pending check runs again inside the exclusion, after the preview yield, so an install that landed
-  while the preview was read cannot have its claim retired by recovery. Clear All
+  while the preview was read cannot have its claim retired by recovery. The final reference read runs
+  after the last snapshot scan and is followed by another project-identity check, so an edit that
+  added a stored reference during either await stays protected. Clear All
   Stored Media is the only action that removes claims; it names that
   saved copies lose their media and fonts and that the current bundle covers only the current
   document, needs a second confirmation, and the confirmation is bound to the project it named. It holds the same-tab clean flag, waits for an in-flight media write before it
@@ -1502,3 +1511,55 @@ A read-only audit of the 0.31.3 tree produced seven verified fixes. The flow-vis
 - **Hydration and commands:** `addSequence` applies the `addClip` timing rules (reject a short or non-finite duration, clamp a negative or non-finite start and inPoint to zero, and refuse an end past the timeline cap) and the compound existence, cycle, and depth checks, including a whole-graph depth walk over unreferenced sequences, so an accepted sequence survives a save and reload.
 - **Templates:** the snapshot skips blank caption cues while a sequence with no real text or shape content still refuses. Text, timing, and track-name parser errors name the offending clip or track id without changing their existing message substrings.
 - **Pending installs:** a malformed project entry in the pending-install map reads as unreadable instead of absent. The read sets the install-history-lost marker, recovery keeps every install-tagged shard, and pending-install writes and clears refuse until the malformed key is repaired. The marker also protects an older tab or a rollback that predates the fail-closed read.
+
+## Editing workflow additions (0.37.0)
+
+- **History.** Every committed apply or transient commit pushes a human label beside the Doc
+  snapshot. A refused command pushes neither. Clicking a History row jumps to that position, rolling
+  a live gesture back first and normalizing the active sequence, selections, marker selection, and
+  eyedropper against the target Doc. Installing a project clears both history stacks.
+- **Dirty and install guards.** `dirty` means changed since the last explicit save/export or manual
+  snapshot. `docRevision` is captured with the saved snapshot; `markSaved(revision)` clears dirty only
+  while that revision is still live. New, Open, Bundle Open, autosave Restore, Recent, and Version
+  History all go through one `ConfirmDialog`. A second revision check lands immediately before the
+  install, after parsing, rehydration, and font staging. A refusal cancels silently; a missing or
+  failed dialog raises `DirtyConfirmError`, so the caller reports it and nothing is installed. New
+  Project bumps the project generation before its first await, so an older in-flight open can no
+  longer install while New Project waits for its confirmation or lock.
+- **Version History.** Automatic checkpoints every five minutes while the document changes, plus an
+  install baseline, every manual save, and Snapshot now. Records carry a `projectEpoch` as metadata, but listing and dedupe are scoped by the durable
+  `Project.documentId` so history survives a reload and a snapshot restore while a same-id
+  replacement stays separate; a legacy file without the field derives a stable text-hash identity, so
+  reopening the unchanged original keeps its session history. Dedupe compares the serialized Doc with
+  `savedAt` removed; retention keeps 20 snapshots and 200 MB per project. Each write holds media activity from
+  payload capture through the IndexedDB commit, so a concurrent clean cannot miss it. Restore writes
+  the stored JSON to a File and calls the normal open path. Clear all requires confirmation before
+  deleting the document's snapshots.
+- **Recent Projects.** The ten newest saves (200 MB) are stored as serialized Docs but listed from
+  metadata only, so the dialog never materializes every payload; opening one reads its stored copy
+  through the same path, so validation, media claims, and the dirty guard apply. A snapshot write
+  holds media activity until its record commits, so a concurrent clean sees it. Clear all requires
+  confirmation; a single named Remove stays immediate.
+- **Effect presets.** A preset stores crop, chroma key, motion blur, and track-matte entries.
+  Track mattes keep the original track id, the relative offset above the clip, and a display name;
+  the apply dialog resolves the target sequence and allows a per-matte override. Applying merges by
+  effect type, preserves intentional duplicates in the preset, regenerates ids, clamps keyframes to
+  the target duration, and re-checks the adjustment-layer allowlist.
+- **Replace Clip.** The command resolves one unlinked clip or the complete link group, validates every
+  role and lane lock, preserves every other field, and clamps or refuses timing by the documented
+  rules. The clip context menu targets the clicked clip; the top-level Clip menu keeps the primary
+  selection. A linked group with different sources shows Multiple sources and starts unselected. Both
+  adjacent transitions must survive; markers stay on the clip.
+- **VTT import.** `parseVtt` handles the header metadata, NOTE/STYLE/REGION blocks, identifiers,
+  timestamps, entities, and one-pass tag stripping. Only a truly empty line ends a cue block, and
+  inline timestamps are removed before whole-cue emphasis is checked. Whole-cue bold/italic become
+  clip style flags; partial styling and cue settings are reported as separate counts.
+- **Export Still Frame.** The plan allows an empty frame, the renderer fills the PNG canvas black, and
+  the action rechecks the project token and active sequence after rendering before downloading.
+- **Shortcut remapping.** One registry maps every default combo and alias to a binding id. The
+  keyboard hook resolves the pressed combo and applies its context gate. The remap dialog suspends
+  the dispatcher during capture and refuses a conflict with the owner's name; menu, toolbar, clip
+  menu, and Inspector hints all read the resolved display.
+- **Track effects.** Audio tracks carry a three-band EQ, compressor, and denoise flag in format v14.
+  The track bus always builds stable input/EQ/output nodes and rebuilds only the switch-dependent
+  internals, so clips, child buses, and meters stay connected. `trackMixKey` remains audibility-only.

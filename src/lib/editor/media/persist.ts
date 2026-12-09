@@ -315,7 +315,7 @@ export async function cleanUnusedMedia(input: {
   projectId: string
   lock: ProjectLock | null
   cleanBlocked: boolean
-  referenced: () => ReadonlySet<string>
+  referenced: () => ReadonlySet<string> | Promise<ReadonlySet<string>>
   /** True while an imported project still awaits its registry or slot write. */
   pendingInstall?: () => boolean
   /**
@@ -335,7 +335,11 @@ export async function cleanUnusedMedia(input: {
   // restored a different project leaves the old hold active. Refuse rather
   // than delete under the wrong project's coordination.
   if (!lock || lock.projectId !== input.projectId) return { status: 'unsupported' }
-  const preview = await listUnusedMedia(input.projectId, input.referenced())
+  const previewReferences = await input.referenced()
+  // A reference read can await a snapshot scan. Do not use a set captured for
+  // a project that is no longer live as the preview or the delete keep set.
+  if (input.isProjectCurrent && !input.isProjectCurrent()) return { status: 'changed' }
+  const preview = await listUnusedMedia(input.projectId, previewReferences)
   if (preview.blocked) return { status: 'claims' }
   // Even with no visible candidates, recovery still runs: an orphaned claim
   // shard can hide an otherwise unreferenced entry from the preview.
@@ -355,7 +359,17 @@ export async function cleanUnusedMedia(input: {
       // never completed. Retire that shard (never its bytes) before the clean
       // plan decides what is protected by a claim.
       const recovery = await recoverOrphanedClaimShards(input.projectId)
-      const result = await cleanProjectMedia(input.projectId, [...input.referenced()])
+      // Read references at the last moment, after every earlier await. Merge
+      // the preview set so a hash referenced while the preview ran stays even
+      // if the live read has moved on.
+      const latestReferences = await input.referenced()
+      if (input.isProjectCurrent && !input.isProjectCurrent()) return 'changed'
+      // A same-id install can publish its pending record while the final
+      // reference read awaits. Do not let it land between that read and the
+      // deletes: the new project's hashes may not be in the keep set yet.
+      if (input.pendingInstall?.()) return 'pending'
+      const keep = new Set([...previewReferences, ...latestReferences])
+      const result = await cleanProjectMedia(input.projectId, [...keep])
       return { result, recovery }
     })
   })

@@ -58,7 +58,7 @@ Running the suite (these are the steps agents get wrong):
   is the sequential rollback. `SHARDS=4 bun run battery` is the dev-only
   four-shard run; per-shard results, timing, and logs carry `.s<n>` before the
   extension, and a single shard failure still fails the leg: every shard must
-  exit 0 and the battery aggregate must contain all 80 steps with no FAIL. The pair runner starts only the standalone
+  exit 0 and the battery aggregate must contain all 90 steps with no FAIL. The pair runner starts only the standalone
   artifact on `:3100`, requires `:3000` free for the dev leg, and stops only the
   artifact server it started.
   It runs minutes (1080p export included) and needs `agent-browser` on PATH. For the SHIPPED
@@ -84,15 +84,18 @@ Running the suite (these are the steps agents get wrong):
 - `src/lib/editor/`: the state core. Types, constants, factories, commands, track-groups, brand-kit,
   templates, snap, transition, links,
   clipboard, actions, placement, action-executor, keyframe-graph-gesture, tracks, timeline-scroll,
-  store, serialization, persistence, workspace, menus. Pure TypeScript (no React, except the zustand
+  store, serialization, persistence, workspace, menus, history-labels, effect-presets, retention,
+  shortcuts. Pure TypeScript (no React, except the zustand
   stores); this is what unit tests target. See [docs/architecture.md](docs/architecture.md).
 - `src/lib/editor/media|playback|export/`: browser APIs live here (media elements, Web Audio, canvas,
   WebCodecs), plus the explicitly browser-bound `persistence.ts`, `project-io.ts`, `workspace-store.ts`,
-  `template-store.ts`, and `src/lib/analytics.ts` helpers.
+  `template-store.ts`, `autosave-history-store.ts`, `recent-projects-store.ts`,
+  `effect-preset-store.ts`, `shortcut-store.ts`, and `src/lib/analytics.ts` helpers.
 - `src/components/editor/`: the UI. `src/components/editor/timeline/` holds the timeline.
 - `src/components/ui/`: preinstalled shadcn/ui: use them, never modify by hand.
 - `src/hooks/editor/`: the verified Premiere keyboard map (`useEditorKeyboard.ts`), the browser-bound
-  executor adapter (`action-context.ts`), and the keyframe dot drag hook (`useKeyframeGraphDrag.ts`).
+  executor adapter (`action-context.ts`), the keyframe dot drag hook (`useKeyframeGraphDrag.ts`),
+  and the five-minute checkpoint hook (`useAutosaveHistory.ts`).
 - `src/app/`: root `layout.tsx` (dark `<html>`, fonts, Toaster), the public `(site)` route group
   (which mounts `PageViewBeacon`), `editor/page.tsx`, `globals.css` (tokens and public-site motion),
   `icon.svg`, `sitemap.ts`, and `opengraph-image.tsx`.
@@ -100,7 +103,7 @@ Running the suite (these are the steps agents get wrong):
   `PageViewBeacon`, and `AnalyticsToggle`. It never imports the editor store or browser engines.
 - `src/lib/seo.ts`: site constants, canonical URLs, page metadata, sitemap routes, and JSON-LD.
 - `src/lib/editor/__tests__/`: all tests (`*.test.ts(x)`), plus the mocked browser harness in `mocks/`.
-- `e2e/battery.sh`: 80-step UI battery, first step loads the public hero and its editor link (needs the
+- `e2e/battery.sh`: 90-step UI battery, first step loads the public hero and its editor link (needs the
   dev server + `agent-browser`). Drive it through `e2e/run-battery.sh` (`bun run battery`), which owns
   the server, the sessions, and the strict verdict; four shards per leg is the pair default, and
   `SHARDS=1` keeps the registered sequential order. `e2e/run-battery-pair.sh` (`bun run battery:pair`)
@@ -121,9 +124,10 @@ Running the suite (these are the steps agents get wrong):
    it lives inside `Doc`.
 2. **Keep the pure state core browser-free** so it runs in Vitest's Node environment. Browser APIs
    belong in `media/`, `playback/`, and `export/`; in the explicitly browser-bound `persistence.ts`,
-   `project-io.ts`, `workspace-store.ts`, `template-store.ts`, and `analytics.ts` helpers; or in the
-   browser-bound hooks
-   under `src/hooks/editor/` (`action-context.ts`, `useKeyframeGraphDrag.ts`).
+   `project-io.ts`, `workspace-store.ts`, `template-store.ts`, `autosave-history-store.ts`,
+   `recent-projects-store.ts`, `effect-preset-store.ts`, `shortcut-store.ts`, and `analytics.ts`
+   helpers; or in the browser-bound hooks under `src/hooks/editor/` (`action-context.ts`,
+   `useKeyframeGraphDrag.ts`, `useAutosaveHistory.ts`).
 3. **Style through design tokens** (`bg-background`, `text-muted-foreground`, `border-border`, …) with
    [docs/design-system.md](docs/design-system.md). The fixed chrome it documents (clip kind colours,
    rose playhead/selection, amber snap guide, marker swatches, monitor/scopes zinc, the boot splash,

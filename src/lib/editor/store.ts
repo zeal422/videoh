@@ -3,6 +3,7 @@ import { HISTORY_LIMIT, PPS_DEFAULT } from './constants'
 import { clearClipboard } from './clipboard'
 import { applyCommand, applyCommands, EditorCommand, TrackLockedError } from './commands'
 import { activeTracks, createDoc, findClip, findSequence, findTrack } from './factories'
+import { batchLabel } from './history-labels'
 import { linkedClips } from './links'
 import { isNativeFile } from './media/relink'
 import { markerSelectionExists, type MarkerSelection } from './markers'
@@ -65,6 +66,25 @@ export interface EditorState {
   doc: Doc
   past: Doc[]
   future: Doc[]
+  /**
+   * Undo labels parallel to `past`/`future` (0.37.0). Kept as parallel arrays
+   * so every existing consumer of the Doc snapshots is unchanged.
+   */
+  pastLabels: string[]
+  futureLabels: string[]
+  /**
+   * True when the document changed since the last explicit project save or
+   * export, or manual snapshot (0.37.0). Session-only, never serialized. The
+   * browser unload guard stays autosave-based: this flag gates replacing the
+   * document, not closing the tab.
+   */
+  dirty: boolean
+  /**
+   * Monotonic document revision (0.37.0). A save captures it and clears dirty
+   * only when the live revision still matches, so an edit that lands while an
+   * async save runs cannot be reported as saved.
+   */
+  docRevision: number
 
   /** All selected clip ids, ordered (primary/anchor first). */
   selections: string[]
@@ -189,12 +209,12 @@ export interface EditorState {
    * untouched and `lockNotice` carries the message for the UI. Other command
    * errors still throw (callers own their messages).
    */
-  apply: (command: EditorCommand | EditorCommand[]) => boolean
+  apply: (command: EditorCommand | EditorCommand[], label?: string) => boolean
   /**
    * Begins a gesture slot and returns its token, or null when another gesture
-   * already owns the slot; pass the initiating pointerId when known.
+   * already owns the slot; pass the initiating pointerId and an undo label.
    */
-  beginTransient: (pointerId?: number) => number | null
+  beginTransient: (pointerId?: number, label?: string) => number | null
   applyTransient: (command: EditorCommand) => void
   /**
    * Applies a frame against the gesture's base and installs it only on
@@ -222,6 +242,19 @@ export interface EditorState {
 
   undo: () => void
   redo: () => void
+  /**
+   * Jump to a history position: the number of `past` entries to keep. Rolls a
+   * live gesture back first, normalizes the target like undo/redo, and sets
+   * dirty. A no-op at the current position or outside the boundaries.
+   */
+  jumpToHistory: (targetPastLength: number) => void
+  /**
+   * Clear dirty only when the live revision still matches the captured one.
+   * A save that finishes after a newer edit leaves dirty set.
+   */
+  markSaved: (revision: number) => void
+  /** Mark the installed document as unsaved (autosave banner restore). */
+  setDirty: (dirty: boolean) => void
 
   replaceDoc: (doc: Doc) => void
   /** Reset to a single (primary) selection; null clears. */
@@ -350,6 +383,7 @@ class GestureSlot {
   private display: Doc | null = null
   private pointer: number | null = null
   private slotToken = 0
+  private pendingLabel: string | null = null
 
   get isActive(): boolean {
     return this.baseDoc !== null
@@ -367,6 +401,10 @@ class GestureSlot {
     return this.pointer
   }
 
+  get label(): string | null {
+    return this.pendingLabel
+  }
+
   get token(): number {
     return this.slotToken
   }
@@ -374,21 +412,23 @@ class GestureSlot {
   /**
    * Snapshots `base` and returns the new gesture token, or null when a gesture
    * is already live. A refused begin changes nothing: the owning gesture keeps
-   * its base, display doc, pointer, and token.
+   * its base, display doc, pointer, label, and token.
    */
-  begin(base: Doc, pointerId?: number): number | null {
+  begin(base: Doc, pointerId?: number, label?: string): number | null {
     if (this.isActive) return null
     this.baseDoc = structuredClone(base)
     this.display = base
     this.pointer = pointerId ?? null
+    this.pendingLabel = label ?? null
     return ++this.slotToken
   }
 
-  /** Ends the slot: invalidates the live token and forgets its pointer. */
+  /** Ends the slot: invalidates the live token and forgets its pointer/label. */
   end(): void {
     this.baseDoc = null
     this.display = null
     this.pointer = null
+    this.pendingLabel = null
     this.slotToken++
   }
 }
@@ -525,6 +565,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   doc: createDoc(),
   past: [],
   future: [],
+  pastLabels: [],
+  futureLabels: [],
+  dirty: false,
+  docRevision: 0,
   selections: [],
   selection: null,
   selectedMarker: null,
@@ -556,14 +600,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   mediaCleanBlockReason: null,
   lockNotice: null,
 
-  apply: (command) => {
+  apply: (command, label) => {
     // A foreign commit during a live gesture (keyboard delete, menu action,
     // ...) resolves the gesture FIRST: the doc rolls back to the base so the
     // history snapshot and the new edit both start from the last state with a
     // real history entry — drag frames never leak into `past`. The token bump
     // makes the drag's later frames refuse to apply.
     rollbackToBase(set, get)
-    const { doc, past } = get()
+    const { doc, past, pastLabels, docRevision } = get()
+    const batch = Array.isArray(command) ? command : [command]
     let next: Doc
     try {
       next = Array.isArray(command)
@@ -586,16 +631,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     // compound takes its sequence with it. Both ride in the same history entry
     // as the edit, so undo restores them.
     const pruned = pruneOrphanSequences(pruneEmptiedTracks(doc, next))
+    const resolvedLabel = label ?? batchLabel(batch)
     set({
       doc: pruned,
       past: [...past, doc].slice(-HISTORY_LIMIT),
+      pastLabels: [...pastLabels, resolvedLabel].slice(-HISTORY_LIMIT),
       future: [],
+      futureLabels: [],
+      docRevision: docRevision + 1,
+      dirty: true,
       ...normalizeCommittedState(pruned, get(), 'apply'),
     })
     return true
   },
 
-  beginTransient: (pointerId) => gesture.begin(get().doc, pointerId),
+  beginTransient: (pointerId, label) => gesture.begin(get().doc, pointerId, label),
 
   applyTransient: (command) => {
     // Slider previews (InspectorPanel, EffectControls) open one gesture on
@@ -660,14 +710,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })
   },
 
-  commitTransient: () => {
-    const { doc, past } = get()
+  commitTransient: (label) => {
+    const { doc, past, pastLabels, docRevision } = get()
     if (!gesture.isActive) return
     const base = gesture.base as Doc
     // Prune only now, on commit: mid-gesture the source lane is legitimately
     // empty for a frame, and removing it would delete the lane being dragged out of.
     const pruned = pruneOrphanSequences(pruneEmptiedTracks(base, doc))
     const changed = JSON.stringify(base) !== JSON.stringify(pruned)
+    const resolvedLabel = label ?? gesture.label ?? 'Edit'
     // Clear the transient flag BEFORE set() — the autosave subscription runs
     // synchronously and must observe a non-transient state to schedule a save.
     gesture.end()
@@ -675,7 +726,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({
         doc: pruned,
         past: [...past, base].slice(-HISTORY_LIMIT),
+        pastLabels: [...pastLabels, resolvedLabel].slice(-HISTORY_LIMIT),
         future: [],
+        futureLabels: [],
+        docRevision: docRevision + 1,
+        dirty: true,
         ...normalizeCommittedState(pruned, get(), 'commit'),
       })
     }
@@ -699,32 +754,89 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     // Same hazard as `apply`: resolve a live gesture first so the undo starts
     // from the base doc and no drag frames leak into `future`.
     rollbackToBase(set, get)
-    const { past, future, doc } = get()
+    const { past, pastLabels, future, futureLabels, doc, docRevision } = get()
     if (past.length === 0) return
     const previous = past[past.length - 1]
     set({
       doc: previous,
       past: past.slice(0, -1),
+      pastLabels: pastLabels.slice(0, -1),
       future: [doc, ...future].slice(0, HISTORY_LIMIT),
+      futureLabels: [pastLabels[pastLabels.length - 1]!, ...futureLabels].slice(0, HISTORY_LIMIT),
+      docRevision: docRevision + 1,
+      dirty: true,
       ...normalizeCommittedState(previous, get(), 'undo'),
     })
   },
   redo: () => {
     // Same hazard as `apply`.
     rollbackToBase(set, get)
-    const { past, future, doc } = get()
+    const { past, pastLabels, future, futureLabels, doc, docRevision } = get()
     if (future.length === 0) return
     const next = future[0]
     set({
       doc: next,
       past: [...past, doc].slice(-HISTORY_LIMIT),
+      pastLabels: [...pastLabels, futureLabels[0]!].slice(-HISTORY_LIMIT),
       future: future.slice(1),
+      futureLabels: futureLabels.slice(1),
+      docRevision: docRevision + 1,
+      dirty: true,
       ...normalizeCommittedState(next, get(), 'redo'),
     })
   },
 
+  jumpToHistory: (targetPastLength) => {
+    rollbackToBase(set, get)
+    const state = get()
+    if (!Number.isInteger(targetPastLength)) return
+    const target = Math.max(0, Math.min(state.past.length + state.future.length, targetPastLength))
+    if (target === state.past.length) return
+    let doc = state.doc
+    let past = state.past
+    let pastLabels = state.pastLabels
+    let future = state.future
+    let futureLabels = state.futureLabels
+    if (target < past.length) {
+      while (past.length > target) {
+        const previous = past[past.length - 1]!
+        const label = pastLabels[pastLabels.length - 1]!
+        future = [doc, ...future].slice(0, HISTORY_LIMIT)
+        futureLabels = [label, ...futureLabels].slice(0, HISTORY_LIMIT)
+        past = past.slice(0, -1)
+        pastLabels = pastLabels.slice(0, -1)
+        doc = previous
+      }
+    } else {
+      while (past.length < target && future.length > 0) {
+        const next = future[0]!
+        const label = futureLabels[0]!
+        past = [...past, doc].slice(-HISTORY_LIMIT)
+        pastLabels = [...pastLabels, label].slice(-HISTORY_LIMIT)
+        future = future.slice(1)
+        futureLabels = futureLabels.slice(1)
+        doc = next
+      }
+    }
+    set({
+      doc,
+      past,
+      pastLabels,
+      future,
+      futureLabels,
+      docRevision: state.docRevision + 1,
+      dirty: true,
+      ...normalizeCommittedState(doc, get(), target < state.past.length ? 'undo' : 'redo'),
+    })
+  },
+
+  markSaved: (revision) => {
+    if (get().docRevision === revision) set({ dirty: false })
+  },
+  setDirty: (dirty) => set({ dirty }),
+
   replaceDoc: (doc) => {
-    const { past } = get()
+    const { docRevision } = get()
     // Same stale-base hazard as `apply`: a newly installed project must not
     // be revertible by a gesture cleanup still holding a pre-install base.
     // No rollback: the incoming doc replaces everything anyway; the token
@@ -735,8 +847,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     clearClipboard()
     set({
       doc,
-      past: [...past, get().doc].slice(-HISTORY_LIMIT),
+      // Installing a project RESETS history (0.37.0): History is per project,
+      // and the old safety net of pushing the previous project onto `past` is
+      // replaced by the shared dirty confirmation on every install path.
+      past: [],
       future: [],
+      pastLabels: [],
+      futureLabels: [],
+      dirty: false,
+      docRevision: docRevision + 1,
       selections: [],
       selection: null,
       selectedMarker: null,
@@ -994,7 +1113,7 @@ export const editorStore = {
  * preview, and inspector keep the live `s.doc`.
  */
 export function stableDocForRender(doc: Doc): Doc {
-  return gesture.isActive ? (gesture.displayDoc ?? doc) : doc
+  return gesture.isActive ? gesture.displayDoc! : doc
 }
 
 export function useStableDoc(): Doc {

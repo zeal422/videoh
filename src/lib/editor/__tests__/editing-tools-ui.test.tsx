@@ -12,9 +12,11 @@ import { TimelinePanel } from '@/components/editor/timeline/TimelinePanel'
 import { useEditorKeyboard } from '@/hooks/editor/useEditorKeyboard'
 import { toast } from '@/hooks/use-toast'
 import { installBrowserMocks, type MockHarness } from './mocks/browser-mocks'
+import { playbackRef } from '../playback/engine-ref'
 import { currentTransientToken, isTransientActive, useEditorStore } from '../store'
 import { TIMELINE_SCROLL_ATTRIBUTE, TIMELINE_SCROLL_SELECTOR, UI_EVENTS } from '../ui-contracts'
 import { createClip, createDoc, createMediaAsset, createTrack } from '../factories'
+import { useShortcutStore } from '../shortcut-store'
 import type { Clip, Doc, MediaAsset } from '../types'
 
 vi.mock('@/hooks/use-toast', async (importOriginal) => {
@@ -47,6 +49,10 @@ afterEach(() => {
   useEditorStore.getState().cancelTransient()
   cleanup()
   h.uninstall()
+  useShortcutStore.getState().setCaptureActive(false)
+  useShortcutStore.getState().resetAll()
+  playbackRef.current = null
+  document.body.innerHTML = ''
 })
 
 function asset(kind: 'video' | 'image' = 'video'): MediaAsset {
@@ -827,6 +833,152 @@ describe('tool shortcuts', () => {
     const before = doc.project.tracks[0].clips.length
     fireEvent.keyDown(window, { key: 'd', ctrlKey: true })
     expect(useEditorStore.getState().doc.project.tracks[0].clips).toHaveLength(before)
+  })
+
+  it('prevents the browser default for a rebound chord', () => {
+    useShortcutStore.getState().resetAll()
+    expect(useShortcutStore.getState().setCombos('view.toggleSnap', ['mod+p']).ok).toBe(true)
+    render(<Keys />)
+    const before = useEditorStore.getState().snapEnabled
+    const event = new KeyboardEvent('keydown', {
+      key: 'p',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(useEditorStore.getState().snapEnabled).toBe(!before)
+    useShortcutStore.getState().resetAll()
+  })
+
+  it('leaves native Copy and Cut alone only when no clip is selected', () => {
+    render(<Keys />)
+    useEditorStore.setState({ selections: [], selection: null })
+    for (const key of ['c', 'x']) {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      window.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    const { doc } = twoClipDoc()
+    useEditorStore.setState({ doc, selections: ['a'], selection: 'a' })
+    const copy = new KeyboardEvent('keydown', {
+      key: 'c',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    window.dispatchEvent(copy)
+    expect(copy.defaultPrevented).toBe(true)
+  })
+
+  it('keeps Space native on a focused button for any Space binding', () => {
+    const { doc } = twoClipDoc()
+    useEditorStore.setState({
+      doc,
+      selections: ['a'],
+      selection: 'a',
+      past: [],
+      pastLabels: [],
+    })
+    useShortcutStore.getState().resetAll()
+    expect(useShortcutStore.getState().setCombos('transport.toggle', ['mod+u']).ok).toBe(true)
+    expect(useShortcutStore.getState().setCombos('clip.delete', ['space']).ok).toBe(true)
+    render(<Keys />)
+    const button = document.createElement('button')
+    document.body.append(button)
+    button.focus()
+    const event = new KeyboardEvent('keydown', {
+      key: ' ',
+      code: 'Space',
+      bubbles: true,
+      cancelable: true,
+    })
+    button.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(useEditorStore.getState().doc.project.tracks[0]!.clips).toHaveLength(2)
+    useShortcutStore.getState().resetAll()
+  })
+
+  it('dispatches a rebound shortcut and suspends while capture is active', () => {
+    render(<Keys />)
+    useShortcutStore.getState().resetAll()
+    expect(useShortcutStore.getState().setCombos('view.toggleSnap', ['mod+u']).ok).toBe(true)
+    useEditorStore.getState().toggleSnap()
+    const before = useEditorStore.getState().snapEnabled
+    fireEvent.keyDown(window, { key: 'u', ctrlKey: true })
+    expect(useEditorStore.getState().snapEnabled).toBe(!before)
+    // Capture mode owns the key: the global handler must not dispatch.
+    useShortcutStore.getState().setCaptureActive(true)
+    fireEvent.keyDown(window, { key: 'u', ctrlKey: true })
+    expect(useEditorStore.getState().snapEnabled).toBe(!before)
+    useShortcutStore.getState().setCaptureActive(false)
+    useShortcutStore.getState().resetAll()
+  })
+
+  it('lets a rebound play/pause chord dispatch from a focused button but keeps Space native', () => {
+    const toggle = vi.fn()
+    playbackRef.current = { toggle } as unknown as typeof playbackRef.current
+    useShortcutStore.getState().resetAll()
+    render(<Keys />)
+    const button = document.createElement('button')
+    document.body.append(button)
+    button.focus()
+    fireEvent.keyDown(button, { key: ' ' })
+    expect(toggle).not.toHaveBeenCalled()
+    expect(useShortcutStore.getState().setCombos('transport.toggle', ['mod+u']).ok).toBe(true)
+    fireEvent.keyDown(button, { key: 'u', ctrlKey: true })
+    expect(toggle).toHaveBeenCalledTimes(1)
+    useShortcutStore.getState().resetAll()
+    playbackRef.current = null
+  })
+
+  it('marks the root sequence through a rebound mark chord and keeps plain I on the source', () => {
+    const { doc, media } = twoClipDoc()
+    useEditorStore.setState({
+      doc,
+      playhead: 1,
+      sourceAssetId: media.id,
+      sourceIn: null,
+      activeSequencePath: [],
+    })
+    useShortcutStore.getState().resetAll()
+    expect(
+      useShortcutStore.getState().setCombos('sequence.markIn', ['mod+u', 'shift+i', 'i']).ok,
+    ).toBe(true)
+    render(<Keys />)
+    fireEvent.keyDown(window, { key: 'u', ctrlKey: true })
+    expect(useEditorStore.getState().doc.project.sequenceIn).toBe(1)
+    expect(useEditorStore.getState().sourceIn).toBeNull()
+    fireEvent.keyDown(window, { key: 'i' })
+    expect(useEditorStore.getState().sourceIn).toBe(0)
+    expect(useEditorStore.getState().doc.project.sequenceIn).toBe(1)
+    useShortcutStore.getState().resetAll()
+  })
+
+  it('keeps acceleration on the default Shift+arrow alias, not on a rebound Shift chord', () => {
+    const stepFrames = vi.fn()
+    playbackRef.current = { stepFrames } as unknown as typeof playbackRef.current
+    useShortcutStore.getState().resetAll()
+    render(<Keys />)
+    fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    expect(stepFrames).toHaveBeenLastCalledWith(-1)
+    fireEvent.keyDown(window, { key: 'ArrowLeft', shiftKey: true })
+    expect(stepFrames).toHaveBeenLastCalledWith(-5)
+    expect(
+      useShortcutStore.getState().setCombos('timeline.stepBack', ['shift+u', 'shift+arrowleft']).ok,
+    ).toBe(true)
+    fireEvent.keyDown(window, { key: 'u', shiftKey: true })
+    expect(stepFrames).toHaveBeenLastCalledWith(-1)
+    fireEvent.keyDown(window, { key: 'ArrowLeft', shiftKey: true })
+    expect(stepFrames).toHaveBeenLastCalledWith(-5)
+    useShortcutStore.getState().resetAll()
+    playbackRef.current = null
   })
 
   it('plain and Shift+letter keys still select their tools', () => {

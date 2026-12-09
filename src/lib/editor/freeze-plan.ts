@@ -10,6 +10,8 @@
 
 import { FREEZE_FRAME_DURATION } from './constants'
 import type { EditorCommand } from './commands'
+import { projectFileName } from './serialization'
+import { formatTime } from './time'
 import {
   activeSequenceId,
   createClip,
@@ -103,6 +105,9 @@ export function hasOfflineVisibleFrame(
       // Text draws from its own style and a shape from its own geometry, not
       // from a media asset.
       if (clip.text !== undefined || clip.shape !== undefined) continue
+      // An audio-only carrier draws nothing even on a video lane, so its
+      // offline bytes cannot block a still of the footage beneath it.
+      if (clip.audioOnly === true) continue
       // A source-less legacy clip draws nothing, so it cannot make the frame
       // offline. `hasVisibleFrame` already skips it through hasVisualContent.
       if (typeof clip.mediaId !== 'string' || clip.mediaId.trim().length === 0) continue
@@ -141,6 +146,45 @@ export function canFreezeFrame(
   time: number,
 ): boolean {
   return planFreezeFrame(doc, activeSequencePath, time).ok
+}
+
+/**
+ * The still-frame plan (0.37.0): the same sequence and offline checks as
+ * Freeze Frame, but an empty frame is legal. Export Still Frame writes the
+ * opaque black composite at the playhead, so "no visible clip" means a black
+ * PNG, not a refusal. A non-finite time still refuses.
+ */
+export function planStillFrame(
+  doc: Doc,
+  activeSequencePath: readonly string[],
+  time: number,
+): FreezePlan {
+  const sequenceId = activeSequenceId(activeSequencePath)
+  if (sequenceId && !findSequence(doc, sequenceId)) return { ok: false, reason: 'no-sequence' }
+  const tracks = sequenceTracks(doc, sequenceId)
+  if (!Number.isFinite(time)) return { ok: false, reason: 'empty' }
+  if (hasOfflineVisibleFrame(doc, tracks, time)) return { ok: false, reason: 'offline' }
+  return { ok: true }
+}
+
+/** Menu availability for Export Still Frame. */
+export function canExportStillFrame(
+  doc: Doc,
+  activeSequencePath: readonly string[],
+  time: number,
+): boolean {
+  return planStillFrame(doc, activeSequencePath, time).ok
+}
+
+/**
+ * The downloaded still's filename: the project stem plus a Windows-safe
+ * timecode (colons replaced) and `.png`. `projectFileName` already strips
+ * characters Windows rejects from the stem.
+ */
+export function stillFrameFileName(projectName: string, time: number): string {
+  const base = projectFileName(projectName).replace(/\.veproj\.json$/i, '')
+  const stamp = formatTime(time).replace(/:/g, '-')
+  return `${base}-${stamp}.png`
 }
 
 export interface FreezeFrameBatch {

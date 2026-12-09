@@ -345,6 +345,7 @@ timeline`, with the inspector in the top row. Panel defaults are `PANEL_BOUNDS` 
   toolbar wraps at narrow widths and the folder-chip row scrolls horizontally; the media list keeps
   the panel's `min-h-0 flex-1` scroll chain. Promote it to a shared primitive only if another panel
   needs the same control cluster.
+- **The Mixer tab (0.35.0, track FX in 0.37.0) is a one-off dense console pattern.** Each strip also has a collapsible FX row: three compact EQ sliders (`L`/`M`/`H`, -24..24 dB), `CMP` and `DN` toggle buttons, and an active dot when any track effect is on. A slider drag is one undo gesture; the release sends the complete EQ and both switch values.
 - **The Mixer tab (0.35.0) is a one-off dense console pattern.** Channel strips use full-height vertical `NamedSlider` faders with a dB ruler, compact pan sliders with L/C/R value text, `M`/`S` toggle buttons, and paired L/R post-fader peak bars. The bars show the active-sequence track bus peak, not a per-clip count: `--chart-2` below -12 dBFS, `--chart-4` from -12 to -3, and `--destructive` above -3. Bars are `aria-hidden`; the L/R text readout is the accessible value. The fixed master strip shares the store volume. Pan-unavailable notes use the muted text token. Do not promote this layout to a reusable primitive without a second dense-panel consumer.
 - **Status bar.** The left side shows the project name, resolution and fps, and the compact timeline
   duration. The right side shows the multi-selection count or the single-clip range

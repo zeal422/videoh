@@ -11,6 +11,7 @@ import {
   installProject,
   openBundleFile,
   prepareProjectBundle,
+  setDirtyConfirmHandler,
 } from '../project-io'
 import { createFakeOpfs, FakeLockManager, type FakeOpfs } from './mocks/opfs'
 import { createClip, createDoc } from '../factories'
@@ -33,12 +34,14 @@ import {
   hasPendingInstall,
   initAutosave,
   initAutosaveCoordination,
+  isAutosaveOwner,
   markInstallPending,
   queueAutosaveRetry,
   queuePendingInstallRetry,
   resetAutosaveCoordinationForTests,
   readAutosave,
   rotateTabIdForTests,
+  writeAutosaveCooperatively,
 } from '../persistence'
 import {
   clearInstalledRegistry,
@@ -742,6 +745,84 @@ describe('bundle export picker (0.28.0)', () => {
 })
 
 describe('bundle import (0.28.0)', () => {
+  it('cancels when the editor remounts during the dirty confirmation', async () => {
+    const asset = await videoAsset()
+    const file = await bundleFile(bundleDoc([asset]))
+    useEditorStore.setState({ dirty: true })
+    let resolveConfirm!: (ok: boolean) => void
+    setDirtyConfirmHandler(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve
+        }),
+    )
+    const before = useEditorStore.getState().doc.project.id
+    try {
+      const pending = openBundleFile(file)
+      await vi.waitFor(() => expect(typeof resolveConfirm).toBe('function'))
+      // A remount advances the coordination generation but not the project
+      // generation. The import from the old mount must not install.
+      resetAutosaveCoordinationForTests()
+      resolveConfirm(true)
+      await expect(pending).resolves.toMatchObject({ status: 'cancelled' })
+      expect(useEditorStore.getState().doc.project.id).toBe(before)
+    } finally {
+      setDirtyConfirmHandler(null)
+      useEditorStore.setState({ dirty: false })
+    }
+  })
+
+  it('restores this tab autosave ownership when the revision confirmation is declined', async () => {
+    const asset = await videoAsset()
+    const file = await bundleFile(bundleDoc([asset]))
+    expect((await claimAutosaveOwnership()).ok).toBe(true)
+    expect(isAutosaveOwner()).toBe(true)
+    useEditorStore.setState({ dirty: true })
+    let confirmations = 0
+    setDirtyConfirmHandler(() => {
+      confirmations += 1
+      return Promise.resolve(confirmations === 1)
+    })
+    let release!: () => void
+    probeState.hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    try {
+      const pending = openBundleFile(file)
+      await vi.waitFor(() => expect(probeState.calls).toBe(1))
+      // The doc moves while the import is still probing, so the pre-install
+      // recheck asks a second time. Decline that one.
+      const live = useEditorStore.getState()
+      useEditorStore.setState({
+        doc: { ...live.doc, project: { ...live.doc.project, name: 'Edited during import' } },
+        dirty: true,
+        docRevision: live.docRevision + 1,
+      })
+      release()
+      await expect(pending).resolves.toMatchObject({ status: 'cancelled' })
+      expect(confirmations).toBe(2)
+      // The declined import released its claim; the live project must still
+      // own the shared slot instead of leaving the tab uncoordinated.
+      expect(isAutosaveOwner()).toBe(true)
+      // Ownership must be usable: a coordinated save writes the live project,
+      // not the cancelled bundle.
+      const liveDoc = useEditorStore.getState().doc
+      const result = await writeAutosaveCooperatively(
+        JSON.stringify(serializeDoc(liveDoc)),
+        undefined,
+        liveDoc.project.id,
+        liveDoc.project.id,
+        liveDoc,
+      )
+      expect(result).toBe('saved')
+      expect(parseSerializedDoc(readAutosave()!).doc.project.name).toBe('Edited during import')
+    } finally {
+      setDirtyConfirmHandler(null)
+      probeState.hold = null
+      useEditorStore.setState({ dirty: false })
+    }
+  })
+
   it('round-trips media and a font, installs once, and writes a claim and the slot', async () => {
     const font = await fontFont()
     expect(await ensureProjectMedia(PROJECT)).toBe('ready')
@@ -1754,6 +1835,9 @@ describe('bundle import persistence lifetime (0.31.0)', () => {
       const outcome = await opening
       expect(outcome.status).toBe('opened')
       expect(readAutosave()).toBeNull()
+      // Flush the install-time history/recent writes (they are plain timers,
+      // not autosave coordination) before asserting no timer remains.
+      await vi.advanceTimersByTimeAsync(0)
       // No timer was armed into the disposed coordination generation.
       expect(vi.getTimerCount()).toBe(0)
       await vi.advanceTimersByTimeAsync(9_100)
@@ -2114,6 +2198,9 @@ describe('bundle import persistence lifetime (0.31.0)', () => {
       expect(outcome.status).toBe('opened')
       expect(pendingFor(PROJECT)?.installId).toBeTruthy()
       failSlot = false
+      // Flush the deferred install baseline/recent writes so they do not count
+      // against the autosave retry budget below.
+      await vi.advanceTimersByTimeAsync(0)
       // The live payload never reaches the write: every pass fails while
       // preparing it, and that failure consumes the pass's one attempt.
       const serializationsBeforeRetries = serializeState.calls

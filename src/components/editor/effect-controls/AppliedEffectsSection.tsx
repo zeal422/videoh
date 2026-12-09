@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { ChevronDown, Diamond, Pipette, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ChevronDown, Diamond, Pipette, Plus, RotateCcw, Star, Trash2 } from 'lucide-react'
 
 import { NamedSlider } from '@/components/editor/NamedSlider'
 import { Button } from '@/components/ui/button'
@@ -30,6 +30,18 @@ import { Switch } from '@/components/ui/switch'
 import { toast } from '@/hooks/use-toast'
 
 import { EditorCommandError } from '@/lib/editor/commands'
+import {
+  comparePresetUpdatedAtDesc,
+  presetFromClip,
+  resolvePresetMattes,
+  type EffectPreset,
+} from '@/lib/editor/effect-presets'
+import {
+  deleteEffectPreset,
+  listEffectPresets,
+  saveEffectPreset,
+  updateEffectPreset,
+} from '@/lib/editor/effect-preset-store'
 
 import { CHROMA_BOUNDS, EFFECT_KEYFRAME_BOUNDS, effectKeyframeValue } from '@/lib/editor/effects'
 import type { EffectType } from '@/lib/editor/effects'
@@ -55,12 +67,15 @@ function showError(error: unknown) {
 }
 
 /** Refusals surface as toasts; anything else is a bug and rethrows. */
-function tryApply(fn: () => void) {
+function tryApply(fn: () => boolean | void): boolean {
   try {
-    fn()
+    return fn() !== false
   } catch (error) {
-    if (error instanceof EditorCommandError) showError(error)
-    else throw error
+    if (error instanceof EditorCommandError) {
+      showError(error)
+      return false
+    }
+    throw error
   }
 }
 
@@ -156,6 +171,7 @@ export function AppliedEffectsSection({ clip }: { clip: Clip }) {
       {entries.map((entry) => (
         <EffectCard key={entry.id} clip={clip} entry={entry} playheadLocal={local} />
       ))}
+      <EffectPresetSection clip={clip} />
     </div>
   )
 }
@@ -688,5 +704,424 @@ function MatteParams({
         />
       </div>
     </>
+  )
+}
+
+/**
+ * Global effect presets (0.37.0): save the selected clip's stack, then apply it
+ * to another clip or sequence. A track matte resolves by original id, then the
+ * saved relative offset, with a per-matte override. Applying merges by effect
+ * type: matching types are replaced, new types are appended.
+ */
+function EffectPresetSection({ clip }: { clip: Clip }) {
+  const doc = useEditorStore((s) => s.doc)
+  const apply = useEditorStore((s) => s.apply)
+  const [presets, setPresets] = useState<EffectPreset[]>([])
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const [name, setName] = useState('')
+  const [renaming, setRenaming] = useState<string | null>(null)
+  const [renameValue, setRenameValue] = useState('')
+  const renameDraft = useRef('')
+  const renameSession = useRef(0)
+  const [applying, setApplying] = useState<{
+    preset: EffectPreset
+    trackIds: Record<string, string>
+  } | null>(null)
+  const [favoritePending, setFavoritePending] = useState<ReadonlySet<string>>(() => new Set())
+  const favoritePendingRef = useRef(new Set<string>())
+
+  const refresh = async () => {
+    try {
+      setPresets(await listEffectPresets())
+      setLoadFailed(false)
+    } catch (error) {
+      setLoadFailed(true)
+      toast({
+        title: 'Could not read effect presets',
+        description: error instanceof Error ? error.message : String(error),
+        variant: 'destructive',
+      })
+    }
+  }
+
+  useEffect(() => {
+    // The async load sets state after its await; the lint rule is conservative.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void refresh()
+    // Load once per mounted inspector section; the store is the source after.
+  }, [])
+
+  const save = async () => {
+    // Radix/React state lags a double click by one render; the ref closes the
+    // same-tick window so one draft is never written twice.
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    const owner = findClip(doc, clip.id)
+    const submitted = name
+    try {
+      const preset = presetFromClip(doc, clip, owner?.sequenceId, name.trim() || 'Effect preset')
+      await saveEffectPreset(preset)
+      // A draft typed while the write was in flight is newer than the saved
+      // name; only clear the field when it still holds the submitted text.
+      setName((current) => (current === submitted ? '' : current))
+      await refresh()
+      toast({ title: 'Preset saved' })
+    } catch (error) {
+      toast({
+        title: 'Could not save the preset',
+        description: error instanceof Error ? error.message : String(error),
+        variant: 'destructive',
+      })
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+
+  const toggleFavorite = async (preset: EffectPreset) => {
+    // Two clicks before the first write refreshes the list would both read the
+    // same stale favorite and send the same value twice. Hold the button until
+    // this write settles; the ref guards the same-tick path state cannot.
+    if (favoritePendingRef.current.has(preset.id)) return
+    favoritePendingRef.current.add(preset.id)
+    setFavoritePending(new Set(favoritePendingRef.current))
+    const nextFavorite = !preset.favorite
+    try {
+      await updateEffectPreset(preset.id, { favorite: nextFavorite })
+      // Publish the confirmed value before the refresh. A failed list read
+      // must not leave the row showing the old favorite state.
+      setPresets((current) =>
+        current.map((candidate) =>
+          candidate.id === preset.id ? { ...candidate, favorite: nextFavorite } : candidate,
+        ),
+      )
+      await refresh()
+    } catch (error) {
+      toast({
+        title: 'Could not update the preset',
+        description: error instanceof Error ? error.message : String(error),
+        variant: 'destructive',
+      })
+    } finally {
+      favoritePendingRef.current.delete(preset.id)
+      setFavoritePending(new Set(favoritePendingRef.current))
+    }
+  }
+
+  const commitRename = async (preset: EffectPreset) => {
+    const submitted = renameDraft.current
+    const session = renameSession.current
+    try {
+      await updateEffectPreset(preset.id, { name: submitted })
+      // Publish the confirmed, trimmed name before the list read. A failed
+      // refresh must not leave the row showing the old name.
+      setPresets((current) =>
+        current.map((candidate) =>
+          candidate.id === preset.id ? { ...candidate, name: submitted.trim() } : candidate,
+        ),
+      )
+      // Only close the editor this submission owns. A later Rename click on
+      // the same preset starts a new session even when its draft text matches.
+      setRenaming((current) =>
+        current === preset.id &&
+        renameSession.current === session &&
+        renameDraft.current === submitted
+          ? null
+          : current,
+      )
+      await refresh()
+    } catch (error) {
+      toast({
+        title: 'Could not rename the preset',
+        description: error instanceof Error ? error.message : String(error),
+        variant: 'destructive',
+      })
+    }
+  }
+
+  const remove = async (preset: EffectPreset) => {
+    try {
+      await deleteEffectPreset(preset.id)
+      // The delete is committed; remove the row and close its chooser even if
+      // the follow-up list read fails. A failed delete keeps both.
+      setPresets((current) => current.filter((candidate) => candidate.id !== preset.id))
+      setApplying((current) => (current?.preset.id === preset.id ? null : current))
+      await refresh()
+    } catch (error) {
+      toast({
+        title: 'Could not delete the preset',
+        description: error instanceof Error ? error.message : String(error),
+        variant: 'destructive',
+      })
+    }
+  }
+
+  const beginApply = (preset: EffectPreset) => {
+    // Check the adjustment-layer allowlist before resolving mattes: an
+    // unsupported effect should name that refusal, not send the user looking
+    // for a source track the preset can never use here.
+    if (clip.adjustment === true) {
+      const unsupported = preset.entries.find(
+        (entry) => entry.type !== 'crop' && entry.type !== 'chromaKey',
+      )
+      if (unsupported) {
+        toast({
+          title: 'Preset cannot apply to an adjustment layer',
+          description: `Adjustment layers only support crop and chroma key; this preset contains ${EFFECT_LABELS[unsupported.type]}.`,
+          variant: 'destructive',
+        })
+        return
+      }
+    }
+    const resolutions = resolvePresetMattes(doc, clip, preset)
+    const trackIds: Record<string, string> = Object.create(null)
+    for (const resolution of resolutions) {
+      const chosen = resolution.defaultTrackId ?? resolution.candidates[0]?.id
+      if (!chosen) {
+        toast({
+          title: 'No matte source track',
+          description: 'Add a video or text track above this clip, then apply the preset.',
+          variant: 'destructive',
+        })
+        return
+      }
+      trackIds[resolution.entryId] = chosen
+    }
+    setApplying({ preset, trackIds })
+  }
+
+  const applyPreset = () => {
+    if (!applying) return
+    // The doc can change while the chooser is open. Never install a track the
+    // preset no longer finds above the clip; ask for a new choice instead.
+    if (!matteSelectionsValid) {
+      toast({
+        title: 'Choose a matte source track',
+        description: noMatteCandidates
+          ? 'No video or text track is above this clip. Move a track above it, then choose again.'
+          : 'A chosen track is no longer above this clip. Choose an eligible track.',
+        variant: 'destructive',
+      })
+      return
+    }
+    const landed = tryApply(() =>
+      apply({
+        type: 'applyEffectPreset',
+        clipId: clip.id,
+        entries: applying.preset.entries,
+        matteTrackIds: applying.trackIds,
+      }),
+    )
+    if (!landed) return
+    setApplying(null)
+    toast({ title: 'Preset applied' })
+  }
+
+  const sorted = [...presets].sort((a, b) => {
+    if (a.favorite !== b.favorite) return a.favorite ? -1 : 1
+    return comparePresetUpdatedAtDesc(a, b)
+  })
+  const matteResolutions = applying ? resolvePresetMattes(doc, clip, applying.preset) : []
+  // Preserve an explicit selection while its track is still eligible, but a
+  // track deleted or moved below the clip must be chosen again before apply.
+  const matteSelectionsValid =
+    applying === null ||
+    matteResolutions.every((resolution) => {
+      const chosen = applying.trackIds[resolution.entryId]
+      return chosen !== undefined && resolution.candidates.some((track) => track.id === chosen)
+    })
+  const noMatteCandidates = matteResolutions.some(
+    (resolution) => resolution.candidates.length === 0,
+  )
+
+  return (
+    <div className="mt-2 border-t border-border pt-2" data-testid="effect-presets">
+      <div className="mb-1 flex items-center justify-between">
+        <span className="text-xs font-medium">Presets</span>
+        <span className="text-muted-foreground text-[10px]">{presets.length}</span>
+      </div>
+      <p className="text-muted-foreground mb-1 text-[10px]">
+        Applying replaces every existing effect whose type is in the preset; new types are appended.
+      </p>
+      <div className="mb-1 flex items-center gap-1">
+        <Input
+          value={name}
+          placeholder="Preset name"
+          aria-label="Preset name"
+          className="h-6 px-1.5 text-xs"
+          onChange={(event) => setName(event.target.value)}
+        />
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-6 shrink-0 px-2 text-[10px]"
+          data-testid="effect-preset-save"
+          disabled={saving}
+          onClick={() => void save()}
+        >
+          Save
+        </Button>
+      </div>
+      {sorted.length === 0 ? (
+        loadFailed ? (
+          <div className="space-y-1" data-testid="effect-preset-load-error">
+            <p className="text-destructive text-[10px]">Presets could not be read.</p>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-5 px-1 text-[10px]"
+              data-testid="effect-preset-retry"
+              onClick={() => void refresh()}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : (
+          <p className="text-muted-foreground text-[10px]">No presets yet.</p>
+        )
+      ) : (
+        <ul className="space-y-1" data-testid="effect-preset-list">
+          {sorted.map((preset) => (
+            <li key={preset.id} className="rounded border border-border px-1.5 py-1">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label={`${preset.favorite ? 'Unfavorite' : 'Favorite'} ${preset.name}`}
+                  aria-pressed={preset.favorite}
+                  aria-busy={favoritePending.has(preset.id)}
+                  disabled={favoritePending.has(preset.id)}
+                  className={preset.favorite ? 'text-chart-4' : 'text-muted-foreground'}
+                  onClick={() => void toggleFavorite(preset)}
+                >
+                  <Star className="size-3" fill={preset.favorite ? 'currentColor' : 'none'} />
+                </button>
+                {renaming === preset.id ? (
+                  <>
+                    <Input
+                      value={renameValue}
+                      aria-label="Rename preset"
+                      className="h-5 px-1 text-[10px]"
+                      onChange={(event) => {
+                        setRenameValue(event.target.value)
+                        renameDraft.current = event.target.value
+                      }}
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-5 px-1 text-[10px]"
+                      onClick={() => void commitRename(preset)}
+                    >
+                      OK
+                    </Button>
+                  </>
+                ) : (
+                  <span className="min-w-0 flex-1 truncate text-[11px]">{preset.name}</span>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-5 px-1 text-[10px]"
+                  data-testid={`effect-preset-apply-${preset.id}`}
+                  onClick={() => beginApply(preset)}
+                >
+                  Apply
+                </Button>
+                <button
+                  type="button"
+                  aria-label={`Rename ${preset.name}`}
+                  className="text-muted-foreground hover:text-foreground text-[10px] underline"
+                  onClick={() => {
+                    renameSession.current += 1
+                    setRenaming(preset.id)
+                    setRenameValue(preset.name)
+                    renameDraft.current = preset.name
+                  }}
+                >
+                  Rename
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete ${preset.name}`}
+                  className="text-muted-foreground hover:text-destructive text-[10px] underline"
+                  onClick={() => void remove(preset)}
+                >
+                  Delete
+                </button>
+              </div>
+              {applying?.preset.id === preset.id ? (
+                <div className="mt-1 space-y-1" data-testid="effect-preset-mattes">
+                  {matteResolutions.map((resolution, index) => {
+                    const source = applying.preset.matteSources[resolution.entryId]
+                    const sourceHint =
+                      source?.name?.trim() || (source ? `offset ${source.offset}` : 'saved source')
+                    const matteLabel = `Matte ${index + 1}`
+                    return (
+                      <div key={resolution.entryId} className="flex items-center gap-1">
+                        <span
+                          className="text-muted-foreground w-28 shrink-0 truncate text-[10px]"
+                          title={sourceHint}
+                        >
+                          {matteLabel} {sourceHint}
+                        </span>
+                        <Select
+                          value={applying.trackIds[resolution.entryId] ?? ''}
+                          onValueChange={(value) =>
+                            setApplying((current) =>
+                              current
+                                ? {
+                                    ...current,
+                                    trackIds: {
+                                      ...current.trackIds,
+                                      [resolution.entryId]: value,
+                                    },
+                                  }
+                                : current,
+                            )
+                          }
+                        >
+                          <SelectTrigger
+                            aria-label={`${matteLabel} source track, ${sourceHint}`}
+                            className="h-6 text-[10px]"
+                          >
+                            <SelectValue placeholder="Choose a track" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {resolution.candidates.map((track) => (
+                              <SelectItem key={track.id} value={track.id}>
+                                {track.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )
+                  })}
+                  {!matteSelectionsValid ? (
+                    <p className="text-destructive text-[10px]" role="alert">
+                      {noMatteCandidates
+                        ? 'No video or text track is above this clip.'
+                        : 'A chosen track is no longer above this clip.'}
+                    </p>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    className="h-6 px-2 text-[10px]"
+                    data-testid="effect-preset-confirm"
+                    disabled={!matteSelectionsValid}
+                    onClick={applyPreset}
+                  >
+                    Apply preset
+                  </Button>
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }

@@ -5,16 +5,26 @@ import { activeSequenceDuration, createDoc } from '@/lib/editor/factories'
 import {
   commandsToFreezeFrame,
   planFreezeFrame,
+  planStillFrame,
+  stillFrameFileName,
   type FreezeRefusalReason,
 } from '@/lib/editor/freeze-plan'
 import { renderFreezeFrame } from '@/lib/editor/media/freeze-frame'
+import { downloadBlob } from '@/lib/editor/export/mp4'
 import { storeMediaAsset } from '@/lib/editor/media/persist'
 import { PPS_MAX, PPS_MIN, TRACK_HEADER_WIDTH } from '@/lib/editor/constants'
 import {
+  bumpProjectGeneration,
+  confirmDirtyInstall,
+  confirmInstallRevision,
+  currentDocRevision,
   currentProjectToken,
+  discardProjectLock,
   downloadProjectJSON,
+  ensureProjectLock,
   importMediaFiles,
   installProject,
+  isCurrentProjectLoad,
   isProjectTokenCurrent,
   openBundleFromPicker,
   openProjectFromPicker,
@@ -44,6 +54,12 @@ function reportAsyncFailure(title: string, error: unknown): void {
 const FREEZE_REFUSAL: Record<FreezeRefusalReason, string> = {
   empty: 'Nothing visible sits under the playhead.',
   offline: 'A visible clip has no media online. Relink it, then freeze the frame.',
+  'no-sequence': 'The active sequence is unavailable.',
+}
+
+const STILL_REFUSAL: Record<FreezeRefusalReason, string> = {
+  empty: 'The playhead is not a valid time.',
+  offline: 'A visible clip has no media online. Relink it, then export the frame.',
   'no-sequence': 'The active sequence is unavailable.',
 }
 
@@ -129,6 +145,49 @@ export async function freezeFrameAtPlayhead(): Promise<void> {
   }
 }
 
+/**
+ * Export Still Frame (0.37.0): render the composited frame at the playhead as
+ * the opaque black-backed PNG `renderFreezeFrame` already produces and
+ * download it. The Doc is untouched: no asset, clip, or history entry. An
+ * empty frame exports black, which is why `planStillFrame` allows it.
+ */
+export async function exportStillFrameAtPlayhead(): Promise<void> {
+  const before = useEditorStore.getState()
+  const token = currentProjectToken()
+  const sequencePath = [...before.activeSequencePath]
+  const time = before.playhead
+  const plan = planStillFrame(before.doc, sequencePath, time)
+  if (!plan.ok) {
+    toast({
+      title: 'Export Still Frame is unavailable',
+      description: STILL_REFUSAL[plan.reason],
+      variant: 'destructive',
+    })
+    return
+  }
+
+  const refuse = (description: string) => {
+    toast({ title: 'Export Still Frame failed', description, variant: 'destructive' })
+  }
+  try {
+    const file = await renderFreezeFrame(before.doc, sequencePath, time)
+    // The PNG is labeled with the captured project and sequence. If either
+    // changed while the frame rendered, the label would be wrong.
+    if (!isProjectTokenCurrent(token)) {
+      refuse('The project changed while the frame rendered.')
+      return
+    }
+    const state = useEditorStore.getState()
+    if (state.activeSequencePath.join('/') !== sequencePath.join('/')) {
+      refuse('The active sequence changed while the frame rendered.')
+      return
+    }
+    downloadBlob(file, stillFrameFileName(before.doc.project.name, time))
+  } catch (error) {
+    reportAsyncFailure('Export Still Frame failed', error)
+  }
+}
+
 export interface ActionContextOverrides {
   openExport?: () => void
   openGain?: () => void
@@ -170,8 +229,47 @@ export function createActionContext(overrides: ActionContextOverrides = {}): Act
           .catch((error) => reportAsyncFailure('Save failed', error))
       }),
     newProject: () => {
-      installProject(createDoc())
-      toast({ title: 'New project created' })
+      void (async () => {
+        // New Project owns the editor from the moment it starts. Invalidate an
+        // older open before the first await so it cannot install while this
+        // request waits on the confirmation or the lock.
+        const loadId = bumpProjectGeneration()
+        const revision = currentDocRevision()
+        const token = currentProjectToken()
+        const current = () => isProjectTokenCurrent(token) && isCurrentProjectLoad(loadId)
+        if (!(await confirmDirtyInstall('New Project'))) return
+        // A project opened while the confirmation was up owns the editor now.
+        if (!current()) return
+        let acceptedRevision = await confirmInstallRevision('New Project', revision)
+        if (acceptedRevision === null) return
+        if (!current()) return
+        const doc = createDoc()
+        // Hold the incoming project's media lock before replaceDoc, so another
+        // tab's clean cannot slide into the gap between install and acquire.
+        const lock = await ensureProjectLock(doc, { forInstall: true })
+        if (!lock || !current()) {
+          discardProjectLock(lock)
+          return
+        }
+        // The editor is interactive again while the lock is acquired, so an
+        // edit can land after the confirmation. Ask again before replacing it.
+        try {
+          acceptedRevision = await confirmInstallRevision('New Project', acceptedRevision)
+        } catch (error) {
+          discardProjectLock(lock)
+          throw error
+        }
+        if (acceptedRevision === null) {
+          discardProjectLock(lock)
+          return
+        }
+        if (!current() || currentDocRevision() !== acceptedRevision) {
+          discardProjectLock(lock)
+          return
+        }
+        installProject(doc)
+        toast({ title: 'New project created' })
+      })().catch((error) => reportAsyncFailure('New project failed', error))
     },
     openProject: () => {
       void openProjectFromPicker().catch((error) =>
@@ -206,6 +304,9 @@ export function createActionContext(overrides: ActionContextOverrides = {}): Act
     openGain: overrides.openGain ?? (() => undefined),
     freezeFrame: () => {
       void freezeFrameAtPlayhead()
+    },
+    exportStillFrame: () => {
+      void exportStillFrameAtPlayhead()
     },
     editMarker: () => window.dispatchEvent(new CustomEvent(UI_EVENTS.MARKER_EDIT)),
     seek: (time) => playbackRef.current?.seek(time),

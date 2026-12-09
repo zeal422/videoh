@@ -14,7 +14,7 @@ A map of the repository. For behavior read [flows.md](flows.md); for the module-
 │   ├── ort/                 # generated ONNX runtime assets (gitignored, predev/prebuild)
 │   └── robots.txt           # allow all plus the sitemap URL
 ├── e2e/
-│   ├── battery.sh           # scripted UI battery (80 steps) driven by agent-browser
+│   ├── battery.sh           # scripted UI battery (90 steps) driven by agent-browser
 │   ├── fixtures/            # committed battery media, parity project, and provenance
 │   ├── run-battery.sh       # runner: dev server, shard sessions, strict verdict
 │   └── run-battery-pair.sh  # concurrent dev + artifact runner, four shards per leg
@@ -209,12 +209,20 @@ src/lib/editor/
 ├── actions.ts            # multi-command UI actions (add media/text/shape, group ops, ripple delete)
 ├── action-executor.ts    # policy-free dispatch for the menu, toolbar, and keyboard (pure)
 ├── store.ts              # zustand store: doc, history, transients, selection, playhead, zoom
-├── serialization.ts      # .veproj.json v13 (v1 to v12 still load): serialize / parse / hydrate, folders, favorites, fonts, shapes, stretch, media content hash
+├── serialization.ts      # .veproj.json v14 (v1 to v13 still load): serialize / parse / hydrate, folders, favorites, fonts, shapes, stretch, media content hash
 ├── persistence.ts        # debounced localStorage autosave; readValidAutosave returns a typed PendingRestore
 ├── workspace.ts          # panel + keyframe-graph layout state and the persisted library tab (pure)
 ├── workspace-store.ts    # zustand wrapper over workspace.ts (layout, library tab, graph heights)
 ├── theme.ts              # appearance palette ids/labels + preference read/write (pure)
 ├── menus.ts              # menu bar model (pure)
+├── history-labels.ts     # exhaustive command-batch undo labels (pure)
+├── shortcuts.ts          # keyboard registry, combo normalization, conflicts (pure)
+├── retention.ts          # snapshot/recent count+byte retention and dedupe keys (pure)
+├── effect-presets.ts     # portable effect preset schema, parser, matte mapping (pure)
+├── shortcut-store.ts     # zustand shortcut overrides + localStorage
+├── autosave-history-store.ts # browser-bound IndexedDB snapshot ring
+├── recent-projects-store.ts  # browser-bound IndexedDB recent list
+├── effect-preset-store.ts    # browser-bound IndexedDB preset library
 ├── project-io.ts         # save claim, open/rehydrate, import-media, bundle export/import, and the one install path; holds the project lock
 ├── project-bundle.ts     # bundle manifest, path rules, limits, entry planning, and media/font matching (pure)
 ├── bundle-zip.ts         # dependency-free store-only ZIP writer/reader with CRC-32 and hostile-archive checks
@@ -269,7 +277,7 @@ src/lib/editor/
 │   ├── offline.ts        # pure frame/audio export plan + gain/crossfade schedules (Node-testable)
 │   ├── options.ts        # pure container matrix, output bounds/bitrate, contain fit (Node-testable)
 │   └── mp4.ts            # WebCodecs export pipeline: MP4/MOV/MKV/WAV/MP3/M4A + downloadBlob
-└── __tests__/            # 156 test files (4692 tests) in `src/lib/editor/__tests__/`: see testing.md
+└── __tests__/            # 168 test files (4978 tests) in `src/lib/editor/__tests__/`: see testing.md
     └── mocks/
         └── browser-mocks.ts   # FakeAudioContext / media elements / canvas / presented-frame queue
 ```

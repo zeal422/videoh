@@ -398,6 +398,98 @@ describe('rehydrateMedia', () => {
     }
   })
 
+  it('refuses a clean when the project changes during the final reference read', async () => {
+    const fake = createFakeOpfs()
+    const locks = new FakeLockManager()
+    stubStore(fake, locks)
+    const project = 'proj_clean_late'
+    const hash = await hashOf()
+    await ensureProjectMedia(project)
+    await writeMediaFile(project, hash, sourceFile())
+    const lock = await ProjectLock.acquire(project)
+    let current = true
+    let calls = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let secondStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      secondStarted = resolve
+    })
+    try {
+      const pending = cleanUnusedMedia({
+        projectId: project,
+        lock,
+        cleanBlocked: false,
+        referenced: async () => {
+          calls += 1
+          if (calls === 2) {
+            secondStarted()
+            await gate
+          }
+          return new Set<string>()
+        },
+        isProjectCurrent: () => current,
+      })
+      await started
+      // The preview passed, then another project was installed while the
+      // final reference read was pending.
+      current = false
+      release()
+      expect(await pending).toEqual({ status: 'changed' })
+      expect(await readMediaFile(project, hash)).not.toBeNull()
+    } finally {
+      lock.dispose()
+    }
+  })
+
+  it('refuses a clean whose install becomes pending during the final reference read', async () => {
+    const fake = createFakeOpfs()
+    const locks = new FakeLockManager()
+    stubStore(fake, locks)
+    const project = 'proj_clean_pending_late'
+    const hash = await hashOf()
+    await ensureProjectMedia(project)
+    await writeMediaFile(project, hash, sourceFile())
+    const lock = await ProjectLock.acquire(project)
+    let pending = false
+    let calls = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let secondStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      secondStarted = resolve
+    })
+    try {
+      const outcome = cleanUnusedMedia({
+        projectId: project,
+        lock,
+        cleanBlocked: false,
+        referenced: async () => {
+          calls += 1
+          if (calls === 2) {
+            secondStarted()
+            await gate
+          }
+          return new Set<string>()
+        },
+        pendingInstall: () => pending,
+      })
+      await started
+      // The preview passed, then an install record appeared while the final
+      // reference read was pending.
+      pending = true
+      release()
+      expect(await outcome).toEqual({ status: 'pending' })
+      expect(await readMediaFile(project, hash)).not.toBeNull()
+    } finally {
+      lock.dispose()
+    }
+  })
+
   it('waits for an in-flight media write before clearing', async () => {
     const fake = createFakeOpfs()
     const locks = new FakeLockManager()

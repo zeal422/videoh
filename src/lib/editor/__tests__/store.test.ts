@@ -46,6 +46,10 @@ beforeEach(() => {
     doc: createDoc(),
     past: [],
     future: [],
+    pastLabels: [],
+    futureLabels: [],
+    dirty: false,
+    docRevision: 0,
     selections: [],
     selection: null,
     selectedMarker: null,
@@ -618,7 +622,7 @@ describe('transient gestures', () => {
 })
 
 describe('replaceDoc', () => {
-  it('swaps the doc as one undoable step and resets the playhead', () => {
+  it('installs the doc, clears history, and undo cannot cross the install', () => {
     addTestClip()
     useEditorStore.getState().setPlayhead(2.5)
     const fresh = createDoc()
@@ -632,8 +636,15 @@ describe('replaceDoc', () => {
     useEditorStore.getState().replaceDoc(fresh)
     expect(useEditorStore.getState().doc.media[0].name).toBe('x.mp3')
     expect(useEditorStore.getState().playhead).toBe(0)
+    expect(useEditorStore.getState().past).toHaveLength(0)
+    expect(useEditorStore.getState().future).toHaveLength(0)
+    expect(useEditorStore.getState().pastLabels).toHaveLength(0)
+    expect(useEditorStore.getState().dirty).toBe(false)
+    // The old test expected undo to restore the previous project. Installing
+    // now resets history instead, so undo is a no-op across the boundary.
     useEditorStore.getState().undo()
-    expect(useEditorStore.getState().doc.project.name).toBe('Untitled Project')
+    expect(useEditorStore.getState().doc.media[0]?.name).toBe('x.mp3')
+    expect(useEditorStore.getState().past).toHaveLength(0)
   })
 
   it('ends a live transient, so a gesture cleanup cannot revert the installed doc', () => {
@@ -646,6 +657,97 @@ describe('replaceDoc', () => {
 
     useEditorStore.getState().replaceDoc(createDoc())
     expect(isTransientActive()).toBe(false)
+  })
+})
+
+describe('history labels, dirty, and jump (0.37.0)', () => {
+  const firstClip = () =>
+    useEditorStore
+      .getState()
+      .doc.project.tracks.flatMap((track) => track.clips)
+      .find((clip) => clip.mediaId !== undefined)!
+
+  it('pushes one label per committed batch and clears future labels', () => {
+    addTestClip()
+    expect(useEditorStore.getState().pastLabels).toEqual(['Add media (2)'])
+    const clip = firstClip()
+    useEditorStore.getState().apply({ type: 'setClipGain', clipId: clip.id, gain: 0.5 })
+    expect(useEditorStore.getState().pastLabels).toEqual(['Add media (2)', 'Adjust clip gain'])
+    useEditorStore.getState().undo()
+    expect(useEditorStore.getState().futureLabels).toEqual(['Adjust clip gain'])
+    useEditorStore.getState().redo()
+    expect(useEditorStore.getState().futureLabels).toEqual([])
+  })
+
+  it('a refused apply pushes neither a doc snapshot nor a label', () => {
+    addTestClip()
+    const clip = firstClip()
+    const track = useEditorStore
+      .getState()
+      .doc.project.tracks.find((candidate) => candidate.clips.includes(clip))!
+    useEditorStore.getState().apply({ type: 'setTrackLocked', trackId: track.id, locked: true })
+    const before = useEditorStore.getState()
+    const past = before.past.length
+    const labels = before.pastLabels.length
+    const revision = before.docRevision
+    expect(useEditorStore.getState().apply({ type: 'deleteClip', clipId: clip.id })).toBe(false)
+    const after = useEditorStore.getState()
+    expect(after.past).toHaveLength(past)
+    expect(after.pastLabels).toHaveLength(labels)
+    expect(after.docRevision).toBe(revision)
+    expect(after.doc).toBe(before.doc)
+  })
+
+  it('a transient gesture commits under its label and one history entry', () => {
+    addTestClip()
+    const clip = firstClip()
+    const store = useEditorStore.getState()
+    const past = store.past.length
+    expect(store.beginTransient(undefined, 'Move clip')).not.toBeNull()
+    store.applyTransient({ type: 'setClipGain', clipId: clip.id, gain: 0.25 })
+    store.applyTransient({ type: 'setClipGain', clipId: clip.id, gain: 0.75 })
+    useEditorStore.getState().commitTransient()
+    const after = useEditorStore.getState()
+    expect(after.past).toHaveLength(past + 1)
+    expect(after.pastLabels[after.pastLabels.length - 1]).toBe('Move clip')
+  })
+
+  it('jumpToHistory moves docs and labels between past and future', () => {
+    addTestClip()
+    const clip = firstClip()
+    useEditorStore.getState().apply({ type: 'setClipGain', clipId: clip.id, gain: 0.5 })
+    useEditorStore.getState().apply({ type: 'setClipGain', clipId: clip.id, gain: 0.2 })
+    expect(useEditorStore.getState().past).toHaveLength(3)
+    useEditorStore.getState().jumpToHistory(1)
+    const jumped = useEditorStore.getState()
+    expect(jumped.past).toHaveLength(1)
+    expect(jumped.future).toHaveLength(2)
+    expect(jumped.dirty).toBe(true)
+    expect(jumped.doc.project.tracks.flatMap((track) => track.clips)).toHaveLength(1)
+    useEditorStore.getState().jumpToHistory(3)
+    expect(useEditorStore.getState().past).toHaveLength(3)
+    expect(useEditorStore.getState().future).toHaveLength(0)
+  })
+
+  it('markSaved clears dirty only when the captured revision is still live', () => {
+    addTestClip()
+    const clip = firstClip()
+    const firstRevision = useEditorStore.getState().docRevision
+    useEditorStore.getState().apply({ type: 'setClipGain', clipId: clip.id, gain: 0.5 })
+    useEditorStore.getState().markSaved(firstRevision)
+    expect(useEditorStore.getState().dirty).toBe(true)
+    useEditorStore.getState().markSaved(useEditorStore.getState().docRevision)
+    expect(useEditorStore.getState().dirty).toBe(false)
+  })
+
+  it('changing the doc marks dirty and replaceDoc resets labels and dirty', () => {
+    expect(useEditorStore.getState().dirty).toBe(false)
+    addTestClip()
+    expect(useEditorStore.getState().dirty).toBe(true)
+    useEditorStore.getState().replaceDoc(createDoc())
+    expect(useEditorStore.getState().dirty).toBe(false)
+    expect(useEditorStore.getState().pastLabels).toEqual([])
+    expect(useEditorStore.getState().futureLabels).toEqual([])
   })
 })
 
@@ -1808,5 +1910,31 @@ describe('master volume session state (0.35.0)', () => {
     expect(useEditorStore.getState().masterVolume).toBe(0.25)
     store.replaceDoc(createDoc())
     expect(useEditorStore.getState().masterVolume).toBe(0.25)
+  })
+})
+
+describe('history branch guards (0.37.0)', () => {
+  it('transient base helpers no-op outside a gesture and apply inside one', () => {
+    const store = useEditorStore.getState()
+    expect(() =>
+      store.applyTransientFromBase({ type: 'setProjectSettings', patch: { name: 'x' } }),
+    ).not.toThrow()
+    expect(() =>
+      store.applyTransientBatchFromBase([{ type: 'setProjectSettings', patch: { name: 'x' } }]),
+    ).not.toThrow()
+    expect(useEditorStore.getState().doc.project.name).toBe('Untitled Project')
+    expect(store.beginTransient()).not.toBeNull()
+    store.applyTransientFromBase({ type: 'setProjectSettings', patch: { name: 'inside' } })
+    expect(useEditorStore.getState().doc.project.name).toBe('inside')
+    store.cancelTransient()
+  })
+
+  it('jumpToHistory ignores a non-integer and the current position', () => {
+    addTestClip()
+    const before = useEditorStore.getState().doc
+    useEditorStore.getState().jumpToHistory(0.5)
+    useEditorStore.getState().jumpToHistory(1)
+    expect(useEditorStore.getState().doc).toBe(before)
+    expect(useEditorStore.getState().past).toHaveLength(1)
   })
 })

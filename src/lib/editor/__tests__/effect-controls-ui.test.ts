@@ -293,7 +293,7 @@ describe('export dialog (MP4 pipeline)', () => {
     const core = read('src/lib/editor/playback/core.ts')
     const builder = read('src/lib/editor/playback/audio-chain.ts')
     for (const band of ['low', 'mid', 'high']) {
-      const clamped = new RegExp(`clampAudioValue\\(clip\\.eq\\.${band}, EQ_DB_MIN, EQ_DB_MAX\\)`)
+      const clamped = new RegExp(`clampAudioValue\\(eq\\.${band}, EQ_DB_MIN, EQ_DB_MAX\\)`)
       expect(builder).toMatch(clamped)
     }
     expect(core).toMatch(/from '\.\/audio-chain'/)

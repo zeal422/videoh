@@ -325,18 +325,38 @@ describe('media pool layout + dedup wiring', () => {
     const menu = read('src/components/editor/MenuBar.tsx')
     expect(menu).toMatch(/executeAction/)
     const context = read('src/hooks/editor/action-context.ts')
-    const menuInstallAt = context.indexOf('installProject(createDoc())')
+    const menuInstallAt = context.indexOf('installProject(doc)')
     expect(menuInstallAt).toBeGreaterThan(-1)
+    expect(context).toMatch(/ensureProjectLock\(doc, \{ forInstall: true \}\)/)
     expect(context).not.toMatch(/store\.replaceDoc\(createDoc\(\)\)/)
+    // The lock wait leaves the editor interactive, so the dirty revision and
+    // project token are checked again before the install.
+    const lockAt = context.indexOf('ensureProjectLock(doc, { forInstall: true })')
+    const beforeInstall = context.slice(lockAt, menuInstallAt)
+    expect(beforeInstall).toMatch(/confirmInstallRevision\('New Project', acceptedRevision\)/)
+    expect(beforeInstall).toMatch(/current\(\)/)
+    // The captured generation must reject a newer open, and a declined second
+    // confirmation must release the prepared lock before installProject.
+    expect(context).toMatch(
+      /const current = \(\) => isProjectTokenCurrent\(token\) && isCurrentProjectLoad\(loadId\)/,
+    )
+    expect(beforeInstall).toMatch(/acceptedRevision === null\) \{\s*discardProjectLock\(lock\)/)
+    // New Project owns the editor before its first await: bumping the project
+    // generation invalidates an older open that is still waiting.
+    const newProjectAt = context.indexOf('newProject: () =>')
+    const newProjectBumpAt = context.indexOf('bumpProjectGeneration()', newProjectAt)
+    const newProjectConfirmAt = context.indexOf("confirmDirtyInstall('New Project'", newProjectAt)
+    expect(newProjectAt).toBeGreaterThan(-1)
+    expect(newProjectBumpAt).toBeGreaterThan(newProjectAt)
+    expect(newProjectBumpAt).toBeLessThan(newProjectConfirmAt)
 
     const shell = read('src/components/editor/EditorShell.tsx')
     // The restore path rehydrates first, then installs through the one helper.
     expect(shell).toMatch(/restoreAutosaveProject\(/)
     // The initial doc never installs, so the shell announces it directly.
     expect(shell).toMatch(/ensureProjectLock\(useEditorStore\.getState\(\)\.doc\)/)
-    // Undo and redo restore docs without installing: the shell re-syncs the
-    // shared hold whenever the live project identity changes, so cleanup can
-    // never run under the previous project's lock.
+    // Undo and redo restore docs without installing: the shell refreshes its
+    // filmstrip media state whenever the live project identity changes.
     expect(shell).toMatch(/state\.doc\.project\.id !== previous\.doc\.project\.id/)
     expect(shell).not.toMatch(/installProject\(/)
     expect(shell).not.toMatch(/\.replaceDoc\(doc\)/)

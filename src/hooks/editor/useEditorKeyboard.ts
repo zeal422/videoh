@@ -19,52 +19,20 @@ import { useEditorStore } from '@/lib/editor/store'
 import { useCaptionDialogStore } from '@/lib/editor/caption-dialog-store'
 import { UI_EVENTS } from '@/lib/editor/ui-contracts'
 import { isAutomationGestureLive } from './gesture-state'
+import { bindingForCombo, comboFromEvent, isAcceleratedTimelineStep } from '@/lib/editor/shortcuts'
+import { currentShortcutBindings, isShortcutCaptureActive } from '@/lib/editor/shortcut-store'
 
 /**
- * Global keyboard shortcuts (skipped while typing in inputs/textareas).
+ * Global keyboard dispatch (0.37.0 rewrote the fixed table into a registry).
  *
- * The map mirrors Adobe Premiere Pro's DEFAULT keybindings (verified against
- * Adobe's shortcut docs, Jan 2026); app-specific keys that Premiere cannot
- * map 1:1 are marked. One table — the Help > Shortcuts dialog mirrors it:
+ * Every physical combo resolves through `shortcuts.ts` to one binding id; the
+ * switch below owns the context gates (typing, focused buttons, selection
+ * emptiness, source-vs-sequence marks). The registry is remappable, but the
+ * behavior of each id is fixed here. Aliases such as D / Ctrl+Shift+/ and
+ * Ctrl+Z / Ctrl+Shift+Z are part of the binding's combo set.
  *
- * | Key                    | Action                                             |
- * |------------------------|----------------------------------------------------|
- * | V                      | Selection tool                                     |
- * | C                      | Razor tool (click a clip to cut it)                |
- * | B                      | Ripple trim tool (shifts only the same track)      |
- * | Y                      | Slip tool (changes the source window, not the clip)|
- * | P                      | Pen tool (keyframes on the selected clip)          |
- * | Escape                 | Back to the selection tool                         |
- * | Space                  | Play / pause (not on a focused button)             |
- * | J / K / L              | Shuttle stop / stop / play                         |
- * | ← / →                  | Step 1 frame                                       |
- * | Shift+← / Shift+→      | Step 5 frames                                      |
- * | ↑ / ↓                  | Previous / next edit point (cut)                   |
- * | Home / End             | Jump to start / end                                |
- * | S                      | Toggle snapping                                    |
- * | Ctrl+K                 | Add Edit — split selection (or all tracks) at playhead |
- * | Delete / Backspace     | Delete selection (whole link groups)               |
- * | Shift+Delete           | Ripple delete — delete AND close the gap           |
- * | Ctrl+X / Ctrl+C / Ctrl+V | Cut / copy / paste (multi-selection aware)       |
- * | Ctrl+A / Ctrl+Shift+A  | Select all / deselect all                          |
- * | Shift+click            | Add clip (its link group) to the selection         |
- * | Ctrl+click             | Toggle clip (its link group) in the selection      |
- * | Ctrl+L                 | Link selection — or unlink when already linked     |
- * | Ctrl+Shift+/           | Duplicate selection                                |
- * | D                      | Duplicate selection                                |
- * | M                      | Add marker (clip marker when a clip is selected)   |
- * | Shift+M / Ctrl+Shift+M | Go to next / previous marker                       |
- * | I / O                  | Mark source In / Out; sequence In / Out when no source is loaded |
- * | Shift+I / Shift+O      | Always mark the root sequence In / Out              |
- * | , / .                  | Insert / overwrite the marked source at the playhead |
- * | Shift+E                | Mute / unmute the selected clip's audio side (app   |
- * |                        | mapping: Premiere uses Shift+E for clip enable)     |
- * | T                      | Add text clip at playhead (Premiere Type tool)     |
- * | G                      | Audio Gain dialog                                  |
- * | Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y | Undo / redo / redo                         |
- * | Ctrl+S                 | Save project JSON                                  |
- * | + / −                  | Zoom timeline                                      |
- * | \                      | Zoom timeline to fit the whole sequence            |
+ * A remap dialog sets `captureActive`, which suspends this listener before any
+ * dispatch so rebinding Ctrl+Z cannot also undo the project.
  */
 export function useEditorKeyboard(onSave: () => void, enabled = true): void {
   useEffect(() => {
@@ -81,6 +49,8 @@ export function useEditorKeyboard(onSave: () => void, enabled = true): void {
       // their keys, but editor shortcuts must not edit audio or timing behind
       // the overlay while a mix is being transcribed.
       if (useCaptionDialogStore.getState().open) return
+      // The remap dialog's capture listener owns every key while it is open.
+      if (isShortcutCaptureActive()) return
       const target = e.target as HTMLElement | null
       if (
         target &&
@@ -92,20 +62,52 @@ export function useEditorKeyboard(onSave: () => void, enabled = true): void {
         return
       }
 
+      const combo = comboFromEvent(e)
+      if (!combo) return
+      const binding = bindingForCombo(currentShortcutBindings(), combo)
+      if (!binding) return
+
+      // Escape during a live gesture deliberately keeps native behavior (for
+      // example, leaving fullscreen); every other bound chord is ours, so a
+      // remap such as Ctrl+P cannot also open the browser's print dialog.
+      if (binding.id === 'timeline.escape' && combo === 'escape') {
+        if (isAutomationGestureLive()) return
+        e.preventDefault()
+        const live = useEditorStore.getState()
+        live.setActiveTool('select')
+        live.selectMarker(null)
+        return
+      }
+      // Space is the native activation key for a focused control, regardless
+      // of which editor action is bound to Space. Let the control own it.
+      if (
+        (combo === 'space' || combo === 'shift+space') &&
+        target instanceof HTMLElement &&
+        target.closest('button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"]')
+      ) {
+        return
+      }
       const store = useEditorStore.getState()
       const { doc, playhead, selections, selection, selectedMarker } = store
       // Multi-selection source of truth; falls back to the primary id.
       const selectedIds = selections.length > 0 ? selections : selection ? [selection] : []
       const primaryId = selectedIds[0] ?? null
-      const mod = e.ctrlKey || e.metaKey
-      const key = e.key.toLowerCase()
 
-      /** One executor call; returns the outcome so callers can decide preventDefault. */
+      // Cut and Copy keep the browser's native action when there is nothing to
+      // act on, so Ctrl+C still copies selected page text. Every other bound
+      // chord is ours (a remap such as Ctrl+P must not open print), so prevent
+      // the default after the selection is known.
+      if ((binding.id === 'clip.cut' || binding.id === 'clip.copy') && selectedIds.length === 0) {
+        return
+      }
+      e.preventDefault()
+
+      /** One executor call; returns the outcome so callers can toast or branch. */
       const run = (action: ExecutorActionId) => {
         try {
           const outcome = executeAction(action, createActionContext({ saveProject: onSave }))
           if (outcome.commands) {
-            const applied = store.apply(outcome.commands)
+            const applied = store.apply(outcome.commands, outcome.label)
             if (applied && outcome.successToast) toast({ title: outcome.successToast })
           }
           return outcome
@@ -119,261 +121,151 @@ export function useEditorKeyboard(onSave: () => void, enabled = true): void {
         }
       }
 
-      // ————— modifier combos —————
-      if (mod && key === 'z') {
-        e.preventDefault()
-        run(e.shiftKey ? 'edit.redo' : 'edit.undo')
-        return
-      }
-      if (mod && key === 'y') {
-        e.preventDefault()
-        run('edit.redo')
-        return
-      }
-      if (mod && key === 's') {
-        e.preventDefault()
-        run('file.saveProject')
-        return
-      }
-      if (mod && key === 'a') {
-        e.preventDefault()
-        run(e.shiftKey ? 'edit.deselectAll' : 'edit.selectAll')
-        return
-      }
-      if (mod && key === 'x') {
-        if (selectedIds.length > 0) {
-          e.preventDefault()
-          run('clip.cut')
-        }
-        return
-      }
-      if (mod && key === 'c') {
-        if (selectedIds.length > 0) {
-          e.preventDefault()
-          run('clip.copy')
-        }
-        return
-      }
-      if (mod && key === 'v') {
-        e.preventDefault()
-        run('clip.paste')
-        return
-      }
-      if (mod && key === 'k') {
-        // Premiere "Add Edit": split the selection at the playhead — or, with
-        // nothing selected, every clip on every track the playhead crosses.
-        e.preventDefault()
-        run('clip.split')
-        return
-      }
-      if (mod && key === 'l') {
-        // Premiere toggle: linked selection unlinks; ≥2 separate clips link.
-        e.preventDefault()
-        run('keyboard.linkToggle')
-        return
-      }
-      if (mod && e.shiftKey && key === 'm') {
-        // Premiere Ctrl+Shift+M: go to the previous marker.
-        e.preventDefault()
-        run('marker.previous')
-        return
-      }
-      if (!mod && e.shiftKey && key === 'm') {
-        // Premiere Shift+M: go to the next marker.
-        e.preventDefault()
-        run('marker.next')
-        return
-      }
-      if (mod && e.shiftKey && (e.key === '/' || e.key === '?')) {
-        // Premiere "Duplicate" (Ctrl+Shift+/) — same as the D alias below.
-        if (selectedIds.length > 0) {
-          e.preventDefault()
-          run('clip.duplicate')
-        }
-        return
-      }
-
-      // ————— single keys —————
       // A live gesture owns the tool. Switching mid-drag would change the
       // toolbar under a gesture whose closures still run the old tool, and the
-      // 0.15.0 contract says Escape does not cancel a live gesture. The tool
-      // keys wait for pointerup/pointercancel.
-      // A pending automation press (a dot down before the 3px drag threshold,
-      // or an armed Alt-click) owns the tool keys too, even though no transient
-      // has started yet. The envelope marks the gesture on its root.
+      // 0.15.0 contract says Escape does not cancel a live gesture.
       const switchTool = (tool: 'select' | 'razor' | 'ripple' | 'slip' | 'pen') => {
         if (isAutomationGestureLive()) return
         store.setActiveTool(tool)
       }
-      // Ctrl/Meta keys belong to the browser and the modifier combos above.
-      // Without this gate every unmatched combo fell through to the single-key
-      // map: Ctrl+P opened print AND selected the Pen, Ctrl+B ripple-trimmed,
-      // Ctrl+D duplicated. Shift is deliberately NOT gated: the uppercase case
-      // labels below are the Shift+letter shortcuts.
-      if (mod) return
-      switch (e.key) {
-        case 'v':
-        case 'V': {
-          switchTool('select')
-          break
-        }
-        case 'c':
-        case 'C': {
-          // Premiere razor tool: click a clip to cut it (ClipView handles it).
-          switchTool('razor')
-          break
-        }
-        case 'b':
-        case 'B': {
-          // Ripple trim: edge drags trim and shift the SAME track's later
-          // clips. Linked partners on other tracks stay put (0.15.0).
-          switchTool('ripple')
-          break
-        }
-        case 'y':
-        case 'Y': {
-          // Slip: a body drag moves the source window, never the clip.
-          switchTool('slip')
-          break
-        }
-        case 'p':
-        case 'P': {
-          // Pen: add, drag, or remove keyframes on the selected clip's
-          // automation curve (volume on audio, opacity on picture).
-          switchTool('pen')
-          break
-        }
-        case 'Escape': {
-          if (isAutomationGestureLive()) break
-          store.setActiveTool('select')
-          store.selectMarker(null)
-          break
-        }
-        case ' ': {
-          // A focused button owns Space: native activation (the fullscreen
-          // toggle included) must win over playback.
-          if (
-            target instanceof HTMLElement &&
-            target.closest('button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"]')
-          ) {
-            break
-          }
-          e.preventDefault()
-          playbackRef.current?.toggle()
-          break
-        }
-        case 'j':
-        case 'J': {
-          // Shuttle: reverse playback is not supported in the browser engine —
-          // J stops, exactly like K (Premiere's shuttle without reverse).
-          if (store.playing) playbackRef.current?.pause()
-          break
-        }
-        case 'k':
-        case 'K': {
-          if (store.playing) playbackRef.current?.pause()
-          break
-        }
-        case 'l':
-        case 'L': {
-          if (!store.playing) playbackRef.current?.play()
-          break
-        }
-        case 'Delete':
-        case 'Backspace': {
-          // A LIVE selected marker owns the Delete key; clips otherwise. A
-          // stale marker selection is dropped, then the ordinary Shift-aware
-          // clip branch runs, so a dangling selection never eats the key or
-          // turns Shift+Delete into a plain delete.
+
+      switch (binding.id) {
+        case 'edit.undo':
+          run('edit.undo')
+          return
+        case 'edit.redo':
+          run('edit.redo')
+          return
+        case 'file.saveProject':
+          run('file.saveProject')
+          return
+        case 'edit.selectAll':
+          run('edit.selectAll')
+          return
+        case 'edit.deselectAll':
+          run('edit.deselectAll')
+          return
+        case 'clip.cut':
+          run('clip.cut')
+          return
+        case 'clip.copy':
+          run('clip.copy')
+          return
+        case 'clip.paste':
+          run('clip.paste')
+          return
+        case 'clip.split':
+          // Premiere "Add Edit": split the selection at the playhead. With
+          // nothing selected, split every clip on every track the playhead crosses.
+          run('clip.split')
+          return
+        case 'keyboard.linkToggle':
+          // Premiere toggle: linked selection unlinks; ≥2 separate clips link.
+          run('keyboard.linkToggle')
+          return
+        case 'marker.previous':
+          run('marker.previous')
+          return
+        case 'marker.next':
+          run('marker.next')
+          return
+        case 'clip.duplicate':
+          if (selectedIds.length === 0) return
+          run('clip.duplicate')
+          return
+        case 'clip.delete':
+        case 'clip.rippleDelete': {
+          // A LIVE selected marker owns Delete; clips otherwise. A stale marker
+          // selection is dropped, then the ordinary Shift-aware clip branch
+          // runs, so a dangling selection never eats the key.
           if (selectedMarker) {
             if (markerSelectionExists(doc, selectedMarker)) {
-              e.preventDefault()
               run('keyboard.delete')
               return
             }
             store.selectMarker(null)
           }
-          if (selectedIds.length > 0) {
-            e.preventDefault()
-            // Premiere Ripple Delete (Shift) removes AND closes the gap.
-            run(e.shiftKey ? 'clip.rippleDelete' : 'clip.delete')
-          }
-          break
+          if (selectedIds.length === 0) return
+          run(binding.id === 'clip.rippleDelete' ? 'clip.rippleDelete' : 'clip.delete')
+          return
         }
-        case 's':
-        case 'S': {
-          // Premiere: S toggles snapping (split lives on Ctrl+K now).
-          run('view.toggleSnap')
-          break
-        }
-        case 'd':
-        case 'D': {
-          if (selectedIds.length > 0) {
-            e.preventDefault()
-            run('clip.duplicate')
-          }
-          break
-        }
-        case 'm':
-        case 'M': {
-          // Premiere M: add a marker — a clip marker on the primary selected
-          // clip when there is one (clamped into its visible span), otherwise
-          // a sequence marker at the playhead. Shift+M navigates (above).
-          e.preventDefault()
+        case 'marker.add':
           run('marker.add')
-          break
-        }
-        case 'e':
-        case 'E': {
-          // Shift+E mutes: Premiere binds Shift+E to clip enable/disable, the
-          // closest match this app has (its mute only owns the audio side).
-          if (!e.shiftKey) break
-          if (primaryId) {
-            e.preventDefault()
-            run('clip.toggleMute')
-          }
-          break
-        }
-        case 'g':
-        case 'G': {
-          // Premiere: G opens Audio Gain. The dialog lives in the MenuBar —
-          // opened via an app event to keep the hook component-free.
+          return
+        case 'clip.toggleMute':
+          if (!primaryId) return
+          run('clip.toggleMute')
+          return
+        case 'audio.gain':
+          // The dialog lives in the MenuBar; an app event keeps this hook
+          // component-free.
           window.dispatchEvent(new CustomEvent(UI_EVENTS.AUDIO_GAIN))
-          break
-        }
-        case 't':
-        case 'T': {
-          e.preventDefault()
+          return
+        case 'graphics.newText':
           run('graphics.newText')
-          break
-        }
-        case 'i':
-        case 'I':
-        case 'o':
-        case 'O': {
-          const markIn = e.key.toLowerCase() === 'i'
-          // Shift always targets the root sequence, so a loaded source asset
-          // cannot hide the sequence marks. Plain I/O keep the source behavior
-          // when a source is loaded, and mark the sequence otherwise.
-          if (e.shiftKey || !store.sourceAssetId) {
-            if (store.activeSequencePath.length > 0) break
-            e.preventDefault()
+          return
+        case 'view.toggleSnap':
+          run('view.toggleSnap')
+          return
+        case 'tool.select':
+          switchTool('select')
+          return
+        case 'tool.razor':
+          switchTool('razor')
+          return
+        case 'tool.ripple':
+          switchTool('ripple')
+          return
+        case 'tool.slip':
+          switchTool('slip')
+          return
+        case 'tool.pen':
+          switchTool('pen')
+          return
+        case 'timeline.escape':
+          if (isAutomationGestureLive()) return
+          store.setActiveTool('select')
+          store.selectMarker(null)
+          return
+        case 'transport.toggle':
+          // The focused-control Space guard above already let native
+          // activation win; another chord bound to play/pause dispatches.
+          playbackRef.current?.toggle()
+          return
+        case 'transport.stopReverse':
+        case 'transport.stop':
+          // Reverse playback is not supported in the browser engine: J stops,
+          // exactly like K (Premiere's shuttle without reverse).
+          if (store.playing) playbackRef.current?.pause()
+          return
+        case 'transport.play':
+          if (!store.playing) playbackRef.current?.play()
+          return
+        case 'sequence.markIn':
+        case 'sequence.markOut': {
+          const markIn = binding.id === 'sequence.markIn'
+          // Only the plain I/O aliases mark a loaded source. A rebound chord
+          // (Ctrl+U) and Shift+I always target the root sequence, so a loaded
+          // source cannot hide the sequence marks.
+          const sourceAlias = markIn ? 'i' : 'o'
+          if (combo !== sourceAlias || !store.sourceAssetId) {
+            if (store.activeSequencePath.length > 0) return
             run(markIn ? 'sequence.markIn' : 'sequence.markOut')
-            break
+            return
           }
           if (markIn) store.markSourceIn()
           else store.markSourceOut()
-          break
+          return
         }
-        case ',':
-        case '.': {
-          // Three-point editing: place the marked span (or the whole asset)
-          // at the sequence playhead. `,` inserts, `.` overwrites. Independent
-          // of the sticky drop-mode toggle, like Premiere's defaults.
+        case 'source.placeInsert':
+        case 'source.placeOverwrite': {
+          // Three-point editing: place the marked span (or the whole asset) at
+          // the sequence playhead. `,` inserts, `.` overwrites. Independent of
+          // the sticky drop-mode toggle, like Premiere's defaults.
           const source = store.sourceAssetId
             ? doc.media.find((m) => m.id === store.sourceAssetId)
             : undefined
-          if (!source) break // no source selected: a no-op
+          if (!source) return
           const range = sourceRangeFor(source, store.sourceIn, store.sourceOut)
           if (sourceRangeInvalid(range)) {
             toast({
@@ -381,14 +273,13 @@ export function useEditorKeyboard(onSave: () => void, enabled = true): void {
               description: SOURCE_RANGE_MESSAGE,
               variant: 'destructive',
             })
-            break
+            return
           }
-          e.preventDefault()
           const outcome = commandsToPlaceSource(
             doc,
             source,
             playhead,
-            e.key === ',' ? 'insert' : 'overwrite',
+            binding.id === 'source.placeInsert' ? 'insert' : 'overwrite',
             range,
             store.untargetedTracks,
             store.activeSequencePath[store.activeSequencePath.length - 1],
@@ -399,58 +290,46 @@ export function useEditorKeyboard(onSave: () => void, enabled = true): void {
               description: placementRefusalMessage(outcome.refusal ?? 'span'),
               variant: 'destructive',
             })
-            break
+            return
           }
           store.apply(outcome.commands)
-          break
+          return
         }
-        case 'ArrowLeft': {
-          e.preventDefault()
-          playbackRef.current?.stepFrames(e.shiftKey ? -FRAME_STEPS : -1)
-          break
-        }
-        case 'ArrowRight': {
-          e.preventDefault()
-          playbackRef.current?.stepFrames(e.shiftKey ? FRAME_STEPS : 1)
-          break
-        }
-        case 'ArrowUp': {
-          e.preventDefault()
+        case 'timeline.stepBack':
+          playbackRef.current?.stepFrames(
+            isAcceleratedTimelineStep(binding.id, combo) ? -FRAME_STEPS : -1,
+          )
+          return
+        case 'timeline.stepForward':
+          playbackRef.current?.stepFrames(
+            isAcceleratedTimelineStep(binding.id, combo) ? FRAME_STEPS : 1,
+          )
+          return
+        case 'timeline.prevEdit': {
           const point = nearestEditPoint(doc, playhead, 'prev', store.activeSequencePath)
           if (point !== null) playbackRef.current?.seek(point)
-          break
+          return
         }
-        case 'ArrowDown': {
-          e.preventDefault()
+        case 'timeline.nextEdit': {
           const point = nearestEditPoint(doc, playhead, 'next', store.activeSequencePath)
           if (point !== null) playbackRef.current?.seek(point)
-          break
+          return
         }
-        case 'Home': {
-          e.preventDefault()
+        case 'timeline.start':
           playbackRef.current?.seek(0)
-          break
-        }
-        case 'End': {
-          e.preventDefault()
+          return
+        case 'timeline.end':
           playbackRef.current?.seek(activeSequenceDuration(doc, store.activeSequencePath))
-          break
-        }
-        case '+':
-        case '=': {
+          return
+        case 'view.zoomIn':
           run('view.zoomIn')
-          break
-        }
-        case '-':
-        case '_': {
+          return
+        case 'view.zoomOut':
           run('view.zoomOut')
-          break
-        }
-        case '\\': {
-          // Premiere backslash: zoom the timeline so the whole sequence fits.
+          return
+        case 'view.zoomFit':
           run('view.zoomFit')
-          break
-        }
+          return
       }
     }
 

@@ -1387,6 +1387,11 @@ export function isAutosavePaused(): boolean {
   return coordination.paused || coordination.readOnly || coordination.importedAway
 }
 
+/** True while this tab holds the shared autosave ownership record. */
+export function isAutosaveOwner(): boolean {
+  return coordination.owns
+}
+
 /**
  * Claims the shared slot for a bundle import. A fresh record from another tab
  * refuses; a stale record (an unresponsive owner) is taken over with a new
