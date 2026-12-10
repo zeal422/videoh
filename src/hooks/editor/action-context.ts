@@ -154,6 +154,7 @@ export async function freezeFrameAtPlayhead(): Promise<void> {
 export async function exportStillFrameAtPlayhead(): Promise<void> {
   const before = useEditorStore.getState()
   const token = currentProjectToken()
+  const revision = before.docRevision
   const sequencePath = [...before.activeSequencePath]
   const time = before.playhead
   const plan = planStillFrame(before.doc, sequencePath, time)
@@ -180,6 +181,15 @@ export async function exportStillFrameAtPlayhead(): Promise<void> {
     const state = useEditorStore.getState()
     if (state.activeSequencePath.join('/') !== sequencePath.join('/')) {
       refuse('The active sequence changed while the frame rendered.')
+      return
+    }
+    if (state.docRevision !== revision) {
+      refuse('The project changed while the frame rendered.')
+      return
+    }
+    const currentPlan = planStillFrame(state.doc, sequencePath, time)
+    if (!currentPlan.ok) {
+      refuse(STILL_REFUSAL[currentPlan.reason])
       return
     }
     downloadBlob(file, stillFrameFileName(before.doc.project.name, time))

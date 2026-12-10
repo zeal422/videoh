@@ -449,6 +449,34 @@ describe('replaceClipSource incoming transition', () => {
     if (!plan.ok) expect(plan.reason).toMatch(/incoming transition/i)
   })
 
+  it('finds the incoming transition by timeline order, not array order', () => {
+    const doc = createDoc()
+    const source = asset({ id: 'old', name: 'old.mp4', duration: 10 })
+    const replacement = asset({ id: 'short', name: 'short.mp4', duration: 1.5 })
+    doc.media = [source, replacement]
+    doc.project.tracks = [
+      createTrack('video', 1, {
+        clips: [
+          // A later clip sits first in the array, so index - 1 is not the
+          // timeline predecessor of c1.
+          createClip({ id: 'later', mediaId: source.id, start: 8, duration: 2, inPoint: 8 }),
+          createClip({ id: 'c1', mediaId: source.id, start: 4, duration: 4, inPoint: 4 }),
+          createClip({
+            id: 'prev',
+            mediaId: source.id,
+            start: 0,
+            duration: 4,
+            inPoint: 0,
+            transitionOut: { type: 'crossfade', duration: 2 },
+          }),
+        ],
+      }),
+    ]
+    const plan = planReplaceClip(doc, ['c1'], replacement.id)
+    expect(plan).toMatchObject({ ok: false })
+    if (!plan.ok) expect(plan.reason).toMatch(/incoming transition/i)
+  })
+
   it('allows a replacement that keeps the incoming transition duration', () => {
     const doc = createDoc()
     const source = asset({ id: 'old', name: 'old.mp4', duration: 10 })

@@ -695,7 +695,7 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
         hidden={libraryTab !== 'history'}
         className={cn('min-h-0 flex-1 flex-col', libraryTab === 'history' ? 'flex' : 'hidden')}
       >
-        <HistoryPanel />
+        {libraryTab === 'history' ? <HistoryPanel /> : null}
       </div>
 
       <div
@@ -705,7 +705,7 @@ function MediaBinContent({ className, heading = true }: { className?: string; he
         hidden={libraryTab !== 'markers'}
         className={cn('min-h-0 flex-1 flex-col', libraryTab === 'markers' ? 'flex' : 'hidden')}
       >
-        <MarkerListPanel />
+        <MarkerListPanel active={libraryTab === 'markers'} />
       </div>
     </aside>
   )

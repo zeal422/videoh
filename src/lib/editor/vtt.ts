@@ -218,6 +218,48 @@ function stripVttTags(raw: string): { text: string; partialStyle: boolean } {
 }
 
 /**
+ * Next matching tag in a linear scan. The old global-regex form let an
+ * unterminated `<b ` run `[^\>]*` to the end of the cue at every start, which
+ * is quadratic on a hostile file. Locating `>` with `indexOf` first makes each
+ * candidate O(1) and the whole scan O(n). The body cannot contain `>`, so the
+ * simple tag parser below has no ambiguous tail to backtrack over.
+ */
+function nextTag(
+  raw: string,
+  tag: string,
+  from: number,
+): { index: number; end: number; closing: boolean } | null {
+  let cursor = from
+  while (cursor < raw.length) {
+    const open = raw.indexOf('<', cursor)
+    if (open === -1) return null
+    const close = raw.indexOf('>', open + 1)
+    // No closing bracket after this `<` means no later tag can close either.
+    if (close === -1) return null
+    // A stray `<` must not consume the first `>` when a real tag starts inside
+    // that span. Check every `<` before the cached `>`, then skip the whole
+    // span. Each character is visited once, so the scan stays linear.
+    let candidate = open
+    while (candidate !== -1 && candidate < close) {
+      let index = candidate + 1
+      const closing = raw.charCodeAt(index) === 47 // '/'
+      if (closing) index += 1
+      // The tag names are one to four characters, so slicing just the name
+      // keeps the candidate check O(1) without copying the whole body.
+      if (raw.slice(index, index + tag.length).toLowerCase() === tag) {
+        index += tag.length
+        if (index === close || raw[index] === '.' || /\s/.test(raw[index]!)) {
+          return { index: candidate, end: close + 1, closing }
+        }
+      }
+      candidate = raw.indexOf('<', candidate + 1)
+    }
+    cursor = close + 1
+  }
+  return null
+}
+
+/**
  * Remove whole-cue `<b>`/`<i>` wrappers (nested in either order) and report
  * which flags they set. Only a wrapper that covers the ENTIRE cue counts;
  * partial emphasis stays a style drop. Returns the inner body.
@@ -226,23 +268,22 @@ function unwrapTag(raw: string, tag: 'b' | 'i'): string | null {
   // A whole-cue wrapper may carry a class or annotation on its opening tag
   // (`<i class="foreignphrase">` or `<i.foreignphrase>`). The closing tag has
   // no attributes, and both ends must match the same wrapper.
-  const tagRe = new RegExp(`<(\\/)?${tag}(?:[.\\s][^>]*)?>`, 'gi')
-  const first = tagRe.exec(raw)
-  if (!first || first.index !== 0 || first[1]) return null
+  const first = nextTag(raw, tag, 0)
+  if (!first || first.index !== 0 || first.closing) return null
   let depth = 1
-  let match: RegExpExecArray | null
-  while ((match = tagRe.exec(raw))) {
-    if (match[1]) depth -= 1
+  let cursor = first.end
+  while (true) {
+    const match = nextTag(raw, tag, cursor)
+    if (!match) return null
+    if (match.closing) depth -= 1
     else depth += 1
     if (depth === 0) {
       // The outer wrapper must close at the very end. `<b>a</b> b</b>` is
       // partial emphasis, not a whole-cue wrapper.
-      return match.index + match[0].length === raw.length
-        ? raw.slice(first[0].length, match.index)
-        : null
+      return match.end === raw.length ? raw.slice(first.end, match.index) : null
     }
+    cursor = match.end
   }
-  return null
 }
 
 /**
@@ -256,21 +297,20 @@ function unwrapContainer(raw: string): string | null {
   const opening = /^<(v|c|lang)(?:[.\s][^>]*)?>/i.exec(text)
   if (!opening) return null
   const tag = opening[1]!.toLowerCase()
-  const tagRe = new RegExp(`<(\\/)?${tag}(?:[.\\s][^>]*)?>`, 'gi')
-  tagRe.lastIndex = opening[0].length
   let depth = 1
-  let match: RegExpExecArray | null
+  let cursor = opening[0].length
   let sawClosing = false
-  while ((match = tagRe.exec(text))) {
-    if (match[1]) {
+  while (true) {
+    const match = nextTag(text, tag, cursor)
+    if (!match) break
+    if (match.closing) {
       depth -= 1
       sawClosing = true
     } else depth += 1
     if (depth === 0) {
-      return match.index + match[0].length === text.length
-        ? text.slice(opening[0].length, match.index)
-        : null
+      return match.end === text.length ? text.slice(opening[0].length, match.index) : null
     }
+    cursor = match.end
   }
   // A voice, class, or language span may be closed implicitly at the end of
   // the cue. With no closing tag at all, the whole remaining text is the

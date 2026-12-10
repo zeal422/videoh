@@ -22,6 +22,18 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.37.1',
+    date: '2026-12-10',
+    highlights: [
+      'VTT import scans tags linearly, so a hostile caption file cannot freeze the editor tab',
+      'Modal dialogs now own the keyboard, so Delete, tool keys, and undo cannot edit behind an open dialog',
+      'Clean Unused Media re-reads live references after its final scan, and Recent Projects keeps media from the payload it actually stores',
+      'Version History and Recent Projects reject a row whose payload names another project, and unreadable saved versions or recent copies can be removed to unblock cleanup',
+      'Replace Clip finds the incoming transition by timeline order; Export Still Frame refuses a project that changed during its render',
+      'The history row now says Oldest retained state after the 100-edit trim, and the still-frame PNG decoder bounds inflate and rejects interlaced images',
+    ],
+  },
+  {
     version: '0.37.0',
     date: '2026-12-08',
     highlights: [

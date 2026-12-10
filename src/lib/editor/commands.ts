@@ -58,6 +58,7 @@ import {
   maxAnySequenceDepth,
   maxSequenceDepth,
   nextClipOnTrack,
+  previousClipOnTrack,
   sequenceReachable,
   sequenceTracks,
   uid,
@@ -1197,8 +1198,10 @@ export function planReplaceClip(
         return { ok: false, reason: `"${asset.name}" is too short for this clip's transition.` }
       }
     }
-    const index = owner.track.clips.findIndex((candidate) => candidate.id === clip.id)
-    const previous = index > 0 ? owner.track.clips[index - 1] : undefined
+    // Use timeline order, not array order: hydration preserves a file's clip
+    // order, so a hostile or hand-edited document can store a later clip
+    // before this one. The outgoing side already uses the start-based helper.
+    const previous = previousClipOnTrack(owner.track, clip)
     if (previous?.transitionOut && nextClipOnTrack(owner.track, previous)?.id === clip.id) {
       if (patch.duration < previous.transitionOut.duration - 1e-6) {
         return { ok: false, reason: `"${asset.name}" is too short for the incoming transition.` }

@@ -45,6 +45,10 @@ export function useEditorKeyboard(onSave: () => void, enabled = true): void {
       // A focused control that already consumed the key (radiogroup arrows, a
       // dialog's own shortcut) must not also drive the editor.
       if (e.defaultPrevented) return
+      // A modal Radix dialog owns the keyboard. Its buttons are not input-like,
+      // so Delete, a tool key, or Ctrl+Z would otherwise edit the document
+      // behind the overlay. This covers every dialog, including future ones.
+      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"]')) return
       // The caption setup dialog is modal. Its Radix controls still receive
       // their keys, but editor shortcuts must not edit audio or timing behind
       // the overlay while a mix is being transcribed.

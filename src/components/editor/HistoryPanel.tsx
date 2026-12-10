@@ -38,7 +38,7 @@ export function HistoryPanel() {
           {pastLabels.length > 0 ? (
             <li key="original">
               <HistoryRow
-                label="Original state"
+                label="Oldest retained state"
                 selected={false}
                 future={false}
                 testId="history-original"

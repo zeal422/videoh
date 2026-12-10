@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 
 import { MediaBin } from '@/components/editor/MediaBin'
 import { SourcePanel } from '@/components/editor/SourcePanel'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useEditorKeyboard } from '@/hooks/editor/useEditorKeyboard'
 import { toast } from '@/hooks/use-toast'
 import { installBrowserMocks, type MockHarness } from './mocks/browser-mocks'
@@ -40,6 +41,20 @@ let h: MockHarness
 function Harness() {
   useEditorKeyboard(() => {})
   return null
+}
+
+function ModalHarness() {
+  useEditorKeyboard(() => {})
+  return (
+    <Dialog open onOpenChange={() => {}}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Confirm</DialogTitle>
+        </DialogHeader>
+        <button type="button">Confirm action</button>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 function videoAsset(name: string, partial: Partial<MediaAsset> = {}): MediaAsset {
@@ -464,5 +479,16 @@ describe('Source monitor (three-point editing, 0.7.2)', () => {
     expect(screen.getByRole('button', { name: 'Pause source' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Pause source' }))
     expect(screen.getByRole('button', { name: 'Play source' })).toBeInTheDocument()
+  })
+})
+
+describe('modal keyboard ownership', () => {
+  it('ignores editor shortcuts while a Radix dialog is open', () => {
+    useEditorStore.setState({ activeTool: 'select' })
+    render(<ModalHarness />)
+    const button = screen.getByRole('button', { name: 'Confirm action' })
+    button.focus()
+    fireEvent.keyDown(button, { key: 'r' })
+    expect(useEditorStore.getState().activeTool).toBe('select')
   })
 })

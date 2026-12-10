@@ -4,8 +4,18 @@ const claimState = vi.hoisted(() => ({
   started: false,
   resolve: null as null | ((claimed: boolean) => void),
 }))
+const recordSnapshotMock = vi.hoisted(() => vi.fn())
+const recordRecentMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/hooks/use-toast', () => ({ toast: vi.fn() }))
+vi.mock('../autosave-history-store', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../autosave-history-store')>()
+  return { ...actual, recordSnapshot: recordSnapshotMock }
+})
+vi.mock('../recent-projects-store', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../recent-projects-store')>()
+  return { ...actual, recordRecentProject: recordRecentMock }
+})
 vi.mock('../media/persist', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../media/persist')>()
   return {
@@ -65,6 +75,10 @@ beforeEach(() => {
   vi.stubGlobal('navigator', {
     storage: { getDirectory: async () => opfs.root },
   })
+  recordSnapshotMock.mockReset()
+  recordSnapshotMock.mockResolvedValue('snap')
+  recordRecentMock.mockReset()
+  recordRecentMock.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -92,6 +106,27 @@ describe('save claim and project identity', () => {
     claimState.resolve?.(true)
     await pending
     expect(useEditorStore.getState().mediaCleanBlockReason).toBe('unclaimed')
+  })
+
+  it('stamps the manual snapshot with the captured save time', async () => {
+    vi.stubGlobal('document', {
+      createElement: () => ({ click: () => undefined, href: '', download: '' }),
+    })
+    useEditorStore.setState({ doc: createDoc() })
+    await downloadProjectJSON()
+    await vi.waitFor(() =>
+      expect(
+        recordSnapshotMock.mock.calls.some(
+          (call) => (call[0] as { reason?: string }).reason === 'manual',
+        ),
+      ).toBe(true),
+    )
+    const snapshotInput = recordSnapshotMock.mock.calls.find(
+      (call) => (call[0] as { reason?: string }).reason === 'manual',
+    )?.[0] as { savedAt?: string }
+    const recentSavedAt = recordRecentMock.mock.calls.find((call) => call[1] !== undefined)?.[1]
+    expect(snapshotInput.savedAt).toBe(recentSavedAt)
+    expect(snapshotInput.savedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
   })
 
   it('unblocks clean when the same project is still live', async () => {

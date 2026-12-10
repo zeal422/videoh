@@ -392,6 +392,7 @@ export async function downloadProjectJSON(): Promise<string> {
       projectEpoch: token.epoch,
       name: snapshot.project.name,
       reason: 'manual',
+      savedAt,
     }).catch(() => undefined)
     void recordRecentProject(snapshot, savedAt).catch(() => undefined)
   }, 0)

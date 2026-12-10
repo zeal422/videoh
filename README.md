@@ -236,9 +236,9 @@ bun run battery:pair   # dev + artifact concurrently (needs a current build and 
 PAIR_SHARDS=1 bun run battery:pair # sequential rollback, one session per leg
 ```
 
-Current state: **4978 tests across 168 files, all passing**. The enforced coverage floor is
+Current state: **5013 tests across 168 files, all passing**. The enforced coverage floor is
 98.5/98.5/98.5/98.5 over the Node-testable state modules; the current measured coverage is
-98.96/98.57/98.97/99.37. [docs/testing.md](docs/testing.md) has the inventory, the mocked
+98.97/98.57/98.97/99.38. [docs/testing.md](docs/testing.md) has the inventory, the mocked
 browser harness, and the battery details.
 
 ## Workspace, site, and license
@@ -271,7 +271,7 @@ src/lib/editor/            # state core (commands, store, serialization) + brows
 src/components/editor/     # editor UI, including timeline/
 src/components/site/       # public header, footer, landing sections, legal shell
 src/hooks/editor/          # keyboard map and gesture state
-src/lib/editor/__tests__/  # 168 test files (4978 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
+src/lib/editor/__tests__/  # 168 test files (5013 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
 ```
 
 ## Known limitations

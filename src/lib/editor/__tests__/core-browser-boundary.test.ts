@@ -1200,3 +1200,18 @@ describe('core browser boundary', () => {
     }
   })
 })
+
+describe('playback replaced-source scan', () => {
+  it('builds lookup maps once instead of rescanning per pooled clip', () => {
+    const source = readFileSync(join(ROOT, 'src/lib/editor/playback/core.ts'), 'utf8')
+    const start = source.indexOf('private releaseReplacedSources')
+    const end = source.indexOf('/** Stable text identity', start)
+    const body = source.slice(start, end)
+    expect(body).toContain('new Map<string, Clip>()')
+    // The asset map must keep the first duplicate, matching `findMedia`.
+    expect(body).toContain('for (const asset of doc.media)')
+    expect(body).toContain('if (!mediaById.has(asset.id))')
+    expect(body).not.toContain('findClip(')
+    expect(body).not.toContain('findMedia(')
+  })
+})

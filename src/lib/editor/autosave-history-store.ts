@@ -3,15 +3,15 @@
  * ring behind File > Version History.
  *
  * A snapshot is a full serialized project plus small metadata. Records are
- * scoped by project id AND project epoch: a same-id replacement starts a new
- * document, so its snapshots must not mix with the previous document's.
- * Budgets are per project. Corrupt records are refused on read, never thrown
- * into the UI.
+ * scoped by project id AND durable document identity: a same-id replacement
+ * starts a new document and must not reuse the previous document's rows.
+ * `projectEpoch` is stored as metadata so a reload does not look like a new
+ * document. Budgets are per project. Corrupt records are refused on read,
+ * never thrown into the UI.
  */
 import { AUTOSAVE_HISTORY_BYTES, AUTOSAVE_HISTORY_LIMIT } from './constants'
 import { collectMediaHashes } from './media-cleanup-plan'
 import { beginMediaActivityWhenIdle, endMediaActivity } from './media/persist'
-import { isValidContentHash } from './project-validation'
 import { planRetention, snapshotDedupeHash } from './retention'
 import { parseSerializedDoc, serializeDoc, SERIALIZATION_VERSION } from './serialization'
 import type { Doc } from './types'
@@ -61,6 +61,21 @@ function summaryOf(record: SnapshotRecord): SnapshotSummary {
     bytes: record.bytes,
     dedupeKey: record.dedupeKey,
   }
+}
+
+/**
+ * The record key and metadata are a trust boundary too. A row seeded for
+ * project P must not install or shield a valid project Q, and a row for one
+ * document must not claim another document's payload.
+ */
+function snapshotIdentityMatches(
+  projectId: string,
+  documentId: string | undefined,
+  doc: Doc,
+): boolean {
+  if (doc.project.id !== projectId) return false
+  const payloadDocumentId = doc.project.documentId ?? doc.project.id
+  return documentId === undefined || payloadDocumentId === documentId
 }
 
 export function snapshotHistorySupported(): boolean {
@@ -124,21 +139,32 @@ function parseSnapshotRecord(raw: unknown, validatePayload = true): SnapshotReco
     // reads so a corrupt or future-version row is skipped by the list and
     // cannot be armed for Restore. Checkpoint writes use the shape check only.
     try {
-      parseSerializedDoc(record.json)
+      const doc = parseSerializedDoc(record.json).doc
+      if (!snapshotIdentityMatches(record.projectId, record.documentId, doc)) return null
     } catch {
       return null
     }
   }
-  if (
-    record.mediaHashes !== undefined &&
-    (!Array.isArray(record.mediaHashes) ||
-      record.mediaHashes.some((hash) => typeof hash !== 'string'))
-  ) {
-    return null
-  }
+  // `mediaHashes` is only a cached cross-check. A stale or malformed list must
+  // not make an otherwise readable snapshot unopenable or block cleanup; the
+  // payload is the reference set.
   // The byte budget is a trust boundary: derive the size from the payload
   // instead of accepting an understated stored value.
-  return { ...record, bytes: byteLength(record.json) } as unknown as SnapshotRecord
+  // The cached list is write-only: reads expose only validated fields, so an
+  // untrusted value cannot masquerade as a checked string array.
+  return {
+    id: record.id,
+    projectId: record.projectId,
+    documentId: record.documentId,
+    projectEpoch: record.projectEpoch,
+    name: record.name,
+    savedAt: record.savedAt,
+    reason: record.reason as SnapshotReason,
+    version: record.version,
+    json: record.json,
+    bytes: byteLength(record.json),
+    dedupeKey: record.dedupeKey,
+  }
 }
 
 export interface RecordSnapshotInput {
@@ -358,16 +384,59 @@ export async function listSnapshotMediaHashes(projectId: string): Promise<string
       if ((entry as { projectId?: unknown }).projectId !== projectId) continue
       const record = parseSnapshotRecord(entry, false)
       if (!record) throw new Error('A saved version row is unreadable')
-      if (record.mediaHashes !== undefined) {
-        if (!record.mediaHashes.every(isValidContentHash)) {
-          throw new Error('A saved version has an invalid media reference')
-        }
-      }
       // The payload is the complete reference set. A cached list is not
-      // trusted on its own; a corrupt payload fails the whole scan closed.
-      for (const hash of collectMediaHashes(snapshotDoc(record))) hashes.add(hash)
+      // trusted on its own; a corrupt payload or one whose identity disagrees
+      // with the row fails the whole scan closed, so the explicit recovery
+      // action can remove that row.
+      const doc = snapshotDoc(record)
+      if (!snapshotIdentityMatches(record.projectId, record.documentId, doc)) {
+        throw new Error('A saved version row does not match its project identity')
+      }
+      for (const hash of collectMediaHashes(doc)) hashes.add(hash)
     }
     return [...hashes]
+  } finally {
+    database.close()
+  }
+}
+
+/**
+ * Delete rows for one project that cannot be read as a snapshot. A corrupt or
+ * future-version row is invisible to `listSnapshots` but still blocks cleanup
+ * through `listSnapshotMediaHashes`; this is the explicit UI recovery path.
+ * Readable rows, including other retained documents, are left alone.
+ */
+export async function clearUnreadableSnapshots(projectId: string): Promise<number> {
+  const database = await openDatabase()
+  try {
+    return await new Promise<number>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, 'readwrite')
+      const store = transaction.objectStore(STORE_NAME)
+      const request = store.index('projectId').openCursor(projectId)
+      let removed = 0
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (!cursor) return
+        let readable = false
+        try {
+          readable = parseSnapshotRecord(cursor.value) !== null
+        } catch {
+          readable = false
+        }
+        if (!readable) {
+          cursor.delete()
+          removed += 1
+        }
+        cursor.continue()
+      }
+      request.onerror = () =>
+        reject(transaction.error ?? new Error('Version history storage failed'))
+      transaction.oncomplete = () => resolve(removed)
+      transaction.onerror = () =>
+        reject(transaction.error ?? new Error('Version history storage failed'))
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error('Version history storage aborted'))
+    })
   } finally {
     database.close()
   }

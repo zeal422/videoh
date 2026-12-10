@@ -16,8 +16,15 @@ import { Progress } from '@/components/ui/progress'
 import { toast } from '@/hooks/use-toast'
 
 import { collectReferencedHashes } from '@/lib/editor/media-cleanup-plan'
-import { listSnapshotMediaHashes } from '@/lib/editor/autosave-history-store'
-import { listRecentProjectMediaHashes } from '@/lib/editor/recent-projects-store'
+import {
+  clearUnreadableSnapshots,
+  listSnapshotMediaHashes,
+} from '@/lib/editor/autosave-history-store'
+import {
+  deleteUnreadableRecentProject,
+  listRecentProjectMediaHashes,
+  recentProjectReferenceStatus,
+} from '@/lib/editor/recent-projects-store'
 import {
   clearAllProjectMedia,
   cleanUnusedMedia,
@@ -48,6 +55,10 @@ type Phase = 'ready' | 'confirm-clean' | 'confirm-clear' | 'working'
 const SNAPSHOT_SCAN_FAILED =
   'Saved versions could not be read, so stored media cannot be deleted safely.'
 const SNAPSHOT_SCANNING = 'Checking saved versions before cleanup...'
+const RECENT_COPY_SCAN_FAILED = 'The retained recent copy could not be checked. Retry to continue.'
+const RECENT_COPY_SCANNING = 'Checking the retained recent copy before cleanup...'
+const RECENT_COPY_UNREADABLE =
+  'The retained recent copy for this project cannot be read. It blocks cleanup until it is removed.'
 
 const REFUSALS: Record<MediaCleanRefusal, string> = {
   unsupported: 'Stored media is unavailable in this browser.',
@@ -95,12 +106,18 @@ export function StorageDialog({
   const [notice, setNotice] = useState<string | null>(null)
   const [snapshotReadyKey, setSnapshotReadyKey] = useState<string | null>(null)
   const [snapshotFailedKey, setSnapshotFailedKey] = useState<string | null>(null)
+  const [recentCopy, setRecentCopy] = useState<{
+    key: string
+    status: 'ready' | 'unreadable' | 'failed'
+  } | null>(null)
   /** The project whose destructive action the user is confirming. */
   const [confirmedProjectId, setConfirmedProjectId] = useState<string | null>(null)
   /** Orders refresh passes so a stale one cannot publish after a newer one. */
   const refreshRequest = useRef(0)
   /** Identifies the open visit; a close or identity change retires its scans. */
   const scanVisit = useRef(0)
+  /** Orders recent-copy preflights so an older read cannot overwrite a retry. */
+  const recentScanVisit = useRef(0)
 
   // Read the live store inside the callback, not at render: clean re-reads
   // references after every await, and a doc edited while the dialog is open
@@ -130,16 +147,47 @@ export function StorageDialog({
   const snapshotKey = `${projectId}:${documentId}`
   const snapshotsReady = snapshotReadyKey === snapshotKey
   const snapshotsFailed = snapshotFailedKey === snapshotKey
+  const recentCopyReady = recentCopy?.key === snapshotKey && recentCopy.status === 'ready'
+  const recentCopyUnreadable = recentCopy?.key === snapshotKey && recentCopy.status === 'unreadable'
+  const recentCopyFailed = recentCopy?.key === snapshotKey && recentCopy.status === 'failed'
+  const recentCopyChecking = !recentCopyReady && !recentCopyUnreadable && !recentCopyFailed
+  const scanBlockedMessage = snapshotsFailed
+    ? SNAPSHOT_SCAN_FAILED
+    : recentCopyFailed
+      ? RECENT_COPY_SCAN_FAILED
+      : recentCopyUnreadable
+        ? RECENT_COPY_UNREADABLE
+        : !snapshotsReady
+          ? SNAPSHOT_SCANNING
+          : recentCopyChecking
+            ? RECENT_COPY_SCANNING
+            : null
 
   // Cleanup is project-scoped, and retention keeps all snapshots for a
   // projectId, including same-id replacement documents. Protect every
   // retained snapshot, not just the document currently shown in the dialog.
   const scanSnapshotHashes = useCallback(async (targetProjectId: string) => {
-    // The store helper reuses each row's stored hashes and only parses a
-    // legacy payload that has none. It throws on any unreadable row, so a
-    // partial reference set blocks cleanup instead of deleting protected media.
+    // The store helper parses each payload and derives the reference set from
+    // it. It throws on any unreadable row, so a partial reference set blocks
+    // cleanup instead of deleting protected media.
     return new Set(await listSnapshotMediaHashes(targetProjectId))
   }, [])
+
+  const scanRecentCopy = useCallback(
+    (targetProjectId: string, key: string, isCurrent: () => boolean) => {
+      const recentVisit = ++recentScanVisit.current
+      void recentProjectReferenceStatus(targetProjectId)
+        .then((status) => {
+          if (!isCurrent() || recentVisit !== recentScanVisit.current) return
+          setRecentCopy({ key, status: status === 'unreadable' ? 'unreadable' : 'ready' })
+        })
+        .catch(() => {
+          if (!isCurrent() || recentVisit !== recentScanVisit.current) return
+          setRecentCopy({ key, status: 'failed' })
+        })
+    },
+    [],
+  )
 
   useEffect(() => {
     scanVisit.current += 1
@@ -152,28 +200,31 @@ export function StorageDialog({
       queueMicrotask(() => {
         setSnapshotReadyKey(null)
         setSnapshotFailedKey(null)
+        setRecentCopy(null)
       })
       return
     }
     let cancelled = false
     const key = `${projectId}:${documentId}`
+    const isCurrent = () => !cancelled && visit === scanVisit.current
     void scanSnapshotHashes(projectId)
       .then((hashes) => {
-        if (cancelled || visit !== scanVisit.current) return
+        if (!isCurrent()) return
         snapshotHashes.current = hashes
         setSnapshotReadyKey(key)
         setSnapshotFailedKey(null)
       })
       .catch(() => {
-        if (cancelled || visit !== scanVisit.current) return
+        if (!isCurrent()) return
         snapshotHashes.current = new Set()
         setSnapshotReadyKey(null)
         setSnapshotFailedKey(key)
       })
+    scanRecentCopy(projectId, key, isCurrent)
     return () => {
       cancelled = true
     }
-  }, [open, projectId, documentId, scanSnapshotHashes])
+  }, [open, projectId, documentId, scanSnapshotHashes, scanRecentCopy])
 
   const refresh = useCallback(async () => {
     const projectId = doc.project.id
@@ -206,10 +257,10 @@ export function StorageDialog({
       setEstimate(currentEstimate)
       setPersistent(await isStoragePersistent())
       if (!isCurrent()) return
-      if (!snapshotsReady || snapshotsFailed) {
+      if (scanBlockedMessage) {
         setCandidates(0)
         setCandidateBytes(0)
-        setNotice(snapshotsFailed ? SNAPSHOT_SCAN_FAILED : SNAPSHOT_SCANNING)
+        setNotice(scanBlockedMessage)
         return
       }
       const listing = await listUnusedMedia(projectId, referenced())
@@ -224,7 +275,7 @@ export function StorageDialog({
       setCandidateBytes(0)
       setNotice(REFUSALS.claims)
     }
-  }, [doc, referenced, snapshotsReady, snapshotsFailed])
+  }, [doc, referenced, scanBlockedMessage])
 
   // Data loads when the dialog opens; phase lifecycle lives in the effects
   // below so this one only synchronizes with the store.
@@ -236,14 +287,14 @@ export function StorageDialog({
   }, [open, refresh])
 
   // The parent can close the dialog without going through onOpenChange. Reset
-  // on every open-state change too, so a reopen never resumes an armed
-  // confirmation left by the previous visit.
+  // on every open or identity change too, so a reopen never resumes an armed
+  // confirmation and a replacement document does not inherit the old phase.
   useEffect(() => {
     queueMicrotask(() => {
       setPhase('ready')
       setConfirmedProjectId(null)
     })
-  }, [open])
+  }, [open, projectId, documentId])
 
   const persistedBytes = estimate?.usage ?? projectBytes
 
@@ -251,10 +302,10 @@ export function StorageDialog({
     // Read the target at click time: the confirmation and the dialog's render
     // may both be older than a project that was installed in between.
     const projectId = useEditorStore.getState().doc.project.id
-    if (!snapshotsReady || snapshotsFailed) {
+    if (scanBlockedMessage) {
       toast({
         title: 'Clean Unused Media is unavailable',
-        description: snapshotsFailed ? SNAPSHOT_SCAN_FAILED : SNAPSHOT_SCANNING,
+        description: scanBlockedMessage,
         variant: 'destructive',
       })
       setPhase('ready')
@@ -322,6 +373,10 @@ export function StorageDialog({
           // A retained Recent Projects copy is openable from the same project
           // directory. Keep its media too, or a clean can break that copy.
           for (const hash of await listRecentProjectMediaHashes(projectId)) hashes.add(hash)
+          // That scan is the last await before the cleaner freezes the set. An
+          // edit can reference an already-stored hash while it runs, so read
+          // the live references once more after it settles.
+          for (const hash of referenced()) hashes.add(hash)
           return hashes
         },
         isProjectCurrent: () => useEditorStore.getState().doc.project.id === projectId,
@@ -354,6 +409,118 @@ export function StorageDialog({
       setPhase('ready')
       setConfirmedProjectId(null)
       await refresh()
+    }
+  }
+
+  const removeUnreadable = async () => {
+    const live = useEditorStore.getState()
+    const projectId = live.doc.project.id
+    const documentId = live.doc.project.documentId ?? projectId
+    const key = `${projectId}:${documentId}`
+    const visit = ++scanVisit.current
+    const isCurrent = () => {
+      const current = useEditorStore.getState()
+      return (
+        visit === scanVisit.current &&
+        current.doc.project.id === projectId &&
+        (current.doc.project.documentId ?? current.doc.project.id) === documentId
+      )
+    }
+    setPhase('working')
+    try {
+      const removed = await clearUnreadableSnapshots(projectId)
+      const hashes = await scanSnapshotHashes(projectId)
+      if (!isCurrent()) return
+      snapshotHashes.current = hashes
+      setSnapshotReadyKey(key)
+      setSnapshotFailedKey(null)
+      // The removal's visit token retired the dialog's in-flight preflight.
+      // Restart it, or Clean would stay on "Checking the retained recent
+      // copy" with no control until the dialog is reopened.
+      scanRecentCopy(projectId, key, isCurrent)
+      toast({
+        title:
+          removed > 0
+            ? `Removed ${removed} unreadable version${removed === 1 ? '' : 's'}`
+            : 'No unreadable versions',
+        description:
+          removed > 0
+            ? 'Clean Unused Media is available again.'
+            : 'The saved versions can be read now.',
+      })
+    } catch (error) {
+      if (isCurrent()) {
+        setSnapshotReadyKey(null)
+        setSnapshotFailedKey(key)
+        toast({
+          title: 'Could not remove unreadable versions',
+          description: error instanceof Error ? error.message : String(error),
+          variant: 'destructive',
+        })
+      }
+    } finally {
+      // A close, reopen, or identity change retires this visit. Its completion
+      // must not reset a newer removal's working phase.
+      if (isCurrent()) setPhase('ready')
+    }
+  }
+
+  const retryRecentCopy = () => {
+    const live = useEditorStore.getState()
+    const projectId = live.doc.project.id
+    const documentId = live.doc.project.documentId ?? projectId
+    const key = `${projectId}:${documentId}`
+    const visit = scanVisit.current
+    setRecentCopy(null)
+    scanRecentCopy(projectId, key, () => visit === scanVisit.current)
+  }
+
+  const removeUnreadableRecentCopy = async () => {
+    const live = useEditorStore.getState()
+    const projectId = live.doc.project.id
+    const documentId = live.doc.project.documentId ?? projectId
+    const key = `${projectId}:${documentId}`
+    const visit = scanVisit.current
+    const isCurrent = () => {
+      const current = useEditorStore.getState()
+      return (
+        visit === scanVisit.current &&
+        current.doc.project.id === projectId &&
+        (current.doc.project.documentId ?? current.doc.project.id) === documentId
+      )
+    }
+    setPhase('working')
+    try {
+      const outcome = await deleteUnreadableRecentProject(projectId)
+      if (!isCurrent()) return
+      // The helper re-read and revalidated the row inside the same write
+      // transaction, so its outcome is the post-delete reference state.
+      setRecentCopy({ key, status: 'ready' })
+      toast({
+        title:
+          outcome === 'deleted'
+            ? 'Removed the unreadable recent copy'
+            : outcome === 'readable'
+              ? 'The recent copy can be read now'
+              : 'No recent copy to remove',
+        description:
+          outcome === 'deleted'
+            ? 'Clean Unused Media is available again.'
+            : outcome === 'readable'
+              ? 'No unreadable copy was removed.'
+              : 'The retained copy is already gone.',
+      })
+    } catch (error) {
+      if (isCurrent()) {
+        setRecentCopy({ key, status: 'failed' })
+        toast({
+          title: 'Could not remove the unreadable recent copy',
+          description: error instanceof Error ? error.message : String(error),
+          variant: 'destructive',
+        })
+      }
+    } finally {
+      if (isCurrent()) setPhase('ready')
     }
   }
 
@@ -525,7 +692,8 @@ export function StorageDialog({
                     candidates === 0 ||
                     cleanBlocked ||
                     !snapshotsReady ||
-                    snapshotsFailed
+                    snapshotsFailed ||
+                    !recentCopyReady
                   }
                   onClick={() => {
                     setConfirmedProjectId(doc.project.id)
@@ -536,6 +704,55 @@ export function StorageDialog({
                   Clean Unused Media
                 </Button>
               )}
+              {snapshotsFailed ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="storage-remove-unreadable"
+                    disabled={phase === 'working'}
+                    onClick={() => void removeUnreadable()}
+                  >
+                    Delete unreadable versions
+                  </Button>
+                  <span className="text-muted-foreground text-xs">
+                    Unreadable versions are permanently deleted. Readable versions are kept.
+                  </span>
+                </div>
+              ) : null}
+              {recentCopyUnreadable ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="storage-remove-recent-copy"
+                    disabled={phase === 'working'}
+                    onClick={() => void removeUnreadableRecentCopy()}
+                  >
+                    Delete unreadable recent copy
+                  </Button>
+                  <span className="text-muted-foreground text-xs">
+                    This permanently deletes the unreadable recent copy. Other recent projects are
+                    kept.
+                  </span>
+                </div>
+              ) : null}
+              {recentCopyFailed ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="storage-retry-recent-copy"
+                    disabled={phase === 'working'}
+                    onClick={() => retryRecentCopy()}
+                  >
+                    Retry
+                  </Button>
+                  <span className="text-muted-foreground text-xs">
+                    The recent copy could not be checked. Retry to continue.
+                  </span>
+                </div>
+              ) : null}
             </div>
 
             <div className="space-y-2 rounded-md border border-destructive/40 p-2">

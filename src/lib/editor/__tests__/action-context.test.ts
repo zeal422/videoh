@@ -7,17 +7,26 @@ const io = vi.hoisted(() => ({
   pickFiles: vi.fn(),
   importMediaFiles: vi.fn(),
 }))
+const still = vi.hoisted(() => ({ render: vi.fn(), download: vi.fn() }))
 
 vi.mock('@/hooks/use-toast', () => ({ toast: toastMock }))
-vi.mock('@/lib/editor/project-io', () => ({
-  downloadProjectJSON: vi.fn(),
-  importMediaFiles: io.importMediaFiles,
-  installProject: vi.fn(),
-  openProjectFromPicker: io.openProjectFromPicker,
-  pickFiles: io.pickFiles,
-}))
+vi.mock('@/lib/editor/media/freeze-frame', () => ({ renderFreezeFrame: still.render }))
+vi.mock('@/lib/editor/export/mp4', () => ({ downloadBlob: still.download }))
+vi.mock('@/lib/editor/project-io', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/editor/project-io')>()
+  return {
+    ...actual,
+    downloadProjectJSON: vi.fn(),
+    importMediaFiles: io.importMediaFiles,
+    installProject: vi.fn(),
+    openProjectFromPicker: io.openProjectFromPicker,
+    pickFiles: io.pickFiles,
+  }
+})
 
-import { createActionContext } from '@/hooks/editor/action-context'
+import { createActionContext, exportStillFrameAtPlayhead } from '@/hooks/editor/action-context'
+import { createDoc } from '../factories'
+import { useEditorStore } from '../store'
 
 /**
  * The browser-bound action context owns File > Open and File > Import. A
@@ -60,6 +69,42 @@ describe('action-context picker failures', () => {
       expect(toastMock).toHaveBeenCalledWith({
         title: 'Import media failed',
         description: 'import exploded',
+        variant: 'destructive',
+      }),
+    )
+  })
+})
+
+describe('export still frame context', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useEditorStore.setState({
+      doc: createDoc(),
+      docRevision: 0,
+      activeSequencePath: [],
+      playhead: 0,
+      projectEpoch: 0,
+    })
+  })
+
+  it('refuses when the document changes during the render', async () => {
+    still.render.mockImplementationOnce(async () => {
+      const current = useEditorStore.getState()
+      useEditorStore.setState({
+        doc: {
+          ...current.doc,
+          project: { ...current.doc.project, name: 'Changed during render' },
+        },
+        docRevision: current.docRevision + 1,
+      })
+      return new File(['png'], 'still.png', { type: 'image/png' })
+    })
+    await exportStillFrameAtPlayhead()
+    expect(still.download).not.toHaveBeenCalled()
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Export Still Frame failed',
+        description: 'The project changed while the frame rendered.',
         variant: 'destructive',
       }),
     )

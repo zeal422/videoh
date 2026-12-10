@@ -1583,3 +1583,51 @@ What happened: a NaN transition duration was refused by commands but still reach
 Would-have-caught: a renderer that reads in-memory state directly needs its own finite guard at the math site, even when every command boundary rejects the value. Test the span and the plan, not only the command.
 
 Action: kept as a note.
+
+## 2026-12-09 - 0.37.1 coverage include-list expansion
+
+What happened: adding the four browser-bound stores to the coverage include list dropped `bun run vitest run --coverage` from 98.96/98.57/98.97/99.37 to 96.93/96.61/95.23/97.42, dominated by `effect-preset-store`'s untested IndexedDB paths.
+
+Would-have-caught: the include list is an explicit policy boundary, not a one-line completeness fix. Measure the gate before committing to the expansion, and treat a test-integrity note as separate infrastructure work when covering it would require a new fake-IDB suite.
+
+Action: kept as a note.
+
+## 2026-12-09 - 0.37.1 battery f16 alpha contract
+
+What happened: changing the test-only PNG decoder to report `alpha=false` for RGB made `f16_still_frame` fail on both legs. The export is RGB, and the battery's `alpha` means "fully opaque", not "has an alpha channel".
+
+Would-have-caught: run the battery before calling a decoder-output change done, and preserve the output contract at the call site. The meaningful strengthening was a `uniform=false` assertion on the normal still, not redefining RGB opacity.
+
+Action: kept as a note.
+
+## 2026-12-09 - 0.37.1 stale removal finally
+
+What happened: CodeRabbit found that `StorageDialog.removeUnreadable`'s `finally` reset `phase` even when its visit had been retired by a close or reopen, which could enable controls while a newer removal was working.
+
+Would-have-caught: every async operation that captures a visit token and sets shared state after an await needs the same token check in its `finally`, not only on its success and error paths.
+
+Action: kept as a note.
+
+## 2026-12-10 - 0.37.1 VTT stray `<` regression
+
+What happened: the linear `nextTag` scan advanced past the first `>` after a non-tag `<`, so `<i>a < b</i>` lost the closing italic tag and parsed as `a`. The existing bare `a < b` test had no later `>` to consume.
+
+Would-have-caught: when replacing a forgiving regex with a hand-written scanner, test a malformed opener followed by a valid tag and closing marker. A text-preservation test needs both the stray character and the tag that shares its span.
+
+Action: kept as a note.
+
+## 2026-12-10 - 0.37.1 recovery-lock guard asymmetry
+
+What happened: the replaced-element loop deleted `audioRecovery` only when the element matched, while the stale-mute loop deleted it by clip id. A replacement source that already owned a recovery could lose its lock.
+
+Would-have-caught: when two loops perform the same cleanup from different state, apply the same ownership predicate to both. Test the replacement source with a recovery already in flight, not only the old source.
+
+Action: kept as a note.
+
+## 2026-12-10 - 0.37.1 visit tokens can lag an async continuation
+
+What happened: the removal flow checked a `scanVisit` token that is incremented in a `useEffect`. A promise continuation can run before that effect, so a same-project document swap could still publish the previous document's key and failure state.
+
+Would-have-caught: a token bumped in an effect does not close a window that starts at the store update. Compare the durable identity from the live store at the decision point as well.
+
+Action: kept as a note.

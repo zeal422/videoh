@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createDoc, createMediaAsset } from '../factories'
 import {
+  deleteUnreadableRecentProject,
   listRecentProjectMediaHashes,
   listRecentProjects,
   readRecentProject,
+  recentProjectReferenceStatus,
   recordRecentProject,
 } from '../recent-projects-store'
-import { serializeDoc } from '../serialization'
+import { serializeDoc, SERIALIZATION_VERSION } from '../serialization'
 
 /**
  * Recent-project store (0.37.0): a corrupt payload is not offered as an
@@ -17,6 +19,7 @@ import { serializeDoc } from '../serialization'
  */
 
 let rows: Map<string, Record<string, unknown>>
+let readFailure: Error | null = null
 
 function installDatabase(): void {
   const database = {
@@ -66,6 +69,10 @@ function installDatabase(): void {
             onerror: null,
           }
           queueMicrotask(() => {
+            if (readFailure) {
+              request.onerror?.()
+              return
+            }
             request.onsuccess?.()
             finish()
           })
@@ -105,8 +112,24 @@ function installDatabase(): void {
   })
 }
 
+function recentRow(
+  doc: ReturnType<typeof createDoc>,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    projectId: doc.project.id,
+    name: doc.project.name,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    savedAt: '2026-01-01T00:00:00.000Z',
+    json: JSON.stringify(serializeDoc(doc)),
+    mediaHashes: [],
+    ...overrides,
+  }
+}
+
 beforeEach(() => {
   rows = new Map()
+  readFailure = null
   installDatabase()
 })
 
@@ -157,17 +180,17 @@ describe('recent project store', () => {
     expect(listed[0]?.bytes).toBe(new TextEncoder().encode(json).length)
   })
 
-  it('uses a stamped size when the payload length matches', async () => {
+  it('ignores a forged stamped size and derives the payload size', async () => {
     const doc = createDoc()
     const json = JSON.stringify(serializeDoc(doc))
     const bytes = new TextEncoder().encode(json).length
     rows.set(doc.project.id, {
       projectId: doc.project.id,
-      name: 'Stamped size',
+      name: 'Forged size',
       updatedAt: '2026-01-01T00:00:00.000Z',
       savedAt: '2026-01-01T00:00:00.000Z',
       json,
-      bytes,
+      bytes: bytes * 2,
       jsonLength: json.length,
       mediaHashes: [],
     })
@@ -212,6 +235,76 @@ describe('recent project store', () => {
     await expect(listRecentProjectMediaHashes('missing-project')).resolves.toEqual([])
   })
 
+  it('derives cleanup hashes from the payload instead of a stale cached list', async () => {
+    const hash = 'd'.repeat(64)
+    const doc = createDoc()
+    doc.media = [
+      createMediaAsset({ kind: 'video', name: 'd.mp4', url: 'blob:d', contentHash: hash }),
+    ]
+    rows.set(doc.project.id, {
+      projectId: doc.project.id,
+      name: 'Stale hashes',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      savedAt: '2026-01-01T00:00:00.000Z',
+      json: JSON.stringify(serializeDoc(doc)),
+      mediaHashes: [],
+    })
+    await expect(listRecentProjectMediaHashes(doc.project.id)).resolves.toEqual([hash])
+  })
+
+  it('derives hashes when the cached list is invalid', async () => {
+    const hash = 'e'.repeat(64)
+    const doc = createDoc()
+    doc.media = [
+      createMediaAsset({ kind: 'video', name: 'e.mp4', url: 'blob:e', contentHash: hash }),
+    ]
+    rows.set(doc.project.id, {
+      projectId: doc.project.id,
+      name: 'Bad cached hashes',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      savedAt: '2026-01-01T00:00:00.000Z',
+      json: JSON.stringify(serializeDoc(doc)),
+      mediaHashes: ['not a hash'],
+    })
+    const listed = await listRecentProjects()
+    expect(listed).toHaveLength(1)
+    await expect(listRecentProjectMediaHashes(doc.project.id)).resolves.toEqual([hash])
+  })
+
+  it('derives cleanup hashes when the row metadata is corrupt', async () => {
+    const hash = 'f'.repeat(64)
+    const doc = createDoc()
+    doc.media = [
+      createMediaAsset({ kind: 'video', name: 'f.mp4', url: 'blob:f', contentHash: hash }),
+    ]
+    rows.set(doc.project.id, {
+      projectId: doc.project.id,
+      name: 42,
+      updatedAt: 'not a date',
+      savedAt: 'not a date',
+      json: JSON.stringify(serializeDoc(doc)),
+      mediaHashes: [],
+    })
+    await expect(listRecentProjects()).resolves.toEqual([])
+    await expect(listRecentProjectMediaHashes(doc.project.id)).resolves.toEqual([hash])
+  })
+
+  it('refuses a row whose payload names another project', async () => {
+    const doc = createDoc()
+    doc.project.id = 'other-project'
+    rows.set('row-project', {
+      projectId: 'row-project',
+      name: 'Wrong project',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      savedAt: '2026-01-01T00:00:00.000Z',
+      json: JSON.stringify(serializeDoc(doc)),
+      mediaHashes: [],
+    })
+    await expect(listRecentProjects()).resolves.toEqual([])
+    await expect(readRecentProject('row-project')).rejects.toThrow('another project')
+    await expect(listRecentProjectMediaHashes('row-project')).rejects.toThrow('another project')
+  })
+
   it('refuses to open a corrupt stored payload', async () => {
     rows.set('broken', {
       projectId: 'broken',
@@ -222,5 +315,62 @@ describe('recent project store', () => {
       bytes: 24,
     })
     await expect(readRecentProject('broken')).rejects.toThrow('unreadable')
+  })
+})
+
+describe('recent-project recovery', () => {
+  it('classifies missing, readable, corrupt, cross-project, and future-version rows', async () => {
+    await expect(recentProjectReferenceStatus('missing')).resolves.toBe('missing')
+
+    const readable = createDoc()
+    rows.set(readable.project.id, recentRow(readable))
+    await expect(recentProjectReferenceStatus(readable.project.id)).resolves.toBe('readable')
+
+    const corrupt = createDoc()
+    rows.set(corrupt.project.id, recentRow(corrupt, { json: 'not a project' }))
+    await expect(recentProjectReferenceStatus(corrupt.project.id)).resolves.toBe('unreadable')
+
+    const other = createDoc()
+    other.project.id = 'other-project'
+    rows.set('row-project', recentRow(other, { projectId: 'row-project' }))
+    await expect(recentProjectReferenceStatus('row-project')).resolves.toBe('unreadable')
+
+    const future = createDoc()
+    rows.set(
+      future.project.id,
+      recentRow(future, {
+        json: JSON.stringify({ ...serializeDoc(future), version: SERIALIZATION_VERSION + 1 }),
+      }),
+    )
+    await expect(recentProjectReferenceStatus(future.project.id)).resolves.toBe('unreadable')
+  })
+
+  it('rejects when the storage read fails', async () => {
+    readFailure = new Error('read failed')
+    await expect(recentProjectReferenceStatus('any')).rejects.toThrow()
+    readFailure = null
+  })
+
+  it('deletes only an unreadable current row', async () => {
+    const readable = createDoc()
+    rows.set(readable.project.id, recentRow(readable))
+    await expect(deleteUnreadableRecentProject(readable.project.id)).resolves.toBe('readable')
+    expect(rows.has(readable.project.id)).toBe(true)
+
+    const corrupt = createDoc()
+    rows.set(corrupt.project.id, recentRow(corrupt, { json: 'not a project' }))
+    await expect(deleteUnreadableRecentProject(corrupt.project.id)).resolves.toBe('deleted')
+    expect(rows.has(corrupt.project.id)).toBe(false)
+
+    await expect(deleteUnreadableRecentProject('missing')).resolves.toBe('missing')
+  })
+
+  it('does not delete when the storage read fails', async () => {
+    const doc = createDoc()
+    rows.set(doc.project.id, recentRow(doc, { json: 'not a project' }))
+    readFailure = new Error('read failed')
+    await expect(deleteUnreadableRecentProject(doc.project.id)).rejects.toThrow()
+    readFailure = null
+    expect(rows.has(doc.project.id)).toBe(true)
   })
 })

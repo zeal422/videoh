@@ -4,8 +4,10 @@ import { join } from 'node:path'
 
 import {
   clearSnapshots,
+  clearUnreadableSnapshots,
   listSnapshotMediaHashes,
   listSnapshots,
+  readSnapshot,
   recordSnapshot,
 } from '../autosave-history-store'
 import { isMediaActivityActive } from '../media/persist'
@@ -55,7 +57,7 @@ function installDatabase(values: Row[]): void {
                 .filter((row) => row.projectId === projectId)
                 .map((row) => structuredClone(row))
               const request: {
-                result: { value: unknown; continue: () => void } | null
+                result: { value: unknown; continue: () => void; delete: () => void } | null
                 onsuccess: (() => void) | null
                 onerror: (() => void) | null
               } = { result: null, onsuccess: null, onerror: null }
@@ -69,9 +71,14 @@ function installDatabase(values: Row[]): void {
                   })
                   return
                 }
+                const value = values[index++]!
                 request.result = {
-                  value: values[index++]!,
+                  value,
                   continue: () => queueMicrotask(step),
+                  delete: () => {
+                    const id = (value as Row).id
+                    rows = rows.filter((row) => row.id !== id)
+                  },
                 }
                 queueMicrotask(() => request.onsuccess?.())
               }
@@ -79,6 +86,22 @@ function installDatabase(values: Row[]): void {
               return request
             },
           }),
+          get: (id: string | number) => {
+            const request: {
+              result: Row | undefined
+              onsuccess: (() => void) | null
+              onerror: (() => void) | null
+            } = {
+              result: rows.find((row) => row.id === id),
+              onsuccess: null,
+              onerror: null,
+            }
+            queueMicrotask(() => {
+              request.onsuccess?.()
+              queueMicrotask(() => transaction.oncomplete?.())
+            })
+            return request
+          },
           delete: (id: string | number) => {
             rows = rows.filter((row) => row.id !== id)
           },
@@ -155,21 +178,29 @@ describe('listSnapshotMediaHashes', () => {
     await expect(listSnapshotMediaHashes(doc.project.id)).resolves.toEqual([HASH])
   })
 
+  it('blocks cleanup when a row names another project', async () => {
+    const payload = mediaDoc()
+    payload.project.id = 'other-project'
+    installDatabase([snapshotRow(payload, { projectId: 'row-project' })])
+    await expect(listSnapshotMediaHashes('row-project')).rejects.toThrow()
+  })
+
+  it('blocks cleanup when a row names another document', async () => {
+    const payload = mediaDoc()
+    installDatabase([snapshotRow(payload, { documentId: 'other-document' })])
+    await expect(listSnapshotMediaHashes(payload.project.id)).rejects.toThrow()
+  })
+
   it('includes snapshots from every document of the same project', async () => {
     const doc = mediaDoc()
     const otherHash = 'b'.repeat(64)
     const otherDoc = createDoc()
+    otherDoc.project.id = doc.project.id
+    otherDoc.project.documentId = 'another-document'
     otherDoc.media = [
       createMediaAsset({ kind: 'video', name: 'b.mp4', url: 'blob:b', contentHash: otherHash }),
     ]
-    installDatabase([
-      snapshotRow(doc),
-      snapshotRow(otherDoc, {
-        id: 'snap-other-document',
-        projectId: doc.project.id,
-        documentId: 'another-document',
-      }),
-    ])
+    installDatabase([snapshotRow(doc), snapshotRow(otherDoc, { id: 'snap-other-document' })])
     await expect(listSnapshotMediaHashes(doc.project.id)).resolves.toEqual(
       expect.arrayContaining([HASH, otherHash]),
     )
@@ -196,10 +227,42 @@ describe('listSnapshotMediaHashes', () => {
     ['a non-string entry', [42]],
     ['an upper-case hash', ['A'.repeat(64)]],
     ['a short hash', ['a'.repeat(63)]],
-  ])('throws for %s instead of dropping its protection', async (_label, value) => {
-    const doc = createDoc()
+  ])('derives the payload set for %s', async (_label, value) => {
+    const doc = mediaDoc()
     installDatabase([snapshotRow(doc, { mediaHashes: value })])
-    await expect(listSnapshotMediaHashes(doc.project.id)).rejects.toThrow()
+    const listed = await listSnapshots(doc.project.id)
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).not.toHaveProperty('mediaHashes')
+    await expect(listSnapshotMediaHashes(doc.project.id)).resolves.toEqual([HASH])
+  })
+})
+
+describe('snapshot identity', () => {
+  it('skips a row whose payload names another project', async () => {
+    const payload = mediaDoc()
+    payload.project.id = 'other-project'
+    installDatabase([snapshotRow(payload, { id: 'wrong-project', projectId: 'row-project' })])
+    await expect(listSnapshots('row-project')).resolves.toEqual([])
+    await expect(readSnapshot('wrong-project')).resolves.toBeNull()
+  })
+})
+
+describe('clearUnreadableSnapshots', () => {
+  it('removes only unreadable rows and keeps readable other-document rows', async () => {
+    const doc = mediaDoc()
+    const other = mediaDoc()
+    other.project.id = doc.project.id
+    other.project.documentId = 'other-document'
+    const forged = mediaDoc()
+    forged.project.id = 'other-project'
+    installDatabase([
+      snapshotRow(doc, { id: 'good' }),
+      snapshotRow(other, { id: 'other-document-row' }),
+      snapshotRow(forged, { id: 'mismatch', projectId: doc.project.id }),
+      snapshotRow(doc, { id: 'bad', json: 'not json', mediaHashes: [] }),
+    ])
+    await expect(clearUnreadableSnapshots(doc.project.id)).resolves.toBe(2)
+    expect(rows.map((row) => row.id).sort()).toEqual(['good', 'other-document-row'])
   })
 })
 

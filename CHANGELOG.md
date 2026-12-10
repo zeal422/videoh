@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.37.1] - 2026-12-10
+
+### Fixed
+
+- VTT import now scans tags with a linear `indexOf` pass instead of a global regex that backtracked `[^>]*` to the end of the cue at every `<b` start. A hostile 300 KB cue can no longer block the main thread for tens of seconds, and a stray `<` before a real tag no longer consumes that tag's `>`, so `<i>a < b</i>` keeps `a < b` and its italic flag.
+- Editor shortcuts are suspended while any Radix dialog is open, so Delete, a tool key, or Ctrl+Z cannot edit the document behind Replace Clip, Storage, Shortcuts, or the dirty-install confirmation.
+- Clean Unused Media re-reads the live reference set after the retained Recent Projects scan, closing the window where an edit could reference an already-stored hash before the frozen keep set reached the deletes.
+- Recent Projects derives `bytes` from the stored payload and derives cleanup hashes from the parsed document instead of trusting the row's cached size or hash list.
+- `listRecentProjects` and `readRecentProject` skip or refuse a row whose payload names a different project. Snapshot reads and the cleanup hash scan validate the same identity against `projectId` and `documentId`, so a row stored under one project cannot shield another project's media or hide from the unreadable-version recovery action.
+- The Storage dialog preflights the current project's recent copy. An unreadable copy blocks Clean Unused Media and can be permanently deleted after a revalidating read; a storage failure offers Retry and never arms the delete. The cleaner still re-reads recent-copy hashes at clean time.
+- Version History can delete unreadable saved versions for a project, so a corrupt or future-version row from another document no longer blocks Clean Unused Media with no recovery path. The Storage dialog says the deletion is permanent, and an open dialog resets its phase and armed confirmation when the project or document identity changes, so a retired removal cannot leave the new identity stuck on a working phase or publish the previous document's readiness key. Removing unreadable versions restarts the recent-copy preflight, so the dialog cannot stay on a pending check with Clean disabled.
+- The replaced-source scan resolves duplicate media ids with the same first entry as `findMedia`, so a hand-edited file cannot release and rebuild a pooled element on every document change.
+- Replace Clip resolves the incoming transition from timeline order, not array order, so an out-of-order hostile file cannot skip the transition duration check.
+- Manual saves pass the captured `savedAt` to the manual snapshot, so a slow older save cannot sort newer than a later one.
+- A replaced audio source clears the old element's in-flight recovery lock, so the replacement source can recover instead of waiting for the stale reload. The stale-mute path clears only a lock that still belongs to the old source, so a recovery already owning the replacement element keeps it.
+- Export Still Frame refuses when the project changed during its async render, and rechecks the current still plan before downloading.
+- `parsePresetEntries` handles a sparse array with a controlled validation error, and `presetFromClip` refuses more than 32 effects at build time with the same message the store uses.
+- A hidden Markers tab no longer rescans markers or clip owners on every transient document change, and keeps its local filters while it is away.
+- The history row is labeled Oldest retained state, which stays true after the 100-edit trim.
+- The battery PNG decoder bounds inflate output, reports RGB images as opaque, requires a single first-chunk IHDR, rejects Adam7 interlacing, and requires the normal still to be non-uniform so a wrong solid frame cannot pass.
+- The replaced-source scan builds one clip and media map per document change instead of calling `findClip` and `findMedia` per pooled clip.
+
+### Tests and docs
+
+- Added regression coverage for the VTT scan bound, modal keyboard ownership, the cleanup re-read after the recent scan, recent payload identity and derived sizes, unreadable-version removal, out-of-order incoming transitions, the saved snapshot timestamp, replaced-source recovery, still-export revalidation, sparse preset entries, the preset entry cap, inactive marker panels, the history label, the Storage identity phase reset, the cleanup identity scan, the VTT stray-`<` case, replacement-source recovery ownership, the Storage removal document identity guard, write-only snapshot hash reads, the recent-copy preflight, retry, targeted delete, and stale-result guards, the snapshot-removal preflight restart, and duplicate-media playback identity. The suite is 168 files and 5,013 tests.
+- Updated README, architecture, flows, testing, structure, release notes, roadmap, and changelog for 0.37.1.
+
 ## [0.37.0] - 2026-12-08
 
 ### Added

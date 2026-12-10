@@ -1202,8 +1202,19 @@ and the Media tab. On desktop, opening the Generate Captions dialog reveals the 
   reachable from the live doc, both history stacks, the autosave slot for this project, every retained
   version-history snapshot for the project (all document ids), every retained Recent Projects copy,
   and every claim shard, and it reports the reclaimed size. The snapshot scan derives references from
-  each payload and blocks cleanup if any row for the project is unreadable, so a cached or partial
-  list can never delete protected media.
+  each payload and blocks cleanup if any row for the project is unreadable or names another project or
+  document, so a cached or partial list can never delete protected media. The live reference set is
+  read again after the retained
+  Recent Projects scan, so an edit that lands during that last await is still in the keep set. The
+  Storage dialog offers Delete unreadable versions, which deletes only rows that fail validation and
+  then rescans, so a corrupt or future-version row cannot block cleanup forever. The label and note
+  say that deletion is permanent; readable versions are kept. Before Clean can be armed, the dialog
+  also checks the current project's recent copy: an unreadable row blocks the action and can be
+  permanently deleted after a revalidating read, while a transient storage failure offers Retry and
+  never arms the delete. The cleaner still re-reads the recent hashes at clean time. An open dialog
+  resets its phase and drops an armed confirmation when the project or document identity changes,
+  and a pending removal also rechecks the captured document id, so a same-project replacement cannot
+  publish the previous document's readiness key or leave the new identity stuck on a working phase.
   Same-tab imports, relinks, Freeze Frame writes, and
   rehydration wait for a running clean, so a candidate hash cannot be rewritten between the reference
   snapshot and the delete. A nested operation passes its parent reservation token while a clean
@@ -1495,7 +1506,7 @@ A read-only audit of the 0.28.4 tree produced 26 fixes. The flow-visible changes
 - **Freeze Frame:** the source seek goes through `clampSourceTime`, so a reversed head and an over-consuming `timeScale` ramp capture the last readable frame the monitor and export show.
 - **Text drag:** the gesture captures its clip id at pointerdown. A selection switch or a playhead move outside that clip cancels the transient instead of writing the newly selected clip or dereferencing an undefined one, and the release rechecks the same validity so a change after the last frame cannot commit a stale preview, including a release outside the canvas that the shell safety net would otherwise commit.
 - **Monitor hit testing:** the transform gizmo root spans the monitor but no longer hit-tests it. Its move box and handles opt in, so a click outside them reaches the canvas and starts the text drag, while a click on the box runs the same style-anchor move through the gizmo. Pointer capture keeps a started gizmo gesture on the root.
-- **Playback:** the image cache records the URL it decoded from, so a relink with no project epoch reloads the picture. An audio recovery carries an ownership token alongside its element, is cleared with the failure budget on project replacement, and its late completion can only clear its own lock, so it cannot mute a reused clip id or unlock a newer recovery in the new project. A suspended AudioContext uses the performance clock and re-anchors from the playhead on either clock transition, so a suspension between ticks cannot reuse a stale performance anchor. Presented-frame callbacks are cancelled on release, partner release, and dispose.
+- **Playback:** the image cache records the URL it decoded from, so a relink with no project epoch reloads the picture. An audio recovery carries an ownership token alongside its element, is cleared with the failure budget on project replacement, and its late completion can only clear its own lock, so it cannot mute a reused clip id or unlock a newer recovery in the new project. When a replaced or relinked source releases its old element, that element's recovery lock is cleared too, so the replacement source can recover instead of waiting for the stale reload. The stale-mute path checks the recovery element and its source identity, so it does not clear a recovery already running on the replacement element. A suspended AudioContext uses the performance clock and re-anchors from the playhead on either clock transition, so a suspension between ticks cannot reuse a stale performance anchor. Presented-frame callbacks are cancelled on release, partner release, and dispose.
 - **Offline gates:** `hasOfflineMedia` and `offlineAudibleMedia` share one span-aware walk. A child compound propagates `min(parentLimitEnd, startAt + clip.duration)`, so media a compound never renders cannot block an export; an equivalent sequence window at any root position is scanned once, a compound's unused inPoint does not shift the child window, the walk stops after the first offline hit, and the audio gate still stops at a muted or soloed-out compound.
 - **Autosave:** the resume write compares the document it serialized before reporting saved, an older retry completion returns when a newer retry replaced it, and a `read-only` result reports "Autosave off" in both the debounced and resume paths.
 - **Hydration and commands:** hydration drops a clip whose material kind does not fit its lane and warns with its own count, and `addSequence` applies the same lane predicate to every supplied clip so an accepted sequence survives a save and reload, the sequence graph check is iterative and throws before a deep chain can overflow the stack, `addClip` normalizes `inPoint` for every kind, `addTrack` refuses an unknown kind, and `setTextStyle` merges then sanitizes through the hydration range. Live placement classifies any string text as text material too, so a clip carrying both media and text is refused on a video or audio lane instead of being accepted and then dropped on reload.
@@ -1530,36 +1541,56 @@ A read-only audit of the 0.31.3 tree produced seven verified fixes. The flow-vis
   install baseline, every manual save, and Snapshot now. Records carry a `projectEpoch` as metadata, but listing and dedupe are scoped by the durable
   `Project.documentId` so history survives a reload and a snapshot restore while a same-id
   replacement stays separate; a legacy file without the field derives a stable text-hash identity, so
-  reopening the unchanged original keeps its session history. Dedupe compares the serialized Doc with
-  `savedAt` removed; retention keeps 20 snapshots and 200 MB per project. Each write holds media activity from
-  payload capture through the IndexedDB commit, so a concurrent clean cannot miss it. Restore writes
-  the stored JSON to a File and calls the normal open path. Clear all requires confirmation before
-  deleting the document's snapshots.
-- **Recent Projects.** The ten newest saves (200 MB) are stored as serialized Docs but listed from
-  metadata only, so the dialog never materializes every payload; opening one reads its stored copy
-  through the same path, so validation, media claims, and the dirty guard apply. A snapshot write
-  holds media activity until its record commits, so a concurrent clean sees it. Clear all requires
-  confirmation; a single named Remove stays immediate.
+  reopening the unchanged original keeps its session history. A read also compares the payload's
+  project and document identity with the record, so a row keyed for one project cannot install
+  another. Dedupe compares the serialized Doc with `savedAt` removed; retention keeps 20 snapshots
+  and 200 MB per project. Each write holds media activity from payload capture through the IndexedDB
+  commit, so a concurrent clean cannot miss it. Manual saves pass the captured save time into the
+  manual snapshot, so ordering does not depend on when the deferred write lands. Restore writes the
+  stored JSON to a File and calls the normal open path. Clear all requires confirmation before
+  deleting the document's snapshots; unreadable rows are removed explicitly from the Storage
+  dialog.
+- **Recent Projects.** The ten newest saves (200 MB) are stored as serialized Docs and listed one row
+  at a time from metadata plus a validation parse, so a corrupt payload is never offered as openable
+  and the dialog does not build every Doc at once. Opening one reads its stored copy through the same
+  path, so validation, media claims, and the dirty guard apply. Listing skips a row whose payload
+  names another project, and `readRecentProject` refuses it. Byte sizes and cleanup hashes are
+  derived from the payload, not trusted from the row. The Storage dialog preflights the current
+  project's retained copy for cleanup; an unreadable row blocks Clean until the user deletes it, and
+  the delete re-reads the row so a copy repaired after the scan is kept. A transient read failure
+  offers Retry instead. A snapshot write holds media activity until its
+  record commits, so a concurrent clean sees it. Clear all requires confirmation; a single named
+  Remove stays immediate.
 - **Effect presets.** A preset stores crop, chroma key, motion blur, and track-matte entries.
   Track mattes keep the original track id, the relative offset above the clip, and a display name;
   the apply dialog resolves the target sequence and allows a per-matte override. Applying merges by
   effect type, preserves intentional duplicates in the preset, regenerates ids, clamps keyframes to
-  the target duration, and re-checks the adjustment-layer allowlist.
+  the target duration, and re-checks the adjustment-layer allowlist. A sparse entry array is refused
+  with a controlled validation error, and a clip with more than 32 effects refuses at build time with
+  the same message the store uses.
 - **Replace Clip.** The command resolves one unlinked clip or the complete link group, validates every
   role and lane lock, preserves every other field, and clamps or refuses timing by the documented
   rules. The clip context menu targets the clicked clip; the top-level Clip menu keeps the primary
   selection. A linked group with different sources shows Multiple sources and starts unselected. Both
-  adjacent transitions must survive; markers stay on the clip.
+  adjacent transitions must survive; the incoming one is resolved from timeline order, not the array
+  order a file may have preserved. Markers stay on the clip.
 - **VTT import.** `parseVtt` handles the header metadata, NOTE/STYLE/REGION blocks, identifiers,
-  timestamps, entities, and one-pass tag stripping. Only a truly empty line ends a cue block, and
-  inline timestamps are removed before whole-cue emphasis is checked. Whole-cue bold/italic become
-  clip style flags; partial styling and cue settings are reported as separate counts.
+  timestamps, entities, and one-pass tag stripping. Tag scans locate the closing `>` with `indexOf`
+  before parsing the body, so an unterminated run stays linear instead of backtracking to the end at
+  every opening. A stray `<` before a real tag is retried against the same cached `>` before that
+  span is skipped, so it cannot consume the `>` that closes emphasis. Only a truly empty line ends a
+  cue block, and inline timestamps are removed before whole-cue emphasis is checked. Whole-cue
+  bold/italic become clip style flags; partial styling and cue settings are reported as separate
+  counts.
 - **Export Still Frame.** The plan allows an empty frame, the renderer fills the PNG canvas black, and
-  the action rechecks the project token and active sequence after rendering before downloading.
+  the action rechecks the project token, active sequence, document revision, and current still plan
+  after rendering before downloading.
 - **Shortcut remapping.** One registry maps every default combo and alias to a binding id. The
-  keyboard hook resolves the pressed combo and applies its context gate. The remap dialog suspends
-  the dispatcher during capture and refuses a conflict with the owner's name; menu, toolbar, clip
-  menu, and Inspector hints all read the resolved display.
+  keyboard hook resolves the pressed combo and applies its context gate. Any open Radix dialog
+  suspends the dispatcher, so a focused dialog button cannot trigger Delete, a tool key, or undo
+  behind the overlay. The remap dialog also suspends the dispatcher during capture and refuses a
+  conflict with the owner's name; menu, toolbar, clip menu, and Inspector hints all read the resolved
+  display.
 - **Track effects.** Audio tracks carry a three-band EQ, compressor, and denoise flag in format v14.
   The track bus always builds stable input/EQ/output nodes and rebuilds only the switch-dependent
   internals, so clips, child buses, and meters stay connected. `trackMixKey` remains audibility-only.

@@ -5200,6 +5200,8 @@ describe('audio mute badge and retry ownership (0.29.5)', () => {
       core.noteDocChanged(doc)
       expect(core['failedAudioClips'].has('a1')).toBe(true)
       expect(events).toEqual([['a1', true]])
+      // Simulate the old element's reload still holding the recovery lock.
+      core['audioRecovery'].set('a1', { el: oldEl, token: 1 })
 
       const fresh = createMediaAsset({
         kind: 'audio',
@@ -5217,6 +5219,7 @@ describe('audio mute badge and retry ownership (0.29.5)', () => {
       ])
       expect(core['failedAudioClips'].has('a1')).toBe(false)
       expect(core['pendingAudioRetries'].has('a1')).toBe(false)
+      expect(core['audioRecovery'].has('a1')).toBe(false)
       expect(core['pool'].peek('a1')).toBeUndefined()
       // The release reached the old element itself, not just the pool map.
       expect(oldEl.getAttribute('src')).toBeNull()
@@ -5284,6 +5287,40 @@ describe('audio mute badge and retry ownership (0.29.5)', () => {
         ['a1', true],
         ['a1', false],
       ])
+    } finally {
+      core.dispose()
+    }
+  })
+
+  it('keeps a replacement source recovery when a stale mute is cleared', async () => {
+    const { doc } = pairDoc()
+    const { core } = makeCore(doc)
+    try {
+      await muteTwin(core)
+      core.retryAudio('a1')
+      // The failed retry may retain its errored element; force the no-element
+      // path the pool cannot inspect, as the stale-mute cleanup handles.
+      if (core['pool'].peek('a1')) core['releaseClip']('a1')
+      expect(core['pool'].peek('a1')).toBeUndefined()
+
+      const fresh = createMediaAsset({
+        kind: 'audio',
+        name: 'fresh.wav',
+        duration: 10,
+        url: 'blob:fresh',
+      })
+      doc.media.push(fresh)
+      const clip = doc.project.tracks[1].clips[0]!
+      clip.mediaId = fresh.id
+      const freshEl = core['pool'].get(clip, fresh, fresh.url) as HTMLAudioElement
+      core['audioRecovery'].set('a1', { el: freshEl, token: 99 })
+
+      // The recorded mute belongs to the old source. Clearing it must not drop
+      // the recovery that already owns the replacement element.
+      core.noteDocChanged(doc)
+      expect(core['pendingAudioRetries'].has('a1')).toBe(false)
+      expect(core['explicitAudioRetries'].has('a1')).toBe(false)
+      expect(core['audioRecovery'].get('a1')?.el).toBe(freshEl)
     } finally {
       core.dispose()
     }
@@ -5971,6 +6008,36 @@ describe('track mix and mixer levels (0.35.0)', () => {
       expect(core.getMixerLevels().panAvailable).toBe(true)
     } finally {
       vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('replaced-source media identity (0.37.1)', () => {
+  it('keeps the pooled element when a duplicate media id resolves to the first asset', () => {
+    const { doc, asset } = makeDoc()
+    const clip = addVideoClip(doc, { id: 'c1', mediaId: asset.id, start: 0, duration: 5 })
+    const { core } = makeCore(doc)
+    try {
+      const el = core['pool'].get(clip, asset)
+      expect(core['pool'].peek(clip.id)).toBe(el)
+      // A hand-edited file can carry two assets with the same id. The playback
+      // path resolves assets with `findMedia` (first match), so the release
+      // scan must not compare the pooled source against the last duplicate.
+      const duplicate = createMediaAsset({
+        kind: 'video',
+        name: 'duplicate.mp4',
+        duration: 5,
+        width: 640,
+        height: 360,
+        url: 'blob:duplicate',
+      })
+      duplicate.id = asset.id
+      doc.media.push(duplicate)
+      core['releaseReplacedSources'](doc)
+      expect(core['pool'].peek(clip.id)).toBe(el)
+      expect(el.getAttribute('src')).toBe('blob:video')
+    } finally {
+      core.dispose()
     }
   })
 })

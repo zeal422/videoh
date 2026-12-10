@@ -276,7 +276,9 @@ const PRESET_KEY_MAX = 200
 export function parsePresetEntries(raw: unknown): EffectEntry[] {
   if (!Array.isArray(raw) || raw.length === 0) throw new Error('A preset needs at least one effect')
   if (raw.length > PRESET_ENTRIES_MAX) throw new Error('The preset has too many effects')
-  const entries = raw.map(parsePresetEntry)
+  // Array.from visits holes as undefined, so a sparse command payload gets the
+  // controlled entry error instead of dereferencing a hole in the id loop.
+  const entries = Array.from(raw, parsePresetEntry)
   const ids = new Set<string>()
   for (const entry of entries) {
     if (ids.has(entry.id)) throw new Error('The preset has duplicate effect ids')
@@ -367,6 +369,10 @@ export function presetFromClip(
 ): EffectPreset {
   const entries = clip.effects ?? []
   if (entries.length === 0) throw new Error('This clip has no effects to save')
+  // The store re-parses every preset and refuses more than 32 entries. Refuse
+  // at build time so a legitimate large stack fails with the same message
+  // before any portable matte work runs.
+  if (entries.length > PRESET_ENTRIES_MAX) throw new Error('The preset has too many effects')
   const tracks = sequenceTracks(doc, sequenceId)
   const clipIndex = tracks.findIndex((track) => track.clips.some((entry) => entry.id === clip.id))
   if (clipIndex === -1) throw new Error('The clip is not in this sequence')

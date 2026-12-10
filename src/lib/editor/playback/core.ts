@@ -835,20 +835,47 @@ export class PlaybackCore {
    * unchanged keeps the element and its state (a mute survives a trim).
    */
   private releaseReplacedSources(doc: Doc): void {
-    for (const clipId of [...this.pool.ids()]) {
+    const poolIds = [...this.pool.ids()]
+    const mutedIds = new Set([
+      ...this.failedAudioClips,
+      ...this.pendingAudioRetries,
+      ...this.explicitAudioRetries,
+    ])
+    // Nothing to reconcile: skip the document walk entirely.
+    if (poolIds.length === 0 && mutedIds.size === 0) return
+    // Build the lookup maps once per document change. Calling `findClip` and
+    // `findMedia` for every pooled clip made this scan O(pool x document) on
+    // every transient drag frame.
+    const clipById = new Map<string, Clip>()
+    for (const track of doc.project.tracks) {
+      for (const clip of track.clips) if (!clipById.has(clip.id)) clipById.set(clip.id, clip)
+    }
+    for (const sequence of doc.project.sequences ?? []) {
+      for (const track of sequence.tracks) {
+        for (const clip of track.clips) if (!clipById.has(clip.id)) clipById.set(clip.id, clip)
+      }
+    }
+    const mediaById = new Map<string, MediaAsset>()
+    // `findMedia` returns the first match; keep the same winner when a
+    // hand-edited file carries duplicate asset ids.
+    for (const asset of doc.media) if (!mediaById.has(asset.id)) mediaById.set(asset.id, asset)
+    for (const clipId of poolIds) {
       const el = this.pool.peek(clipId)
-      const found = findClip(doc, clipId)
-      if (!el || !found) continue
-      const asset = findMedia(doc, found.clip.mediaId)
+      const clip = clipById.get(clipId)
+      if (!el || !clip) continue
+      const asset = clip.mediaId ? mediaById.get(clip.mediaId) : undefined
       // Relinking keeps the asset id and changes its URL. The pooled source
       // must be released for that change too, or a retained mute would keep
       // skipping the clip before the pool can acquire the new URL.
-      const sameAsset = el.dataset.assetId === found.clip.mediaId
+      const sameAsset = el.dataset.assetId === clip.mediaId
       const sameUrl = !asset || el.getAttribute('src') === this.mediaUrl(asset)
       if (sameAsset && sameUrl) continue
       this.releaseClip(clipId)
       this.releasePartner(clipId)
       this.clearMutedAudio(clipId)
+      // The old element's in-flight recovery must not lock the replacement
+      // source out of recovery. Only delete the lock this element owns.
+      if (this.audioRecovery.get(clipId)?.el === el) this.audioRecovery.delete(clipId)
       this.recoveryRecords.delete(clipId)
       this.noticeRanges.delete(clipId)
       this.deferredErrors.delete(clipId)
@@ -857,21 +884,29 @@ export class PlaybackCore {
     // A mute can outlive its pooled element: marking a retry pending releases
     // an errored element. Compare the recorded source identity so a relink or
     // proxy URL change drops the stale mute even with no element to inspect.
-    for (const clipId of new Set([
-      ...this.failedAudioClips,
-      ...this.pendingAudioRetries,
-      ...this.explicitAudioRetries,
-    ])) {
+    for (const clipId of mutedIds) {
       const recorded = this.mutedAudioSources.get(clipId)
       if (recorded === undefined) continue
-      const found = findClip(doc, clipId)
-      if (!found) continue
-      const asset = findMedia(doc, found.clip.mediaId)
+      const clip = clipById.get(clipId)
+      if (!clip) continue
+      const asset = clip.mediaId ? mediaById.get(clip.mediaId) : undefined
       if (!asset) continue
-      if (recorded === this.sourceIdentity(found.clip.mediaId ?? '', this.mediaUrl(asset))) {
+      if (recorded === this.sourceIdentity(clip.mediaId ?? '', this.mediaUrl(asset))) {
         continue
       }
       this.clearMutedAudio(clipId)
+      const recovery = this.audioRecovery.get(clipId)
+      if (!recovery) continue
+      // Clear only a lock that belonged to the muted source or whose element
+      // the pool no longer holds. A recovery already running on the
+      // replacement source must keep its lock.
+      const recoveryIdentity = this.sourceIdentity(
+        recovery.el.dataset.assetId ?? '',
+        recovery.el.getAttribute('src') ?? '',
+      )
+      if (recoveryIdentity === recorded || recovery.el !== this.pool.peek(clipId)) {
+        this.audioRecovery.delete(clipId)
+      }
     }
   }
 

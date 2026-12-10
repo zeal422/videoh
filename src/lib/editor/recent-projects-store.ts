@@ -6,9 +6,9 @@
  * and 200 MB. A corrupt record is skipped; one oversized record is skipped
  * instead of evicting every other project.
  *
- * Listing and retention walk a cursor and keep only metadata, because a full
- * payload can be tens of megabytes and ten of them can approach the budget.
- * The dialog reads one payload through `readRecentProject` when it opens it.
+ * Listing walks a cursor, validates each payload before offering it as
+ * openable, and returns metadata only; the dialog reads one payload through
+ * `readRecentProject` when it opens it. Retention also works from metadata.
  */
 import { RECENT_PROJECTS_BYTES, RECENT_PROJECTS_LIMIT } from './constants'
 import { collectMediaHashes } from './media-cleanup-plan'
@@ -28,7 +28,7 @@ export interface RecentProjectSummary {
   updatedAt: string
   savedAt: string
   bytes: number
-  /** Payload length in UTF-16 code units, used to validate `bytes`. */
+  /** Stored payload-length stamp; `bytes` is always derived from the payload. */
   jsonLength?: number
   /** Content hashes the retained copy needs, so cleanup keeps its media. */
   mediaHashes: string[]
@@ -78,44 +78,30 @@ function parseRecentProject(raw: unknown): RecentProjectRecord | null {
   }
   if (typeof record.json !== 'string' || record.json.trim() === '') return null
   let mediaHashes: string[]
-  if (record.mediaHashes !== undefined) {
-    if (!Array.isArray(record.mediaHashes) || !record.mediaHashes.every(isValidContentHash)) {
-      return null
-    }
+  if (Array.isArray(record.mediaHashes) && record.mediaHashes.every(isValidContentHash)) {
     mediaHashes = [...record.mediaHashes]
   } else {
-    // A row written before the reference list existed has to derive it once.
-    // A corrupt payload is not offered as openable and is skipped by listing.
+    // The cached list is metadata. A stale or invalid list must not make a
+    // readable payload unopenable or block cleanup; derive the set instead.
+    // A row written before the list existed takes this path too. A corrupt
+    // payload is still not offered as openable and is skipped by listing.
     try {
       mediaHashes = collectMediaHashes(parseSerializedDoc(record.json).doc)
     } catch {
       return null
     }
   }
-  // The byte budget is a trust boundary. Use a stored size only when its
-  // payload-length stamp matches and the value is in the plausible UTF-8
-  // range; otherwise re-encode the payload and use the real size.
+  // Both the byte count and its length stamp live in the row, so a stored size
+  // proves nothing. Derive the real UTF-8 size on every read, as the snapshot
+  // store does; this row may have been seeded or edited outside the write path.
   const jsonLength = record.json.length
-  const stampedLength =
-    typeof record.jsonLength === 'number' && record.jsonLength === jsonLength
-      ? jsonLength
-      : undefined
-  const storedBytes =
-    typeof record.bytes === 'number' && Number.isInteger(record.bytes) ? record.bytes : undefined
-  const bytes =
-    storedBytes !== undefined &&
-    stampedLength !== undefined &&
-    storedBytes >= jsonLength &&
-    storedBytes <= jsonLength * 3
-      ? storedBytes
-      : byteLength(record.json)
   return {
     projectId: record.projectId,
     name: record.name,
     updatedAt: record.updatedAt,
     savedAt: record.savedAt,
     json: record.json,
-    bytes,
+    bytes: byteLength(record.json),
     jsonLength,
     mediaHashes,
   }
@@ -130,6 +116,36 @@ function summaryOf(record: RecentProjectRecord): RecentProjectSummary {
     bytes: record.bytes,
     jsonLength: record.jsonLength,
     mediaHashes: record.mediaHashes,
+  }
+}
+
+export type RecentProjectReferenceStatus = 'missing' | 'readable' | 'unreadable'
+
+type RecentProjectReference =
+  | { status: 'missing' }
+  | { status: 'unreadable'; reason: 'corrupt' | 'project' }
+  | { status: 'readable'; doc: Doc }
+
+/**
+ * The cleanup reference set only needs the stored payload and its project
+ * identity. Metadata such as the display name or date does not block cleanup,
+ * so this deliberately matches `listRecentProjectMediaHashes`.
+ */
+function recentProjectReference(raw: unknown, projectId: string): RecentProjectReference {
+  if (raw === undefined) return { status: 'missing' }
+  if (typeof raw !== 'object' || raw === null) {
+    return { status: 'unreadable', reason: 'corrupt' }
+  }
+  const json = (raw as { json?: unknown }).json
+  if (typeof json !== 'string' || json.trim() === '') {
+    return { status: 'unreadable', reason: 'corrupt' }
+  }
+  try {
+    const doc = parseSerializedDoc(json).doc
+    if (doc.project.id !== projectId) return { status: 'unreadable', reason: 'project' }
+    return { status: 'readable', doc }
+  } catch {
+    return { status: 'unreadable', reason: 'corrupt' }
   }
 }
 
@@ -234,9 +250,12 @@ export async function listRecentProjects(): Promise<RecentProjectSummary[]> {
         const parsed = parseRecentProject(cursor.value)
         if (parsed) {
           // The dialog hands this JSON to the normal open path. A metadata-valid
-          // row with an unreadable payload must not appear as openable.
+          // row with an unreadable payload, or one whose payload names another
+          // project, must not appear as openable.
           try {
-            parseSerializedDoc(parsed.json)
+            if (parseSerializedDoc(parsed.json).doc.project.id !== parsed.projectId) {
+              throw new Error('The recent project copy belongs to another project')
+            }
             listed.push(summaryOf(parsed))
           } catch {
             // Skip an unreadable copy; the other rows stay usable.
@@ -276,7 +295,9 @@ export async function readRecentProject(projectId: string): Promise<RecentProjec
     })
     const parsed = parseRecentProject(raw)
     if (!parsed) throw new Error('The recent project copy is unreadable')
-    parseSerializedDoc(parsed.json)
+    if (parseSerializedDoc(parsed.json).doc.project.id !== parsed.projectId) {
+      throw new Error('The recent project copy belongs to another project')
+    }
     return parsed
   } finally {
     database.close()
@@ -295,10 +316,86 @@ export async function listRecentProjectMediaHashes(projectId: string): Promise<s
         reject(transaction.error ?? new Error('Recent project storage failed'))
     })
     if (raw === undefined) return []
-    const parsed = parseRecentProject(raw)
-    if (!parsed) throw new Error('The recent project copy is unreadable')
-    parseSerializedDoc(parsed.json)
-    return parsed.mediaHashes
+    const reference = recentProjectReference(raw, projectId)
+    if (reference.status === 'missing') return []
+    if (reference.status === 'unreadable') {
+      throw new Error(
+        reference.reason === 'project'
+          ? 'The recent project copy belongs to another project'
+          : 'The recent project copy is unreadable',
+      )
+    }
+    // The payload is the reference set. Metadata and the cached hash list are
+    // not trusted here: a row that listing skips for a bad name or date must
+    // still not block cleanup.
+    return collectMediaHashes(reference.doc)
+  } finally {
+    database.close()
+  }
+}
+
+/**
+ * Whether the retained copy can supply cleanup references. A read failure
+ * rejects; only a successfully read row can be classified unreadable.
+ */
+export async function recentProjectReferenceStatus(
+  projectId: string,
+): Promise<RecentProjectReferenceStatus> {
+  const database = await openDatabase()
+  try {
+    const raw = await new Promise<unknown>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, 'readonly')
+      const request = transaction.objectStore(STORE_NAME).get(projectId)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () =>
+        reject(transaction.error ?? new Error('Recent project storage failed'))
+    })
+    return recentProjectReference(raw, projectId).status
+  } finally {
+    database.close()
+  }
+}
+
+export type RecentProjectRecovery = 'deleted' | 'readable' | 'missing'
+
+/**
+ * Remove the retained copy for one project only when it still cannot supply
+ * cleanup references. Re-reads and revalidates inside the write transaction,
+ * so a copy repaired after the preflight is kept. A storage failure rejects
+ * before any delete.
+ */
+export async function deleteUnreadableRecentProject(
+  projectId: string,
+): Promise<RecentProjectRecovery> {
+  const database = await openDatabase()
+  try {
+    return await new Promise<RecentProjectRecovery>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, 'readwrite')
+      const store = transaction.objectStore(STORE_NAME)
+      const request = store.get(projectId)
+      let result: RecentProjectRecovery = 'missing'
+      request.onsuccess = () => {
+        try {
+          const reference = recentProjectReference(request.result, projectId)
+          if (reference.status === 'readable') {
+            result = 'readable'
+            return
+          }
+          if (reference.status === 'missing') return
+          store.delete(projectId)
+          result = 'deleted'
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)))
+        }
+      }
+      request.onerror = () =>
+        reject(transaction.error ?? new Error('Recent project storage failed'))
+      transaction.oncomplete = () => resolve(result)
+      transaction.onerror = () =>
+        reject(transaction.error ?? new Error('Recent project storage failed'))
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error('Recent project storage aborted'))
+    })
   } finally {
     database.close()
   }

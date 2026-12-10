@@ -42,6 +42,7 @@ let height = 0
 let bitDepth = 0
 let colorType = 0
 let trns = null
+let sawIhdr = false
 let sawIend = false
 const idat = []
 while (offset < f.length) {
@@ -55,10 +56,18 @@ while (offset < f.length) {
   const actualCrc = crc32(f.subarray(offset + 4, offset + 8 + length))
   if (storedCrc !== actualCrc) throw new Error(`bad PNG CRC in ${type}`)
   if (type === 'IHDR') {
+    // IHDR must be the first chunk and appear exactly once. The interlace
+    // method is 0 for every image this tool accepts; Adam7 would need a
+    // different scanline layout, not just a bigger buffer.
+    if (sawIhdr) throw new Error('duplicate PNG IHDR chunk')
+    if (offset !== 8) throw new Error('PNG IHDR is not the first chunk')
+    if (length !== 13) throw new Error('PNG IHDR chunk is not 13 bytes')
+    sawIhdr = true
     width = data.readUInt32BE(0)
     height = data.readUInt32BE(4)
     bitDepth = data[8]
     colorType = data[9]
+    if (data[12] !== 0) throw new Error('interlaced PNG is not supported')
   }
   if (type === 'tRNS') trns = data
   if (type === 'IDAT') idat.push(data)
@@ -70,6 +79,7 @@ while (offset < f.length) {
   offset += 12 + length
 }
 if (!sawIend) throw new Error('PNG has no IEND chunk')
+if (!sawIhdr) throw new Error('PNG has no IHDR chunk')
 if (width !== wantW || height !== wantH) {
   throw new Error(`dimensions ${width}x${height} != ${wantW}x${wantH}`)
 }
@@ -80,9 +90,11 @@ if (colorType === 2 && trns !== null) {
   throw new Error('RGB tRNS transparency is not supported')
 }
 
-const raw = inflateSync(Buffer.concat(idat))
 const stride = width * bpp
 const expected = height * (stride + 1)
+// Bound the inflate before it materializes a decompression bomb. The exact
+// length check below still catches a short result.
+const raw = inflateSync(Buffer.concat(idat), { maxOutputLength: expected })
 if (raw.length !== expected) {
   throw new Error(`truncated PNG data: ${raw.length} bytes, expected ${expected}`)
 }
@@ -110,13 +122,20 @@ for (let y = 0; y < height; y += 1) {
   }
 }
 
+// RGB has no alpha channel and is opaque by construction. RGBA starts
+// opaque and the loop below clears this if any pixel is not fully opaque.
 let alpha = true
 let black = true
+let uniform = true
+let firstColor = -1
 for (let y = 0; y < height; y += 1) {
   for (let x = 0; x < width; x += 1) {
     const i = y * stride + x * bpp
     if (bpp === 4 && pixels[i + 3] !== 255) alpha = false
     if (pixels[i] !== 0 || pixels[i + 1] !== 0 || pixels[i + 2] !== 0) black = false
+    const color = (pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2]
+    if (firstColor === -1) firstColor = color
+    else if (color !== firstColor) uniform = false
   }
 }
-console.log(`${width}x${height} alpha=${alpha} black=${black}`)
+console.log(`${width}x${height} alpha=${alpha} black=${black} uniform=${uniform}`)

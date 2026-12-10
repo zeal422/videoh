@@ -277,6 +277,16 @@ describe('parseVtt', () => {
     expect(() => parseVtt('\u0000<<<>>>\n\n\u0000 --> \u0000')).not.toThrow()
     expect(parseVtt('').cues).toEqual([])
   })
+
+  it('parses a long unterminated emphasis run in linear time', { timeout: 2_000 }, () => {
+    // The old global-regex scan backtracked `[^\>]*` to the end of the cue
+    // at every `<b ` start. This input took several seconds; the linear
+    // scan finishes in milliseconds well inside the test timeout.
+    const body = '<b '.repeat(40_000)
+    const result = parseVtt(`WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n${body}`)
+    expect(result.cues).toHaveLength(1)
+    expect(result.cues[0]?.bold).toBe(false)
+  })
 })
 
 describe('importCaptions style flags', () => {
@@ -335,6 +345,12 @@ describe('VTT parser edge branches', () => {
     expect(parseVtt(cue('', '<foo>x</foo>')).cues[0]?.text).toBe('x')
   })
 
+  it('does not let a stray < consume a later closing tag', () => {
+    const result = parseVtt(cue('', '<i>a < b</i>'))
+    expect(result.cues[0]).toMatchObject({ text: 'a < b', italic: true })
+    expect(result.partialStyleDrops).toBe(0)
+  })
+
   it('recognizes metadata block variants without counting them', () => {
     const input = [
       'WEBVTT',
@@ -365,6 +381,18 @@ describe('VTT parser edge branches', () => {
     const result = parseVtt(cue('', '<b>bold</b><i>italic</i>'))
     expect(result.partialStyleDrops).toBe(1)
     expect(result.cues[0]).toMatchObject({ bold: false, italic: false })
+  })
+
+  it('does not treat a tag-name prefix as a separator', () => {
+    const result = parseVtt('WEBVTT\n\n00:01.000 --> 00:02.000\n<bo>Not bold</bo>')
+    expect(result.cues[0]?.text).toBe('Not bold')
+    expect(result.cues[0]?.bold).toBe(false)
+  })
+
+  it('leaves an unterminated emphasis wrapper as partial styling', () => {
+    const result = parseVtt('WEBVTT\n\n00:01.000 --> 00:02.000\n<b>Unterminated')
+    expect(result.cues[0]?.text).toBe('Unterminated')
+    expect(result.cues[0]?.bold).toBe(false)
   })
 
   it('does not treat an early closing tag as a whole-cue wrapper', () => {

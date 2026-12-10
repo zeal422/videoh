@@ -5148,6 +5148,10 @@ f16_still_frame() {
     echo "f16: the normal still is not a valid PNG: $decoded" >&2; return 1; }
   case "$decoded" in *"alpha=true"*) ;; *) echo "f16: the normal still has transparent pixels: $decoded" >&2; return 1 ;; esac
   case "$decoded" in *"black=false"*) ;; *) echo "f16: the normal still is black: $decoded" >&2; return 1 ;; esac
+  # A wrong solid frame would still be opaque and non-black, so require the
+  # normal still to carry more than one colour. The empty still is the only
+  # intentional solid frame in this step.
+  case "$decoded" in *"uniform=false"*) ;; *) echo "f16: the normal still is a solid frame: $decoded" >&2; return 1 ;; esac
   # An empty frame at the sequence end must decode as opaque black.
   ab find role button click --name 'Go to end (End)' >/dev/null 2>&1 && sleeps 0.4
   empty=$(mktemp /tmp/battery-still-empty.XXXXXX.png)

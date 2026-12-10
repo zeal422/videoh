@@ -123,6 +123,9 @@ describe('HistoryPanel (0.37.0)', () => {
       futureLabels: ['Move clip'],
     })
     render(<HistoryPanel />)
+    // The row is the oldest RETAINED snapshot: after the 100-entry trim it is
+    // no longer the project's original state.
+    expect(screen.getByTestId('history-original')).toHaveTextContent('Oldest retained state')
     fireEvent.click(screen.getByTestId('history-original'))
     expect(useEditorStore.getState().past).toHaveLength(0)
     expect(useEditorStore.getState().future).toHaveLength(3)
@@ -171,6 +174,21 @@ describe('MarkerListPanel (0.37.0)', () => {
     fireEvent.click(screen.getByTestId('marker-edit-clip:c1:cm1'))
     expect(edited).toHaveBeenCalledTimes(1)
     window.removeEventListener(UI_EVENTS.MARKER_EDIT, edited)
+  })
+
+  it('keeps local filters while inactive and rescans when active', () => {
+    useEditorStore.setState({ doc: markerDoc(), activeSequencePath: [] })
+    const { rerender } = render(<MarkerListPanel active />)
+    fireEvent.change(screen.getByLabelText('Search markers'), { target: { value: 'clip' } })
+    expect(screen.getByText(/Clip marker/)).toBeInTheDocument()
+    expect(screen.queryByText(/Sequence marker/)).not.toBeInTheDocument()
+
+    rerender(<MarkerListPanel active={false} />)
+    expect(screen.queryByText(/Clip marker/)).not.toBeInTheDocument()
+    rerender(<MarkerListPanel active />)
+    expect(screen.getByLabelText('Search markers')).toHaveValue('clip')
+    expect(screen.getByText(/Clip marker/)).toBeInTheDocument()
+    expect(screen.queryByText(/Sequence marker/)).not.toBeInTheDocument()
   })
 
   it('shows the remapped marker shortcut in the empty state', () => {

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const toastMock = vi.hoisted(() => vi.fn())
@@ -14,12 +16,18 @@ const supportedMock = vi.hoisted(() => vi.fn())
 const persistMock = vi.hoisted(() => vi.fn())
 const listSnapshotHashesMock = vi.hoisted(() => vi.fn())
 const recentHashesMock = vi.hoisted(() => vi.fn())
+const recentStatusMock = vi.hoisted(() => vi.fn())
+const deleteUnreadableRecentMock = vi.hoisted(() => vi.fn())
+const clearUnreadableMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/editor/autosave-history-store', () => ({
   listSnapshotMediaHashes: listSnapshotHashesMock,
+  clearUnreadableSnapshots: clearUnreadableMock,
 }))
 vi.mock('@/lib/editor/recent-projects-store', () => ({
   listRecentProjectMediaHashes: recentHashesMock,
+  recentProjectReferenceStatus: recentStatusMock,
+  deleteUnreadableRecentProject: deleteUnreadableRecentMock,
 }))
 vi.mock('@/lib/editor/media/persist', () => ({
   listUnusedMedia: listUnusedMock,
@@ -58,6 +66,12 @@ beforeEach(() => {
   listSnapshotHashesMock.mockResolvedValue([])
   recentHashesMock.mockReset()
   recentHashesMock.mockResolvedValue([])
+  recentStatusMock.mockReset()
+  recentStatusMock.mockResolvedValue('missing')
+  deleteUnreadableRecentMock.mockReset()
+  deleteUnreadableRecentMock.mockResolvedValue('deleted')
+  clearUnreadableMock.mockReset()
+  clearUnreadableMock.mockResolvedValue(0)
 })
 
 afterEach(() => {
@@ -102,6 +116,169 @@ describe('StorageDialog', () => {
       ),
     )
     expect(screen.getByTestId('storage-clean')).toBeDisabled()
+  })
+
+  it('removes unreadable versions and rescans so cleanup can run', async () => {
+    listSnapshotHashesMock
+      .mockRejectedValueOnce(new Error('corrupt snapshot'))
+      .mockResolvedValueOnce([])
+    clearUnreadableMock.mockResolvedValue(1)
+    renderDialog()
+    await waitFor(() =>
+      expect(screen.getByTestId('storage-dialog')).toHaveTextContent(
+        /Saved versions could not be read/,
+      ),
+    )
+    expect(screen.getByTestId('storage-remove-unreadable')).toHaveTextContent(
+      'Delete unreadable versions',
+    )
+    fireEvent.click(screen.getByTestId('storage-remove-unreadable'))
+    await waitFor(() => expect(clearUnreadableMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Removed 1 unreadable version' }),
+    )
+  })
+
+  it('restarts the recent-copy preflight after unreadable versions are removed', async () => {
+    let releaseFirst!: (status: 'missing' | 'readable' | 'unreadable') => void
+    const heldFirst = new Promise<'missing' | 'readable' | 'unreadable'>((resolve) => {
+      releaseFirst = resolve
+    })
+    // The snapshot removal retires the in-flight preflight. Without a restart
+    // the dialog stays on "Checking the retained recent copy" forever.
+    recentStatusMock.mockReturnValueOnce(heldFirst).mockResolvedValueOnce('missing')
+    listSnapshotHashesMock
+      .mockRejectedValueOnce(new Error('corrupt snapshot'))
+      .mockResolvedValueOnce([])
+    clearUnreadableMock.mockResolvedValue(1)
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-remove-unreadable')).toBeVisible())
+    fireEvent.click(screen.getByTestId('storage-remove-unreadable'))
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    expect(recentStatusMock).toHaveBeenCalledTimes(2)
+
+    // The retired first read must not overwrite the restarted result.
+    releaseFirst('unreadable')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.getByTestId('storage-clean')).toBeEnabled()
+    expect(screen.queryByTestId('storage-remove-recent-copy')).not.toBeInTheDocument()
+  })
+
+  it('blocks cleanup and recovers when the recent copy is unreadable', async () => {
+    recentStatusMock.mockResolvedValueOnce('unreadable').mockResolvedValue('missing')
+    deleteUnreadableRecentMock.mockResolvedValue('deleted')
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-remove-recent-copy')).toBeVisible())
+    expect(screen.getByTestId('storage-clean')).toBeDisabled()
+    // The snapshot scan and the recent preflight run in parallel; the notice
+    // prefers the snapshot state until that scan settles.
+    await waitFor(() =>
+      expect(screen.getByTestId('storage-dialog')).toHaveTextContent(
+        /retained recent copy for this project cannot be read/i,
+      ),
+    )
+
+    fireEvent.click(screen.getByTestId('storage-remove-recent-copy'))
+    await waitFor(() => expect(deleteUnreadableRecentMock).toHaveBeenCalledWith(expect.any(String)))
+    await waitFor(() =>
+      expect(screen.queryByTestId('storage-remove-recent-copy')).not.toBeInTheDocument(),
+    )
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+  })
+
+  it('does not offer deletion when the recent copy read fails', async () => {
+    recentStatusMock.mockRejectedValue(new Error('recent read failed'))
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-retry-recent-copy')).toBeVisible())
+    expect(screen.queryByTestId('storage-remove-recent-copy')).not.toBeInTheDocument()
+    expect(screen.getByTestId('storage-clean')).toBeDisabled()
+    expect(screen.getByTestId('storage-dialog')).toHaveTextContent(
+      /recent copy could not be checked/i,
+    )
+
+    recentStatusMock.mockResolvedValue('missing')
+    fireEvent.click(screen.getByTestId('storage-retry-recent-copy'))
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+  })
+
+  it('drops a stale recent-copy result after the document identity changes', async () => {
+    const docA = createDoc()
+    docA.project.documentId = 'doc-a'
+    const docB = createDoc()
+    docB.project.id = docA.project.id
+    docB.project.documentId = 'doc-b'
+    useEditorStore.setState({ doc: docA })
+    let releaseA!: (status: 'missing' | 'readable' | 'unreadable') => void
+    const heldA = new Promise<'missing' | 'readable' | 'unreadable'>((resolve) => {
+      releaseA = resolve
+    })
+    recentStatusMock.mockReturnValueOnce(heldA).mockResolvedValueOnce('unreadable')
+    renderDialog()
+    await waitFor(() => expect(recentStatusMock).toHaveBeenCalledTimes(1))
+
+    act(() => useEditorStore.setState({ doc: docB }))
+    await waitFor(() => expect(screen.getByTestId('storage-remove-recent-copy')).toBeVisible())
+
+    releaseA('missing')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.getByTestId('storage-remove-recent-copy')).toBeVisible()
+  })
+
+  it('does not let a stale removal reset a newer phase or identity', () => {
+    const source = readFileSync(
+      join(process.cwd(), 'src/components/editor/StorageDialog.tsx'),
+      'utf8',
+    )
+    const start = source.indexOf('const removeUnreadable = async () => {')
+    const end = source.indexOf('const requestKeep', start)
+    const body = source.slice(start, end)
+    expect(body).toContain('const documentId = live.doc.project.documentId ?? projectId')
+    expect(body).toContain(
+      '(current.doc.project.documentId ?? current.doc.project.id) === documentId',
+    )
+    expect(body).toContain("if (isCurrent()) setPhase('ready')")
+  })
+
+  async function expectWorkingPhaseReset(
+    makeReplacement: (current: ReturnType<typeof createDoc>) => ReturnType<typeof createDoc>,
+  ) {
+    const docA = createDoc()
+    docA.project.documentId = 'doc-a'
+    useEditorStore.setState({ doc: docA })
+    listSnapshotHashesMock.mockRejectedValueOnce(new Error('corrupt snapshot'))
+    let releaseRemoval!: (removed: number) => void
+    clearUnreadableMock.mockReturnValue(
+      new Promise<number>((resolve) => {
+        releaseRemoval = resolve
+      }),
+    )
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-remove-unreadable')).toBeVisible())
+    fireEvent.click(screen.getByTestId('storage-remove-unreadable'))
+    await waitFor(() => expect(screen.getByTestId('storage-clear')).toBeDisabled())
+
+    // The identity changes while the removal is still pending. Its retired
+    // visit must not decide the new identity's phase, and the lifecycle reset
+    // must leave the dialog usable.
+    act(() => useEditorStore.setState({ doc: makeReplacement(docA) }))
+    await waitFor(() => expect(listSnapshotHashesMock).toHaveBeenCalledTimes(2))
+    releaseRemoval(0)
+    await waitFor(() => expect(screen.getByTestId('storage-clear')).toBeEnabled())
+  }
+
+  it('resets a working phase when the document identity changes', async () => {
+    await expectWorkingPhaseReset((doc) => ({
+      ...doc,
+      project: { ...doc.project, documentId: 'doc-b' },
+    }))
+  })
+
+  it('resets a working phase when the project identity changes', async () => {
+    await expectWorkingPhaseReset((doc) => ({
+      ...doc,
+      project: { ...doc.project, id: `${doc.project.id}-next` },
+    }))
   })
 
   it('invalidates snapshot hashes when the document identity changes', async () => {
@@ -179,6 +356,43 @@ describe('StorageDialog', () => {
     })
     act(() => useEditorStore.setState({ doc: { ...doc, media: [...doc.media, late] } }))
     releaseScan([])
+    await waitFor(() => expect(captured).toBeDefined())
+    expect(captured.has(hash)).toBe(true)
+  })
+
+  it('re-reads live references after the recent-copy scan', async () => {
+    const hash = '9'.repeat(64)
+    let releaseRecent!: (hashes: string[]) => void
+    const heldRecent = new Promise<string[]>((resolve) => {
+      releaseRecent = resolve
+    })
+    // The initial dialog scan reads live references through its own callback;
+    // only the cleaner-time closure calls the recent-copy scan, so this held
+    // promise cannot block the initial `storage-clean` readiness.
+    recentHashesMock.mockReturnValue(heldRecent)
+    let captured!: ReadonlySet<string>
+    cleanMock.mockImplementation(
+      async (input: { referenced: () => Promise<ReadonlySet<string>> }) => {
+        captured = await input.referenced()
+        return { status: 'ran', report: { deleted: [], reclaimed: 0 } }
+      },
+    )
+    renderDialog()
+    await waitFor(() => expect(screen.getByTestId('storage-clean')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('storage-clean'))
+    fireEvent.click(screen.getByTestId('storage-clean-confirm'))
+    await waitFor(() => expect(recentHashesMock).toHaveBeenCalled())
+
+    const doc = useEditorStore.getState().doc
+    const late = createMediaAsset({
+      kind: 'video',
+      name: 'late-recent.mp4',
+      duration: 2,
+      url: 'blob:late-recent',
+      contentHash: hash,
+    })
+    act(() => useEditorStore.setState({ doc: { ...doc, media: [...doc.media, late] } }))
+    releaseRecent([])
     await waitFor(() => expect(captured).toBeDefined())
     expect(captured.has(hash)).toBe(true)
   })

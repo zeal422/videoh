@@ -4,6 +4,7 @@ import { applyCommand, EditorCommandError } from '../commands'
 import {
   comparePresetUpdatedAtDesc,
   parseEffectPreset,
+  parsePresetEntries,
   presetFromClip,
   resolvePresetMattes,
   type EffectPreset,
@@ -94,6 +95,32 @@ describe('parseEffectPreset', () => {
 })
 
 describe('presetFromClip', () => {
+  it('refuses a sparse entry payload with a controlled error', () => {
+    const { doc, clip } = targetDoc()
+    const sparse = new Array<EffectEntry>(2)
+    sparse[1] = { id: 'c1', type: 'crop' }
+    expect(() => parsePresetEntries(sparse)).toThrow('Effect entry is invalid')
+    expect(() =>
+      applyCommand(doc, {
+        type: 'applyEffectPreset',
+        clipId: clip.id,
+        entries: sparse,
+        matteTrackIds: {},
+      }),
+    ).toThrow('Effect entry is invalid')
+  })
+
+  it('refuses more than 32 effects at build time', () => {
+    const effects: EffectEntry[] = Array.from({ length: 33 }, (_, index) => ({
+      id: `c${index}`,
+      type: 'crop' as const,
+    }))
+    const { doc, clip } = targetDoc({ effects })
+    expect(() => presetFromClip(doc, clip, undefined)).toThrow('The preset has too many effects')
+    const atLimit = targetDoc({ effects: effects.slice(0, 32) })
+    expect(() => presetFromClip(atLimit.doc, atLimit.clip, undefined)).not.toThrow()
+  })
+
   it('clears the raw matte id and records offset, id, and name', () => {
     const doc = createDoc()
     const top = createTrack('video', 1, { id: 'top', name: 'V1' })

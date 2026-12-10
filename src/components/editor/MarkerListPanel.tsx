@@ -54,8 +54,12 @@ function ownerLabel(
  * cannot be seeked (the playhead would pin at the end), matching the Marker
  * menu's navigability predicate.
  */
-export function MarkerListPanel() {
-  const doc = useEditorStore((s) => s.doc)
+export function MarkerListPanel({ active = true }: { active?: boolean } = {}) {
+  // A hidden tab keeps its local search and filters mounted, but it must not
+  // rescan the document on every transient drag frame. The selector returns
+  // null while inactive, so the hidden tree renders without markers and the
+  // next activation repopulates it.
+  const doc = useEditorStore((s) => (active ? s.doc : null))
   const activeSequencePath = useEditorStore((s) => s.activeSequencePath)
   const selectedMarker = useEditorStore((s) => s.selectedMarker)
   const shortcut = useShortcutDisplay()
@@ -63,8 +67,8 @@ export function MarkerListPanel() {
   const [search, setSearch] = React.useState('')
   const [scope, setScope] = React.useState<ScopeFilter>('all')
   const [colors, setColors] = React.useState<Set<MarkerColor>>(() => new Set())
-  const markers = allMarkersOnTimeline(doc, activeSequencePath)
-  const navigable = new Set(navigableMarkers(doc, activeSequencePath).map(markerKey))
+  const markers = doc ? allMarkersOnTimeline(doc, activeSequencePath) : []
+  const navigable = new Set(doc ? navigableMarkers(doc, activeSequencePath).map(markerKey) : [])
   const needle = search.trim().toLowerCase()
   const filtered = markers.filter((ref) => {
     if (scope !== 'all' && ref.scope !== scope) return false
@@ -184,7 +188,8 @@ export function MarkerListPanel() {
                       </span>
                     </span>
                     <span className="text-muted-foreground block truncate text-[10px]">
-                      {ref.scope === 'sequence' ? 'Sequence' : 'Clip'} · {ownerLabel(doc, ref)}
+                      {ref.scope === 'sequence' ? 'Sequence' : 'Clip'} ·{' '}
+                      {doc ? ownerLabel(doc, ref) : 'Clip'}
                       {canSeek ? '' : ' · beyond sequence end'}
                     </span>
                   </button>
