@@ -16,11 +16,18 @@ import {
   clearSnapshots,
   deleteSnapshot,
   listSnapshots,
+  readSnapshot,
   recordSnapshot,
+  type SnapshotListRecord,
   type SnapshotRecord,
 } from '@/lib/editor/autosave-history-store'
-import { currentProjectToken, openProjectFile } from '@/lib/editor/project-io'
-import { projectFileName } from '@/lib/editor/serialization'
+import {
+  bumpProjectGeneration,
+  currentProjectToken,
+  isCurrentProjectLoad,
+  openProjectFile,
+} from '@/lib/editor/project-io'
+import { projectFileName, parseSerializedDoc } from '@/lib/editor/serialization'
 import { stableDocForRender, useEditorStore } from '@/lib/editor/store'
 
 function snapshotLabel(): string {
@@ -31,7 +38,7 @@ function snapshotLabel(): string {
   )}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
 }
 
-function snapshotDescription(record: SnapshotRecord): string {
+function snapshotDescription(record: SnapshotListRecord): string {
   const date = new Date(record.savedAt)
   const size = `${Math.max(1, Math.round(record.bytes / 1024))} KB`
   return `${date.toLocaleString()} · ${record.reason} · ${size}`
@@ -55,31 +62,63 @@ export function VersionHistoryDialog({
   const [snapshots, setSnapshots] = React.useState<{
     projectId: string
     documentId: string
-    rows: SnapshotRecord[]
+    rows: SnapshotListRecord[]
   }>({ projectId: '', documentId: '', rows: [] })
-  const [busy, setBusy] = React.useState(false)
+  const [busy, setBusy] = React.useState<
+    Array<{ token: number; projectId: string; documentId: string }>
+  >([])
   const [confirmClear, setConfirmClear] = React.useState<{
     projectId: string
     documentId: string
   } | null>(null)
   const requestRef = React.useRef(0)
+  const operationRef = React.useRef(0)
+  const beginBusy = React.useCallback(() => {
+    const token = ++operationRef.current
+    const live = useEditorStore.getState().doc.project
+    setBusy((current) => [
+      ...current,
+      { token, projectId: live.id, documentId: live.documentId ?? live.id },
+    ])
+    return token
+  }, [])
+  const endBusy = React.useCallback((token: number) => {
+    setBusy((current) => current.filter((entry) => entry.token !== token))
+  }, [])
+  const busyHere = busy.some(
+    (entry) => entry.projectId === projectId && entry.documentId === documentId,
+  )
 
   const refresh = React.useCallback(async () => {
+    // A stale completion or a stale caller must not take the request slot away
+    // from the document the user is looking at now.
+    const live = useEditorStore.getState().doc.project
+    const liveDocumentId = live.documentId ?? live.id
+    if (live.id !== projectId || liveDocumentId !== documentId) return
     const request = ++requestRef.current
     const target = projectId
+    // A project or document install, or a newer read, owns the dialog now.
+    const stillCurrent = () => {
+      const current = useEditorStore.getState().doc.project
+      const currentDocumentId = current.documentId ?? current.id
+      return (
+        request === requestRef.current && current.id === target && currentDocumentId === documentId
+      )
+    }
     try {
       const rows = await listSnapshots(target, documentId)
-      // A project install or a newer read owns the dialog now. Neither the old
-      // rows nor a stale completion may replace the current project's list.
-      if (request === requestRef.current && useEditorStore.getState().doc.project.id === target) {
+      if (stillCurrent()) {
         setSnapshots({ projectId: target, documentId, rows })
       }
     } catch (error) {
-      toast({
-        title: 'Could not read version history',
-        description: error instanceof Error ? error.message : String(error),
-        variant: 'destructive',
-      })
+      // A failure from a superseded document must not toast into the active one.
+      if (stillCurrent()) {
+        toast({
+          title: 'Could not read version history',
+          description: error instanceof Error ? error.message : String(error),
+          variant: 'destructive',
+        })
+      }
     }
   }, [projectId, documentId])
   const rows =
@@ -102,7 +141,7 @@ export function VersionHistoryDialog({
   }, [projectId, documentId])
 
   const takeSnapshot = async () => {
-    setBusy(true)
+    const operation = beginBusy()
     const state = useEditorStore.getState()
     const revision = state.docRevision
     try {
@@ -134,17 +173,73 @@ export function VersionHistoryDialog({
         variant: 'destructive',
       })
     } finally {
-      setBusy(false)
+      endBusy(operation)
     }
   }
 
-  const restore = async (record: SnapshotRecord) => {
-    setBusy(true)
+  const restore = async (record: SnapshotListRecord) => {
+    // Capture the active identity before the read. The project can be
+    // replaced while the IndexedDB read is pending; a stale Restore must not
+    // install this dialog's snapshot under the replacement project.
+    const live = useEditorStore.getState()
+    const startProjectId = live.doc.project.id
+    const startDocumentId = live.doc.project.documentId ?? startProjectId
+    const before = currentProjectToken()
+    // Match ordinary rows exactly. A project-id legacy row may belong to the
+    // derived document id the open path installed; its payload proves that
+    // after the read, the same rule listing uses.
+    const listedDocumentId = record.documentId ?? record.projectId
+    const legacyRow = listedDocumentId === record.projectId
+    const derivedLegacyMatch = legacyRow && startDocumentId.startsWith('doc_legacy_')
+    if (record.projectId !== startProjectId) return
+    if (listedDocumentId !== startDocumentId && !derivedLegacyMatch) return
+    const operation = beginBusy()
     try {
-      const file = new File([record.json], projectFileName(record.name), {
+      // A restore is a project load request too. Reserve the generation before
+      // the read so a newer New Project or Open started while it is pending
+      // wins, instead of being invalidated when this older restore opens.
+      const restoreLoad = bumpProjectGeneration()
+      const identityChanged = () => {
+        const current = useEditorStore.getState()
+        const currentDocumentId = current.doc.project.documentId ?? current.doc.project.id
+        return (
+          current.doc.project.id !== startProjectId ||
+          currentDocumentId !== startDocumentId ||
+          current.projectEpoch !== before.epoch ||
+          !isCurrentProjectLoad(restoreLoad)
+        )
+      }
+      let stored: SnapshotRecord | null
+      try {
+        stored = await readSnapshot(record.id)
+      } catch (error) {
+        // A read failure belongs to the project that started the restore.
+        if (identityChanged()) return
+        throw error
+      }
+      if (identityChanged()) return
+      if (!stored) throw new Error('This saved version can no longer be read')
+      if (stored.projectId !== record.projectId) {
+        throw new Error('This saved version belongs to another project')
+      }
+      const storedDocumentId = stored.documentId ?? stored.projectId
+      if (storedDocumentId !== listedDocumentId) {
+        throw new Error('This saved version belongs to another project')
+      }
+      if (derivedLegacyMatch && listedDocumentId !== startDocumentId) {
+        let payloadDocumentId: string | undefined
+        try {
+          payloadDocumentId = parseSerializedDoc(stored.json).doc.project.documentId
+        } catch {
+          throw new Error('This saved version can no longer be read')
+        }
+        if (payloadDocumentId !== startDocumentId) {
+          throw new Error('This saved version belongs to another project')
+        }
+      }
+      const file = new File([stored.json], projectFileName(stored.name), {
         type: 'application/json',
       })
-      const before = currentProjectToken()
       await openProjectFile(file)
       const after = currentProjectToken()
       // A canceled dirty confirmation leaves the token unchanged; a real
@@ -159,11 +254,11 @@ export function VersionHistoryDialog({
         variant: 'destructive',
       })
     } finally {
-      setBusy(false)
+      endBusy(operation)
     }
   }
 
-  const remove = async (record: SnapshotRecord) => {
+  const remove = async (record: SnapshotListRecord) => {
     try {
       await deleteSnapshot(record.id)
       await refresh()
@@ -217,7 +312,7 @@ export function VersionHistoryDialog({
           <Button
             size="sm"
             variant="secondary"
-            disabled={busy}
+            disabled={busyHere}
             data-testid="version-snapshot-now"
             onClick={() => void takeSnapshot()}
           >
@@ -232,7 +327,7 @@ export function VersionHistoryDialog({
                 size="sm"
                 variant="destructive"
                 data-testid="version-clear-confirm"
-                disabled={busy}
+                disabled={busyHere}
                 onClick={() => void clear()}
               >
                 Clear all
@@ -245,7 +340,7 @@ export function VersionHistoryDialog({
             <Button
               size="sm"
               variant="ghost"
-              disabled={busy || rows.length === 0}
+              disabled={busyHere || rows.length === 0}
               onClick={() => setConfirmClear({ projectId, documentId })}
             >
               Clear all
@@ -273,7 +368,7 @@ export function VersionHistoryDialog({
                   size="sm"
                   variant="ghost"
                   className="h-6 px-1.5 text-[10px]"
-                  disabled={busy}
+                  disabled={busyHere}
                   data-testid={`version-restore-${record.id}`}
                   onClick={() => void restore(record)}
                 >

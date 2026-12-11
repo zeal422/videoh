@@ -236,9 +236,19 @@ bun run battery:pair   # dev + artifact concurrently (needs a current build and 
 PAIR_SHARDS=1 bun run battery:pair # sequential rollback, one session per leg
 ```
 
-Current state: **5013 tests across 168 files, all passing**. The enforced coverage floor is
+The UI battery needs the global `agent-browser` CLI. Install it once:
+
+```bash
+bun add -g agent-browser
+```
+
+The battery runners resolve `$BUN_INSTALL/bin`, `~/.bun/bin`, and `node_modules/.bin` themselves,
+so a shell profile that omits Bun's global bin directory does not break them. `battery:pair` also
+needs a current `bun run build` and free ports 3000 and 3100.
+
+Current state: **5275 tests across 169 files, all passing**. The enforced coverage floor is
 98.5/98.5/98.5/98.5 over the Node-testable state modules; the current measured coverage is
-98.97/98.57/98.97/99.38. [docs/testing.md](docs/testing.md) has the inventory, the mocked
+98.96/98.5/99.07/99.4. [docs/testing.md](docs/testing.md) has the inventory, the mocked
 browser harness, and the battery details.
 
 ## Workspace, site, and license
@@ -271,7 +281,7 @@ src/lib/editor/            # state core (commands, store, serialization) + brows
 src/components/editor/     # editor UI, including timeline/
 src/components/site/       # public header, footer, landing sections, legal shell
 src/hooks/editor/          # keyboard map and gesture state
-src/lib/editor/__tests__/  # 168 test files (5013 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
+src/lib/editor/__tests__/  # 169 test files (5275 tests) in src/lib/editor/__tests__; mocks/ = browser-mock harness
 ```
 
 ## Known limitations

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -431,5 +431,111 @@ describe('keyboard default ownership', () => {
     // One IME/native guard before the binding lookup, and one shared guard for
     // every bound chord that acts. Per-case calls would double-prevent.
     expect(source.match(/e\.preventDefault\(\)/g)).toHaveLength(2)
+  })
+})
+
+describe('shortcut store storage guards', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  it('loads persisted overrides at import time', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => JSON.stringify({ 'edit.undo': ['mod+u'] }),
+      setItem: () => undefined,
+    })
+    vi.resetModules()
+    const { useShortcutStore } = await import('../shortcut-store')
+    expect(useShortcutStore.getState().overrides).toEqual({ 'edit.undo': ['mod+u'] })
+  })
+
+  it('falls back to defaults when the stored value cannot be read', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('blocked')
+      },
+      setItem: () => undefined,
+    })
+    vi.resetModules()
+    const { useShortcutStore } = await import('../shortcut-store')
+    expect(useShortcutStore.getState().overrides).toEqual({})
+  })
+
+  it('falls back to defaults when the stored value is not JSON', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => '{not json',
+      setItem: () => undefined,
+    })
+    vi.resetModules()
+    const { useShortcutStore } = await import('../shortcut-store')
+    expect(useShortcutStore.getState().overrides).toEqual({})
+  })
+
+  it('keeps the in-memory override when the write fails', async () => {
+    const setItem = vi.fn(() => {
+      throw new Error('blocked')
+    })
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem })
+    vi.resetModules()
+    const { useShortcutStore } = await import('../shortcut-store')
+    expect(useShortcutStore.getState().setCombos('edit.undo', ['mod+u']).ok).toBe(true)
+    expect(useShortcutStore.getState().overrides).toEqual({ 'edit.undo': ['mod+u'] })
+    expect(setItem).toHaveBeenCalled()
+  })
+
+  it('refuses unknown ids, invalid combos, and empty combo sets', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
+    vi.resetModules()
+    const { useShortcutStore } = await import('../shortcut-store')
+    expect(useShortcutStore.getState().setCombos('unknown', ['mod+u'])).toEqual({
+      ok: false,
+      reason: 'Unknown shortcut',
+    })
+    expect(useShortcutStore.getState().setCombos('edit.undo', ['bogus'])).toEqual({
+      ok: false,
+      reason: 'That key combination cannot be used',
+    })
+    expect(useShortcutStore.getState().setCombos('edit.undo', [])).toEqual({
+      ok: false,
+      reason: 'Choose a key combination',
+    })
+    expect(useShortcutStore.getState().resetBinding('unknown')).toEqual({
+      ok: false,
+      reason: 'Unknown shortcut',
+    })
+  })
+
+  it('defaults the platform check to false without navigator', async () => {
+    vi.stubGlobal('navigator', undefined)
+    vi.resetModules()
+    const { isMacPlatform } = await import('../shortcut-store')
+    expect(isMacPlatform()).toBe(false)
+  })
+
+  it('reads a Mac user agent when navigator.platform is empty', async () => {
+    vi.stubGlobal('navigator', { platform: '', userAgent: 'Macintosh' })
+    vi.resetModules()
+    const { isMacPlatform } = await import('../shortcut-store')
+    expect(isMacPlatform()).toBe(true)
+  })
+
+  it('toggles capture and exposes the live bindings', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
+    vi.resetModules()
+    const { currentShortcutBindings, isShortcutCaptureActive, useShortcutStore } =
+      await import('../shortcut-store')
+    expect(isShortcutCaptureActive()).toBe(false)
+    useShortcutStore.getState().setCaptureActive(true)
+    expect(isShortcutCaptureActive()).toBe(true)
+    expect(currentShortcutBindings()).toEqual(useShortcutStore.getState().resolved)
+  })
+
+  it('de-duplicates two spellings of one binding in a proposed combo set', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
+    vi.resetModules()
+    const { useShortcutStore } = await import('../shortcut-store')
+    expect(useShortcutStore.getState().setCombos('edit.undo', ['mod+u', 'Ctrl+U']).ok).toBe(true)
+    expect(useShortcutStore.getState().overrides['edit.undo']).toEqual(['mod+u'])
   })
 })

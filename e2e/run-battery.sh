@@ -333,8 +333,22 @@ if [ "$SHARDS" = "4" ]; then
   done
 fi
 
+# Bun installs global CLIs in $BUN_INSTALL/bin, usually ~/.bun/bin. Some shells
+# and agent harnesses omit that directory from PATH, so resolve the battery's
+# browser driver here instead of failing a fresh clone with a false "missing".
+if ! command -v agent-browser >/dev/null 2>&1; then
+  if [ -n "${BUN_INSTALL:-}" ] && [ -x "$BUN_INSTALL/bin/agent-browser" ]; then
+    PATH="$BUN_INSTALL/bin:$PATH"
+  elif [ -x "$HOME/.bun/bin/agent-browser" ]; then
+    PATH="$HOME/.bun/bin:$PATH"
+  elif [ -x "$PWD/node_modules/.bin/agent-browser" ]; then
+    PATH="$PWD/node_modules/.bin:$PATH"
+  fi
+  export PATH
+fi
+
 command -v agent-browser >/dev/null 2>&1 || {
-  echo "agent-browser is not on PATH; the battery drives the real UI" >&2
+  echo "agent-browser is not on PATH; install it with: bun add -g agent-browser (the battery drives the real UI)" >&2
   exit 9
 }
 command -v curl >/dev/null 2>&1 || {

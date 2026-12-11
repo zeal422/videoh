@@ -61,7 +61,15 @@ Running the suite (these are the steps agents get wrong):
   exit 0 and the battery aggregate must contain all 90 steps with no FAIL. The pair runner starts only the standalone
   artifact on `:3100`, requires `:3000` free for the dev leg, and stops only the
   artifact server it started.
-  It runs minutes (1080p export included) and needs `agent-browser` on PATH. For the SHIPPED
+  It runs minutes (1080p export included) and needs `agent-browser`. On this machine Bun installs it
+  at `~/.bun/bin/agent-browser`. The runners resolve `$BUN_INSTALL/bin`, `~/.bun/bin`, and
+  `node_modules/.bin` before their preflight, so an omitted Bun global bin directory does not fail a
+  fresh clone. Install it once with `bun add -g agent-browser`. A bare `command -v agent-browser`
+  failing inside your own shell is still not proof it is missing; check those paths, or run manual
+  sessions with the path prepended:
+  `PATH="$HOME/.bun/bin:$PATH" agent-browser ...`. The pair runner also needs
+  `.next/standalone/server.js` from `bun run build` (or the build step of `bun run check`) and free
+  ports 3000 and 3100. For the SHIPPED
   artifact, build and serve it yourself (`bun run build && bun run start`) and run the battery: it
   reuses the server already on the port. Dev-green does not imply prod-green (minified chunks, copied
   `.next/static` + `public`).
@@ -201,7 +209,9 @@ owning doc(s) and `CHANGELOG.md` → **do not commit**: the user commits and pus
 when asked, use Conventional Commits with a bullet body listing each notable change.
 
 Manual UI proof: for visual or fullscreen checks, use `agent-browser` with a unique `--session` and
-`--headed`; it launches an isolated browser profile, so it never touches the user's Chrome. Check the
+`--headed`; it launches an isolated browser profile, so it never touches the user's Chrome. If the
+shell has no `agent-browser`, use `PATH="$HOME/.bun/bin:$PATH"` instead of reporting it unavailable.
+Check the
 server first (rule 8). Close the session with `agent-browser --session <name> close`. If you started the server, stop it and verify the port is
 free; if the user started it, leave it running. Never `pkill chrome`.
 

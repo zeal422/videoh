@@ -1631,3 +1631,11 @@ What happened: the removal flow checked a `scanVisit` token that is incremented 
 Would-have-caught: a token bumped in an effect does not close a window that starts at the store update. Compare the durable identity from the live store at the decision point as well.
 
 Action: kept as a note.
+
+## 2026-12-10 - L14 preset-store fake row typing
+
+What happened: the new preset-store suite stored `EffectPreset` values in a `Record<string, unknown>[]` fake table, so `tsc` rejected the valid fixtures and `bun run check` went red before the final gate. The first fix added an eslint-disable for a rule the repo turns off, which then failed the lint warning gate.
+
+Would-have-caught: a fake store that intentionally holds null, corrupt, and valid rows needs one deliberately loose row type at the harness boundary; typecheck and lint a new test file before the full gate, and do not add a suppression for a rule the config already disables.
+
+Action: kept as a note.

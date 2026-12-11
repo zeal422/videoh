@@ -1541,26 +1541,49 @@ A read-only audit of the 0.31.3 tree produced seven verified fixes. The flow-vis
   install baseline, every manual save, and Snapshot now. Records carry a `projectEpoch` as metadata, but listing and dedupe are scoped by the durable
   `Project.documentId` so history survives a reload and a snapshot restore while a same-id
   replacement stays separate; a legacy file without the field derives a stable text-hash identity, so
-  reopening the unchanged original keeps its session history. A read also compares the payload's
-  project and document identity with the record, so a row keyed for one project cannot install
-  another. Dedupe compares the serialized Doc with `savedAt` removed; retention keeps 20 snapshots
-  and 200 MB per project. Each write holds media activity from payload capture through the IndexedDB
-  commit, so a concurrent clean cannot miss it. Manual saves pass the captured save time into the
-  manual snapshot, so ordering does not depend on when the deferred write lands. Restore writes the
-  stored JSON to a File and calls the normal open path. Clear all requires confirmation before
-  deleting the document's snapshots; unreadable rows are removed explicitly from the Storage
-  dialog.
-- **Recent Projects.** The ten newest saves (200 MB) are stored as serialized Docs and listed one row
-  at a time from metadata plus a validation parse, so a corrupt payload is never offered as openable
-  and the dialog does not build every Doc at once. Opening one reads its stored copy through the same
-  path, so validation, media claims, and the dirty guard apply. Listing skips a row whose payload
-  names another project, and `readRecentProject` refuses it. Byte sizes and cleanup hashes are
-  derived from the payload, not trusted from the row. The Storage dialog preflights the current
-  project's retained copy for cleanup; an unreadable row blocks Clean until the user deletes it, and
-  the delete re-reads the row so a copy repaired after the scan is kept. A transient read failure
-  offers Retry instead. A snapshot write holds media activity until its
-  record commits, so a concurrent clean sees it. Clear all requires confirmation; a single named
-  Remove stays immediate.
+  reopening the unchanged original keeps its session history. Legacy snapshots with no document id
+  and different serialized text derive different IDs: restoring one makes its ID active, so that row
+  stays visible while its sibling stays readable but is filtered out for the active ID. The sibling
+  is not deleted, and unrelated project rows are not included. Listing reads row metadata and does
+  not parse payloads, except a project-id legacy row whose payload supplies the derived document id
+  when matching a restored document. Restore re-reads the chosen row through `readSnapshot`, which validates
+  the payload and its project and document identity against the record, so a payload that names
+  another project or document cannot install. Restore also reserves a project-load generation
+  before its read, so a New Project or Open started while the read is pending wins instead of being
+  superseded when the older restore opens. Snapshot ids are minted once and never rewritten, so
+  the app has no same-id replacement path. A corrupt, future-version, or cross-project payload is
+  listed and refused on Restore; Delete recovers a listed row for the active document, while a row
+  that fails the listing shape check does not appear here and is removed from the Storage dialog
+  through Delete unreadable versions. A project-ID legacy payload is also omitted when the active
+  document has a derived `doc_legacy_…` ID and the payload cannot supply that ID, whether it is
+  malformed or from a future version, even though its metadata is valid; recover it with Storage →
+  Delete unreadable versions. Dedupe compares the serialized Doc with `savedAt` removed; retention keeps 20 snapshots
+  and 200 MB per project and derives sizes from the payload. Row labels use the stored byte count
+  when it is a finite non-negative number, with a payload-derived fallback for legacy rows. Each write holds media
+  activity from payload capture through the IndexedDB commit, so a concurrent clean cannot miss it.
+  Manual saves pass the captured save time into the manual snapshot, so ordering does not depend on
+  when the deferred write lands. Clear all requires confirmation before deleting the document's
+  snapshots.
+- **Recent Projects.** Retention keeps at most ten stored saves and 200 MB, measured as actual
+  serialized size. When eviction is required, readable copies are preferred over newer unreadable
+  copies; when every candidate is readable, the newest-first ordering is unchanged. Listing reads
+  row metadata only and does not parse payloads, so the dialog does not build every Doc at once.
+  Opening one reads its stored copy through `readRecentProject`, so payload and project-identity
+  validation, media claims, and the dirty guard apply. A corrupt, future-version, or cross-project
+  row is listed and refused with the existing `Open failed` toast; Remove recovers a listed row.
+  A row that fails the listing shape check does not appear here; when its payload is unreadable too,
+  the Storage dialog's Delete unreadable recent copy action is the recovery path. The listing
+  summary carries a stored byte count as metadata, with a payload-derived fallback; the dialog
+  renders only the project name and date. Listing returns an empty hash list when the cached list
+  is absent or invalid and never derives hashes from the payload. Opening validates the payload and
+  keeps a dense, format-valid cached list even when its hashes differ from the payload. Cleanup
+  derives its references from the payload through `listRecentProjectMediaHashes`, not from the
+  cached list returned by listing or opening.
+  The Storage dialog preflights the current project's retained copy for cleanup; an unreadable row
+  blocks Clean until the user deletes it, and the delete re-reads the row so a copy repaired after
+  the scan is kept. A transient read failure
+  offers Retry instead. A snapshot write holds media activity until its record commits, so a
+  concurrent clean sees it. Clear all requires confirmation; a single named Remove stays immediate.
 - **Effect presets.** A preset stores crop, chroma key, motion blur, and track-matte entries.
   Track mattes keep the original track id, the relative offset above the clip, and a display name;
   the apply dialog resolves the target sequence and allows a per-matte override. Applying merges by

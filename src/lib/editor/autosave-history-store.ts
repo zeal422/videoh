@@ -12,7 +12,7 @@
 import { AUTOSAVE_HISTORY_BYTES, AUTOSAVE_HISTORY_LIMIT } from './constants'
 import { collectMediaHashes } from './media-cleanup-plan'
 import { beginMediaActivityWhenIdle, endMediaActivity } from './media/persist'
-import { planRetention, snapshotDedupeHash } from './retention'
+import { planRetention, snapshotDedupeHash, stableTextHash } from './retention'
 import { parseSerializedDoc, serializeDoc, SERIALIZATION_VERSION } from './serialization'
 import type { Doc } from './types'
 
@@ -72,10 +72,24 @@ function snapshotIdentityMatches(
   projectId: string,
   documentId: string | undefined,
   doc: Doc,
+  json: string,
 ): boolean {
   if (doc.project.id !== projectId) return false
-  const payloadDocumentId = doc.project.documentId ?? doc.project.id
-  return documentId === undefined || payloadDocumentId === documentId
+  // A row without a stored document id belongs to the project itself. An
+  // explicit payload id must match that effective row id, never just any row
+  // for the same project. The parser derives a stable id for a legacy payload
+  // with no explicit id; that derived value is not a conflicting claim.
+  const rowDocumentId = documentId ?? projectId
+  const payloadDocumentId = doc.project.documentId
+  // A legacy payload with no explicit id gets a stable derived id from the
+  // parser. That value is not a conflicting claim when the row belongs to the
+  // project itself, including a row that stored the project id as its document.
+  if (payloadDocumentId?.startsWith('doc_legacy_')) {
+    if (payloadDocumentId === `doc_legacy_${stableTextHash(json)}`) {
+      return rowDocumentId === projectId
+    }
+  }
+  return payloadDocumentId === rowDocumentId
 }
 
 export function snapshotHistorySupported(): boolean {
@@ -112,8 +126,22 @@ function randomId(): string {
   return `snap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
+interface SnapshotShape {
+  id: string
+  projectId: string
+  documentId?: string
+  projectEpoch: number
+  name: string
+  savedAt: string
+  reason: SnapshotReason
+  version: number
+  json: string
+  storedBytes: unknown
+  dedupeKey?: string
+}
+
 /** The record shape check every read pays before touching the UI. */
-function parseSnapshotRecord(raw: unknown, validatePayload = true): SnapshotRecord | null {
+function snapshotShapeOf(raw: unknown): SnapshotShape | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
   if (typeof record.id !== 'string' || record.id.trim() === '') return null
@@ -134,13 +162,31 @@ function parseSnapshotRecord(raw: unknown, validatePayload = true): SnapshotReco
   ) {
     return null
   }
+  return {
+    id: record.id,
+    projectId: record.projectId,
+    documentId: record.documentId,
+    projectEpoch: record.projectEpoch,
+    name: record.name,
+    savedAt: record.savedAt,
+    reason: record.reason as SnapshotReason,
+    version: record.version,
+    json: record.json,
+    storedBytes: record.bytes,
+    dedupeKey: record.dedupeKey,
+  }
+}
+
+function parseSnapshotRecord(raw: unknown, validatePayload = true): SnapshotRecord | null {
+  const shape = snapshotShapeOf(raw)
+  if (!shape) return null
   if (validatePayload) {
     // A non-empty string is not a serialized project. Validate the payload on
-    // reads so a corrupt or future-version row is skipped by the list and
-    // cannot be armed for Restore. Checkpoint writes use the shape check only.
+    // reads so a corrupt or future-version row is refused when opened or
+    // restored. Checkpoint writes use the shape check only.
     try {
-      const doc = parseSerializedDoc(record.json).doc
-      if (!snapshotIdentityMatches(record.projectId, record.documentId, doc)) return null
+      const doc = parseSerializedDoc(shape.json).doc
+      if (!snapshotIdentityMatches(shape.projectId, shape.documentId, doc, shape.json)) return null
     } catch {
       return null
     }
@@ -153,17 +199,45 @@ function parseSnapshotRecord(raw: unknown, validatePayload = true): SnapshotReco
   // The cached list is write-only: reads expose only validated fields, so an
   // untrusted value cannot masquerade as a checked string array.
   return {
-    id: record.id,
-    projectId: record.projectId,
-    documentId: record.documentId,
-    projectEpoch: record.projectEpoch,
-    name: record.name,
-    savedAt: record.savedAt,
-    reason: record.reason as SnapshotReason,
-    version: record.version,
-    json: record.json,
-    bytes: byteLength(record.json),
-    dedupeKey: record.dedupeKey,
+    id: shape.id,
+    projectId: shape.projectId,
+    documentId: shape.documentId,
+    projectEpoch: shape.projectEpoch,
+    name: shape.name,
+    savedAt: shape.savedAt,
+    reason: shape.reason,
+    version: shape.version,
+    json: shape.json,
+    bytes: byteLength(shape.json),
+    dedupeKey: shape.dedupeKey,
+  }
+}
+
+export type SnapshotListRecord = Omit<SnapshotRecord, 'json' | 'mediaHashes' | 'dedupeKey'>
+
+/**
+ * Metadata-only listing parse. The shape gate is shared with
+ * `parseSnapshotRecord`, but the payload is not parsed. `bytes` is the stored
+ * display value when finite and non-negative, else derived; the read path
+ * still derives its own size.
+ */
+function parseSnapshotListRecord(raw: unknown): SnapshotListRecord | null {
+  const shape = snapshotShapeOf(raw)
+  if (!shape) return null
+  const stored = shape.storedBytes
+  return {
+    id: shape.id,
+    projectId: shape.projectId,
+    documentId: shape.documentId,
+    projectEpoch: shape.projectEpoch,
+    name: shape.name,
+    savedAt: shape.savedAt,
+    reason: shape.reason,
+    version: shape.version,
+    bytes:
+      typeof stored === 'number' && Number.isFinite(stored) && stored >= 0
+        ? stored
+        : byteLength(shape.json),
   }
 }
 
@@ -324,11 +398,37 @@ async function recordSnapshotLocked(input: RecordSnapshotInput): Promise<string 
   }
 }
 
-/** Snapshots for one project document, newest first. Corrupt rows are skipped. */
+/**
+ * The parser-derived document id inside a stored payload, or null when the
+ * payload cannot parse or fails the same project/document identity check as
+ * `readSnapshot`. A listing fallback must not add a row that Restore refuses.
+ */
+function payloadDocumentIdOf(
+  entry: unknown,
+  projectId: string,
+  storedDocumentId: string | undefined,
+): string | null {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null
+  const json = (entry as { json?: unknown }).json
+  if (typeof json !== 'string') return null
+  try {
+    const doc = parseSerializedDoc(json).doc
+    if (!snapshotIdentityMatches(projectId, storedDocumentId, doc, json)) return null
+    return doc.project.documentId ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Snapshots for one project document, newest first. Listing reads metadata,
+ * except a project-id legacy row, whose parsed payload must derive the requested
+ * document id; an unreadable candidate goes to Storage recovery. Listed rows
+ * with unreadable payloads are refused by `readSnapshot` on Restore and deletable.
+ */
 export async function listSnapshots(
   projectId: string,
   documentId?: string,
-): Promise<SnapshotRecord[]> {
+): Promise<SnapshotListRecord[]> {
   const database = await openDatabase()
   try {
     const raw = await new Promise<unknown[]>((resolve, reject) => {
@@ -336,14 +436,20 @@ export async function listSnapshots(
       const request = transaction.objectStore(STORE_NAME).index('projectId').getAll(projectId)
       request.onsuccess = () => resolve(request.result as unknown[])
       request.onerror = () =>
-        reject(transaction.error ?? new Error('Version history storage failed'))
+        reject(request.error ?? transaction.error ?? new Error('Version history storage failed'))
     })
-    const records: SnapshotRecord[] = []
+    const records: SnapshotListRecord[] = []
     for (const entry of raw) {
-      const parsed = parseSnapshotRecord(entry)
+      const parsed = parseSnapshotListRecord(entry)
       if (!parsed || parsed.projectId !== projectId) continue
       // Records from before the durable identity fall back to the project id.
-      if (documentId && (parsed.documentId ?? parsed.projectId) !== documentId) continue
+      const rowDocumentId = parsed.documentId ?? parsed.projectId
+      if (documentId && rowDocumentId !== documentId) {
+        // A project-id row predates the durable identity. Its payload's derived
+        // id is the document it restores as, so check only those candidates.
+        if (rowDocumentId !== projectId || !documentId.startsWith('doc_legacy_')) continue
+        if (payloadDocumentIdOf(entry, projectId, parsed.documentId) !== documentId) continue
+      }
       records.push(parsed)
     }
     return records.sort((a, b) => {
@@ -374,7 +480,7 @@ export async function listSnapshotMediaHashes(projectId: string): Promise<string
       const request = transaction.objectStore(STORE_NAME).index('projectId').getAll(projectId)
       request.onsuccess = () => resolve(request.result as unknown[])
       request.onerror = () =>
-        reject(transaction.error ?? new Error('Version history storage failed'))
+        reject(request.error ?? transaction.error ?? new Error('Version history storage failed'))
     })
     const hashes = new Set<string>()
     for (const entry of raw) {
@@ -389,7 +495,7 @@ export async function listSnapshotMediaHashes(projectId: string): Promise<string
       // with the row fails the whole scan closed, so the explicit recovery
       // action can remove that row.
       const doc = snapshotDoc(record)
-      if (!snapshotIdentityMatches(record.projectId, record.documentId, doc)) {
+      if (!snapshotIdentityMatches(record.projectId, record.documentId, doc, record.json)) {
         throw new Error('A saved version row does not match its project identity')
       }
       for (const hash of collectMediaHashes(doc)) hashes.add(hash)
@@ -402,9 +508,10 @@ export async function listSnapshotMediaHashes(projectId: string): Promise<string
 
 /**
  * Delete rows for one project that cannot be read as a snapshot. A corrupt or
- * future-version row is invisible to `listSnapshots` but still blocks cleanup
- * through `listSnapshotMediaHashes`; this is the explicit UI recovery path.
- * Readable rows, including other retained documents, are left alone.
+ * future-version row is listed by `listSnapshots` and refused on Restore, but
+ * still blocks cleanup through `listSnapshotMediaHashes`; this is the explicit
+ * UI recovery path. Readable rows, including other retained documents, are left
+ * alone.
  */
 export async function clearUnreadableSnapshots(projectId: string): Promise<number> {
   const database = await openDatabase()
@@ -430,7 +537,7 @@ export async function clearUnreadableSnapshots(projectId: string): Promise<numbe
         cursor.continue()
       }
       request.onerror = () =>
-        reject(transaction.error ?? new Error('Version history storage failed'))
+        reject(request.error ?? transaction.error ?? new Error('Version history storage failed'))
       transaction.oncomplete = () => resolve(removed)
       transaction.onerror = () =>
         reject(transaction.error ?? new Error('Version history storage failed'))
@@ -451,7 +558,7 @@ export async function readSnapshot(id: string): Promise<SnapshotRecord | null> {
       const request = transaction.objectStore(STORE_NAME).get(id)
       request.onsuccess = () => resolve(request.result)
       request.onerror = () =>
-        reject(transaction.error ?? new Error('Version history storage failed'))
+        reject(request.error ?? transaction.error ?? new Error('Version history storage failed'))
     })
     return parseSnapshotRecord(raw)
   } finally {

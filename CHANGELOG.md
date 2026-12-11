@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.37.2] - 2026-12-10
+
+### Changed
+
+- Version History and Recent Projects list from row metadata instead of parsing every retained payload. Open and restore still fully validate the chosen row; a corrupt, future-version, or cross-project row whose metadata is valid is now list-visible and refused with the existing failure toast, so Remove or Delete can recover it. A row whose metadata is invalid is not listed. A legacy snapshot stored under the project ID can be hidden when the active document uses a derived `doc_legacy_…` ID and the payload cannot supply that ID, whether the payload is malformed or from a future version; recover it with Storage → Delete unreadable versions.
+- Version History row sizes use the stored byte count when it is a finite non-negative number, with a payload-derived fallback for legacy rows. Open, restore, retention, and cleanup still derive from the payload.
+- Restore captures the active project and document identity before reading a snapshot, refuses a row that no longer belongs to the active project, and stops if either identity changes while the read is pending, including a rejected or empty read. A stale Restore cannot install under, or toast into, a replacement project.
+
+### Removed
+
+- Removed the unused `jsonLength` field from the recent-project record and summary.
+
+### Tests and docs
+
+- Covered the four browser-bound stores in the Node coverage gate: autosave history, recent projects, effect presets, and shortcuts. Added an effect-preset suite that drives the real store module against a stubbed IndexedDB, covering list, save, update, delete, corrupt-row skip, storage failure, and budget refusal, plus targeted tests for the other three stores.
+- Added future-version open and restore locks, a runtime no-hydration lock for both listings, stale-row and failed-read guards, a newer-request guard for Restore, a stale list-failure guard, a document-id read-mismatch refusal, same-instant ordering and retention-boundary locks, staged-write abort rollback, replacement-put abort rollback, sparse cache rejection, legacy project-id snapshot visibility and restore fallback with listing identity validation, document-scoped dialog busy tokens, stale-refresh rejection, readable-before-unreadable Recent Projects retention, and a Recent Projects open-refusal render test. The suite is 169 files and 5,275 tests.
+- Updated README, flows, testing, structure, roadmap, release metadata, and changelog for 0.37.2.
+
 ## [0.37.1] - 2026-12-10
 
 ### Fixed

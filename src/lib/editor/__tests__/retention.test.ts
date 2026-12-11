@@ -48,6 +48,21 @@ describe('planRetention', () => {
     expect(evict.map((entry) => entry.id)).toEqual(['huge'])
   })
 
+  it('keeps preferred records ahead of newer unpreferred ones', () => {
+    const { keep, evict } = planRetention(
+      [
+        record('unreadable', '2026-01-03T00:00:00.000Z'),
+        record('readable', '2026-01-01T00:00:00.000Z'),
+      ],
+      1,
+      1000,
+      () => false,
+      (entry) => entry.id === 'readable',
+    )
+    expect(keep.map((entry) => entry.id)).toEqual(['readable'])
+    expect(evict.map((entry) => entry.id)).toEqual(['unreadable'])
+  })
+
   it('orders by the parsed instant, not the raw timestamp string', () => {
     // 00:30+02:00 is 22:30Z on the previous day, so the UTC record is newer
     // even though its string sorts first.

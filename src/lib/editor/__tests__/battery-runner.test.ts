@@ -159,6 +159,22 @@ describe('the battery runner', () => {
     expect(runner).toMatch(/if port_busy; then/)
     expect(runner).toMatch(/kill -0 "\$DEV_PID"/)
   })
+
+  it('resolves Bun global agent-browser without a shell profile edit', () => {
+    for (const [name, script] of [
+      ['runner', runner],
+      ['pair', pair],
+    ] as const) {
+      expect(script, name).toContain('BUN_INSTALL')
+      expect(script, name).toContain('$HOME/.bun/bin/agent-browser')
+      expect(script, name).toContain('node_modules/.bin/agent-browser')
+      const resolveAt = script.indexOf('command -v agent-browser >/dev/null 2>&1; then')
+      const failAt = script.indexOf('is not on PATH')
+      expect(resolveAt, name).toBeGreaterThan(-1)
+      expect(failAt, name).toBeGreaterThan(resolveAt)
+    }
+  })
+
   it('owns timing behind an opt-in flag and has no stale copy', () => {
     expect(battery).toContain('TIMING="${TIMING:-0}"')
     expect(battery).toContain('TIMING must be 0 or 1')

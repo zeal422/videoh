@@ -10,7 +10,8 @@ import { ReplaceClipDialog } from '@/components/editor/ReplaceClipDialog'
 import { VersionHistoryDialog } from '@/components/editor/VersionHistoryDialog'
 import { createClip, createDoc, createMediaAsset, createTrack } from '../factories'
 import type { RecentProjectSummary } from '../recent-projects-store'
-import { useShortcutStore } from '../shortcut-store'
+import { parseSerializedDoc, serializeDoc } from '../serialization'
+import { useShortcutDisplay, useShortcutStore } from '../shortcut-store'
 import { useEditorStore } from '../store'
 import { UI_EVENTS } from '../ui-contracts'
 
@@ -19,9 +20,20 @@ const recentListMock = vi.hoisted(() => vi.fn())
 const recentReadMock = vi.hoisted(() => vi.fn())
 const clearRecentMock = vi.hoisted(() => vi.fn())
 const listSnapshotsMock = vi.hoisted(() => vi.fn())
+const readSnapshotMock = vi.hoisted(() => vi.fn())
 const clearSnapshotsMock = vi.hoisted(() => vi.fn())
 const recordSnapshotMock = vi.hoisted(() => vi.fn())
+const openProjectFileMock = vi.hoisted(() => vi.fn())
+const currentProjectTokenMock = vi.hoisted(() => vi.fn())
+const bumpProjectGenerationMock = vi.hoisted(() => vi.fn())
+const isCurrentProjectLoadMock = vi.hoisted(() => vi.fn())
 vi.mock('@/hooks/use-toast', () => ({ toast: toastMock }))
+vi.mock('@/lib/editor/project-io', () => ({
+  currentProjectToken: currentProjectTokenMock,
+  openProjectFile: openProjectFileMock,
+  bumpProjectGeneration: bumpProjectGenerationMock,
+  isCurrentProjectLoad: isCurrentProjectLoadMock,
+}))
 vi.mock('@/lib/editor/recent-projects-store', () => ({
   recentProjectsSupported: () => true,
   recordRecentProject: vi.fn(),
@@ -32,6 +44,7 @@ vi.mock('@/lib/editor/recent-projects-store', () => ({
 }))
 vi.mock('@/lib/editor/autosave-history-store', () => ({
   listSnapshots: listSnapshotsMock,
+  readSnapshot: readSnapshotMock,
   clearSnapshots: clearSnapshotsMock,
   recordSnapshot: recordSnapshotMock,
   deleteSnapshot: vi.fn(),
@@ -39,6 +52,21 @@ vi.mock('@/lib/editor/autosave-history-store', () => ({
 }))
 
 const initialStore = useEditorStore.getInitialState()
+let projectLoadGeneration = 0
+
+function snapshotListRow(projectId: string, documentId: string) {
+  return {
+    id: 's1',
+    projectId,
+    documentId,
+    projectEpoch: 0,
+    name: 'Snapshot one',
+    savedAt: '2026-01-01T00:00:00.000Z',
+    reason: 'manual' as const,
+    version: 14,
+    bytes: 2,
+  }
+}
 
 beforeEach(() => {
   useEditorStore.setState(initialStore)
@@ -50,10 +78,21 @@ beforeEach(() => {
   clearRecentMock.mockResolvedValue(undefined)
   listSnapshotsMock.mockReset()
   listSnapshotsMock.mockResolvedValue([])
+  readSnapshotMock.mockReset()
+  readSnapshotMock.mockResolvedValue(null)
   clearSnapshotsMock.mockReset()
   clearSnapshotsMock.mockResolvedValue(undefined)
   recordSnapshotMock.mockReset()
   recordSnapshotMock.mockResolvedValue('snap-1')
+  openProjectFileMock.mockReset()
+  openProjectFileMock.mockResolvedValue(undefined)
+  currentProjectTokenMock.mockReset()
+  currentProjectTokenMock.mockReturnValue({ projectId: 'p1', epoch: 0 })
+  projectLoadGeneration = 0
+  bumpProjectGenerationMock.mockReset()
+  bumpProjectGenerationMock.mockImplementation(() => ++projectLoadGeneration)
+  isCurrentProjectLoadMock.mockReset()
+  isCurrentProjectLoadMock.mockImplementation((id: number) => id === projectLoadGeneration)
 })
 
 afterEach(() => {
@@ -273,6 +312,37 @@ describe('persistence dialogs (0.37.0)', () => {
     await waitFor(() => expect(recentReadMock).toHaveBeenCalledWith('p1'))
   })
 
+  it('toasts Open failed when the recent row can no longer be read', async () => {
+    recentListMock.mockResolvedValue([
+      {
+        projectId: 'p1',
+        name: 'Saved project',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        savedAt: '2026-01-01T00:00:00.000Z',
+        bytes: 2,
+        mediaHashes: [],
+      } satisfies RecentProjectSummary,
+    ])
+    recentReadMock.mockRejectedValue(new Error('unreadable'))
+    const onOpenChange = vi.fn()
+    render(<RecentProjectsDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('Saved project')
+    fireEvent.click(screen.getByTestId('recent-open-p1'))
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Open failed',
+          description: 'unreadable',
+          variant: 'destructive',
+        }),
+      ),
+    )
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByTestId('recent-projects-dialog')).toBeInTheDocument()
+    expect(screen.getByText('Saved project')).toBeInTheDocument()
+    expect(screen.getByTestId('recent-open-p1')).toBeEnabled()
+  })
+
   it('reports a snapshot that is too large to save', async () => {
     useEditorStore.setState({
       doc: createDoc(),
@@ -311,7 +381,6 @@ describe('persistence dialogs (0.37.0)', () => {
         savedAt: '2026-01-01T00:00:00.000Z',
         reason: 'manual',
         version: 14,
-        json: '{}',
         bytes: 2,
       },
     ])
@@ -322,6 +391,520 @@ describe('persistence dialogs (0.37.0)', () => {
     expect(screen.getByTestId('version-clear-confirm')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('version-clear-confirm'))
     await waitFor(() => expect(clearSnapshotsMock).toHaveBeenCalledWith(projectId, documentId))
+  })
+
+  it('toasts Restore failed when the listed row can no longer be read', async () => {
+    const doc = createDoc()
+    useEditorStore.setState({ doc })
+    const projectId = doc.project.id
+    const documentId = doc.project.documentId ?? projectId
+    listSnapshotsMock.mockResolvedValue([snapshotListRow(projectId, documentId)])
+    readSnapshotMock.mockResolvedValue(null)
+    const onOpenChange = vi.fn()
+    render(<VersionHistoryDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('Snapshot one')
+    fireEvent.click(screen.getByTestId('version-restore-s1'))
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Restore failed', variant: 'destructive' }),
+      ),
+    )
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(openProjectFileMock).not.toHaveBeenCalled()
+    expect(screen.getByTestId('version-history-dialog')).toBeInTheDocument()
+  })
+
+  it('restores through readSnapshot and closes on install', async () => {
+    const doc = createDoc()
+    useEditorStore.setState({ doc })
+    const projectId = doc.project.id
+    const documentId = doc.project.documentId ?? projectId
+    listSnapshotsMock.mockResolvedValue([snapshotListRow(projectId, documentId)])
+    readSnapshotMock.mockResolvedValue({
+      ...snapshotListRow(projectId, documentId),
+      json: '{"restored":true}',
+    })
+    const onOpenChange = vi.fn()
+    let token = { projectId, epoch: 0 }
+    currentProjectTokenMock.mockImplementation(() => token)
+    openProjectFileMock.mockImplementation(async () => {
+      token = { projectId, epoch: 1 }
+    })
+    render(<VersionHistoryDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('Snapshot one')
+    fireEvent.click(screen.getByTestId('version-restore-s1'))
+    await waitFor(() => expect(openProjectFileMock).toHaveBeenCalledTimes(1))
+    const file = openProjectFileMock.mock.calls[0]?.[0] as File
+    await expect(file.text()).resolves.toBe('{"restored":true}')
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  })
+
+  it('restores a legacy row listed under the payload-derived document id', async () => {
+    const legacy = createDoc()
+    delete legacy.project.documentId
+    const json = JSON.stringify(serializeDoc(legacy))
+    const derivedId = parseSerializedDoc(json).doc.project.documentId!
+    const active = createDoc()
+    active.project.id = legacy.project.id
+    active.project.documentId = derivedId
+    useEditorStore.setState({ doc: active })
+    const projectId = active.project.id
+    const row = snapshotListRow(projectId, projectId)
+    listSnapshotsMock.mockImplementation(async (target: string, documentId: string) =>
+      target === projectId && documentId === derivedId ? [row] : [],
+    )
+    readSnapshotMock.mockResolvedValue({ ...row, json })
+    const onOpenChange = vi.fn()
+    render(<VersionHistoryDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('Snapshot one')
+    expect(listSnapshotsMock).toHaveBeenCalledWith(projectId, derivedId)
+    fireEvent.click(screen.getByTestId('version-restore-s1'))
+    await waitFor(() => expect(openProjectFileMock).toHaveBeenCalledTimes(1))
+    const file = openProjectFileMock.mock.calls[0]?.[0] as File
+    await expect(file.text()).resolves.toBe(json)
+    expect(toastMock).not.toHaveBeenCalled()
+  })
+
+  it('scopes busy state to the document and keeps a newer operation owned', async () => {
+    const projectId = 'shared-project'
+    const first = createDoc()
+    first.project.id = projectId
+    first.project.documentId = 'doc-a'
+    const second = createDoc()
+    second.project.id = projectId
+    second.project.documentId = 'doc-b'
+    useEditorStore.setState({ doc: first })
+
+    const firstRow = snapshotListRow(projectId, 'doc-a')
+    const secondRow = {
+      ...snapshotListRow(projectId, 'doc-b'),
+      id: 's2',
+      name: 'Snapshot two',
+    }
+    listSnapshotsMock.mockImplementation(async (_target: string, documentId: string) =>
+      documentId === 'doc-a' ? [firstRow] : [secondRow],
+    )
+    let resolveFirst!: (value: unknown) => void
+    let resolveSecond!: (value: unknown) => void
+    readSnapshotMock.mockImplementation((id: string) =>
+      id === 's1'
+        ? new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+        : new Promise((resolve) => {
+            resolveSecond = resolve
+          }),
+    )
+    const onOpenChange = vi.fn()
+    render(<VersionHistoryDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('Snapshot one')
+    fireEvent.click(screen.getByTestId('version-restore-s1'))
+    await waitFor(() => expect(readSnapshotMock).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId('version-snapshot-now')).toBeDisabled()
+
+    // A same-id document replacement owns new controls immediately, even while
+    // the previous document's read is still pending.
+    await act(async () => {
+      useEditorStore.setState({ doc: second })
+    })
+    await screen.findByText('Snapshot two')
+    expect(screen.getByTestId('version-snapshot-now')).not.toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('version-restore-s2'))
+    await waitFor(() => expect(readSnapshotMock).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('version-snapshot-now')).toBeDisabled()
+
+    // The older read settles without clearing the newer operation's busy state.
+    await act(async () => {
+      resolveFirst(null)
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('version-snapshot-now')).toBeDisabled()
+
+    // The settled older document is usable again when the user returns to it.
+    await act(async () => {
+      useEditorStore.setState({ doc: first })
+    })
+    await screen.findByText('Snapshot one')
+    expect(screen.getByTestId('version-snapshot-now')).not.toBeDisabled()
+
+    await act(async () => {
+      useEditorStore.setState({ doc: second })
+    })
+    await screen.findByText('Snapshot two')
+    expect(screen.getByTestId('version-snapshot-now')).toBeDisabled()
+
+    await act(async () => {
+      resolveSecond(null)
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(screen.getByTestId('version-snapshot-now')).not.toBeDisabled())
+    expect(openProjectFileMock).not.toHaveBeenCalled()
+  })
+
+  it('does not let a stale refresh take the request slot from the active document', async () => {
+    const projectId = 'shared-project'
+    const first = createDoc()
+    first.project.id = projectId
+    first.project.documentId = 'doc-a'
+    const second = createDoc()
+    second.project.id = projectId
+    second.project.documentId = 'doc-b'
+    useEditorStore.setState({ doc: first })
+
+    const firstRow = snapshotListRow(projectId, 'doc-a')
+    const secondRow = {
+      ...snapshotListRow(projectId, 'doc-b'),
+      id: 's2',
+      name: 'Snapshot two',
+    }
+    let resolveSecondList!: (rows: unknown[]) => void
+    listSnapshotsMock.mockImplementation((_target: string, documentId: string) =>
+      documentId === 'doc-a'
+        ? Promise.resolve([firstRow])
+        : new Promise((resolve) => {
+            resolveSecondList = resolve
+          }),
+    )
+    let resolveRecord!: (value: string | null) => void
+    recordSnapshotMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRecord = resolve
+        }),
+    )
+    render(<VersionHistoryDialog open onOpenChange={() => {}} />)
+    await screen.findByText('Snapshot one')
+
+    fireEvent.click(screen.getByTestId('version-snapshot-now'))
+    await waitFor(() => expect(recordSnapshotMock).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      useEditorStore.setState({ doc: second })
+    })
+    await waitFor(() => expect(listSnapshotsMock).toHaveBeenCalledWith(projectId, 'doc-b'))
+
+    // The manual snapshot finishes under the previous document. Its refresh
+    // must not invalidate the pending read for the active document.
+    await act(async () => {
+      resolveRecord(null)
+      await Promise.resolve()
+    })
+    expect(listSnapshotsMock).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      resolveSecondList([secondRow])
+      await Promise.resolve()
+    })
+    await screen.findByText('Snapshot two')
+  })
+
+  it('suppresses a stale list failure after the active document changes', async () => {
+    const projectId = 'shared-project'
+    const first = createDoc()
+    first.project.id = projectId
+    first.project.documentId = 'doc-a'
+    const second = createDoc()
+    second.project.id = projectId
+    second.project.documentId = 'doc-b'
+    useEditorStore.setState({ doc: first })
+
+    let rejectFirst!: (error: Error) => void
+    listSnapshotsMock.mockImplementation((_target: string, documentId: string) =>
+      documentId === 'doc-a'
+        ? new Promise((_resolve, reject) => {
+            rejectFirst = reject
+          })
+        : Promise.resolve([
+            { ...snapshotListRow(projectId, 'doc-b'), id: 's2', name: 'Snapshot two' },
+          ]),
+    )
+    render(<VersionHistoryDialog open onOpenChange={() => {}} />)
+    await waitFor(() => expect(listSnapshotsMock).toHaveBeenCalledWith(projectId, 'doc-a'))
+
+    await act(async () => {
+      useEditorStore.setState({ doc: second })
+    })
+    await screen.findByText('Snapshot two')
+
+    // The first document's read fails after the second document owns the
+    // dialog. Its error must not replace the active listing or toast.
+    await act(async () => {
+      rejectFirst(new Error('stale read failed'))
+      await Promise.resolve()
+    })
+    expect(screen.getByText('Snapshot two')).toBeInTheDocument()
+    expect(toastMock).not.toHaveBeenCalled()
+  })
+
+  it('reports a list failure for the active document', async () => {
+    const doc = createDoc()
+    useEditorStore.setState({ doc })
+    listSnapshotsMock.mockRejectedValue(new Error('read failed'))
+    render(<VersionHistoryDialog open onOpenChange={() => {}} />)
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Could not read version history',
+          description: 'read failed',
+          variant: 'destructive',
+        }),
+      ),
+    )
+  })
+
+  it('keeps an older document busy after a newer document finishes', async () => {
+    const projectId = 'shared-project'
+    const first = createDoc()
+    first.project.id = projectId
+    first.project.documentId = 'doc-a'
+    const second = createDoc()
+    second.project.id = projectId
+    second.project.documentId = 'doc-b'
+    useEditorStore.setState({ doc: first })
+
+    const firstRow = snapshotListRow(projectId, 'doc-a')
+    const secondRow = {
+      ...snapshotListRow(projectId, 'doc-b'),
+      id: 's2',
+      name: 'Snapshot two',
+    }
+    listSnapshotsMock.mockImplementation(async (_target: string, documentId: string) =>
+      documentId === 'doc-a' ? [firstRow] : [secondRow],
+    )
+    let resolveFirst!: (value: unknown) => void
+    let resolveSecond!: (value: unknown) => void
+    readSnapshotMock.mockImplementation((id: string) =>
+      id === 's1'
+        ? new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+        : new Promise((resolve) => {
+            resolveSecond = resolve
+          }),
+    )
+    render(<VersionHistoryDialog open onOpenChange={() => {}} />)
+    await screen.findByText('Snapshot one')
+    fireEvent.click(screen.getByTestId('version-restore-s1'))
+    await waitFor(() => expect(readSnapshotMock).toHaveBeenCalledTimes(1))
+
+    await act(async () => {
+      useEditorStore.setState({ doc: second })
+    })
+    await screen.findByText('Snapshot two')
+    fireEvent.click(screen.getByTestId('version-restore-s2'))
+    await waitFor(() => expect(readSnapshotMock).toHaveBeenCalledTimes(2))
+
+    // The second document finishes first. Its completion removes only its own
+    // token; the first document is still busy when the user returns to it.
+    await act(async () => {
+      resolveSecond(null)
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(screen.getByTestId('version-snapshot-now')).not.toBeDisabled())
+
+    await act(async () => {
+      useEditorStore.setState({ doc: first })
+    })
+    await screen.findByText('Snapshot one')
+    expect(screen.getByTestId('version-snapshot-now')).toBeDisabled()
+
+    await act(async () => {
+      resolveFirst(null)
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(screen.getByTestId('version-snapshot-now')).not.toBeDisabled())
+  })
+
+  it('refuses a restore whose read record names another project', async () => {
+    const doc = createDoc()
+    useEditorStore.setState({ doc })
+    const projectId = doc.project.id
+    const documentId = doc.project.documentId ?? projectId
+    listSnapshotsMock.mockResolvedValue([snapshotListRow(projectId, documentId)])
+    readSnapshotMock.mockResolvedValue({
+      ...snapshotListRow(projectId, documentId),
+      projectId: 'other-project',
+      json: '{"restored":true}',
+    })
+    const onOpenChange = vi.fn()
+    render(<VersionHistoryDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('Snapshot one')
+    fireEvent.click(screen.getByTestId('version-restore-s1'))
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Restore failed', variant: 'destructive' }),
+      ),
+    )
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(openProjectFileMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses a restore whose read record names another document', async () => {
+    const doc = createDoc()
+    useEditorStore.setState({ doc })
+    const projectId = doc.project.id
+    const documentId = doc.project.documentId ?? projectId
+    const row = snapshotListRow(projectId, documentId)
+    listSnapshotsMock.mockResolvedValue([row])
+    readSnapshotMock.mockResolvedValue({
+      ...row,
+      documentId: 'other-document',
+      json: '{"restored":true}',
+    })
+    const onOpenChange = vi.fn()
+    render(<VersionHistoryDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('Snapshot one')
+    fireEvent.click(screen.getByTestId('version-restore-s1'))
+    await waitFor(() => expect(readSnapshotMock).toHaveBeenCalledWith('s1'))
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Restore failed', variant: 'destructive' }),
+      ),
+    )
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(openProjectFileMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses a listed row for another project before reading it', async () => {
+    const doc = createDoc()
+    useEditorStore.setState({ doc })
+    const other = createDoc()
+    const row = snapshotListRow(other.project.id, other.project.documentId ?? other.project.id)
+    listSnapshotsMock.mockResolvedValue([row])
+    readSnapshotMock.mockResolvedValue({ ...row, json: '{"restored":true}' })
+    const onOpenChange = vi.fn()
+    render(<VersionHistoryDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('Snapshot one')
+    fireEvent.click(screen.getByTestId('version-restore-s1'))
+    await waitFor(() => expect(screen.getByTestId('version-snapshot-now')).not.toBeDisabled())
+    expect(readSnapshotMock).not.toHaveBeenCalled()
+    expect(openProjectFileMock).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(toastMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['null', 'reject'] as const)(
+    'suppresses a %s read failure after the active project changes',
+    async (mode) => {
+      const doc = createDoc()
+      useEditorStore.setState({ doc })
+      const projectId = doc.project.id
+      const documentId = doc.project.documentId ?? projectId
+      listSnapshotsMock.mockResolvedValue([snapshotListRow(projectId, documentId)])
+      let resolveRead!: (value: unknown) => void
+      let rejectRead!: (error: Error) => void
+      readSnapshotMock.mockImplementation(
+        () =>
+          new Promise((resolve, reject) => {
+            resolveRead = resolve
+            rejectRead = reject
+          }),
+      )
+      const onOpenChange = vi.fn()
+      render(<VersionHistoryDialog open onOpenChange={onOpenChange} />)
+      await screen.findByText('Snapshot one')
+      fireEvent.click(screen.getByTestId('version-restore-s1'))
+      await waitFor(() => expect(readSnapshotMock).toHaveBeenCalledTimes(1))
+      const replacement = createDoc()
+      await act(async () => {
+        useEditorStore.setState({ doc: replacement })
+        if (mode === 'null') resolveRead(null)
+        else rejectRead(new Error('unreadable'))
+        await Promise.resolve()
+      })
+      // Return to the document that started the read: its Snapshot now stays
+      // disabled until the stale continuation reaches its finally block.
+      await act(async () => {
+        useEditorStore.setState({ doc })
+      })
+      await screen.findByText('Snapshot one')
+      await waitFor(() => expect(screen.getByTestId('version-snapshot-now')).not.toBeDisabled())
+      expect(openProjectFileMock).not.toHaveBeenCalled()
+      expect(onOpenChange).not.toHaveBeenCalled()
+      expect(toastMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['project', 'document'] as const)(
+    'does not install a restore when the active %s identity changes during the read',
+    async (mode) => {
+      const doc = createDoc()
+      useEditorStore.setState({ doc })
+      const projectId = doc.project.id
+      const documentId = doc.project.documentId ?? projectId
+      const row = snapshotListRow(projectId, documentId)
+      listSnapshotsMock.mockResolvedValue([row])
+      let resolveRead!: (value: unknown) => void
+      readSnapshotMock.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveRead = resolve
+          }),
+      )
+      currentProjectTokenMock.mockReturnValue({ projectId, epoch: 0 })
+      const onOpenChange = vi.fn()
+      render(<VersionHistoryDialog open onOpenChange={onOpenChange} />)
+      await screen.findByText('Snapshot one')
+      fireEvent.click(screen.getByTestId('version-restore-s1'))
+      await waitFor(() => expect(readSnapshotMock).toHaveBeenCalledTimes(1))
+
+      const replacement = createDoc()
+      if (mode === 'project') replacement.project.id = 'replacement-project'
+      else {
+        replacement.project.id = projectId
+        replacement.project.documentId = 'replacement-document'
+      }
+      await act(async () => {
+        useEditorStore.setState({ doc: replacement })
+        resolveRead({ ...row, json: '{"restored":true}' })
+        await Promise.resolve()
+      })
+      // Return to the document that started the restore: its Snapshot now
+      // stays disabled until the stale continuation reaches its finally block.
+      await act(async () => {
+        useEditorStore.setState({ doc })
+      })
+      await screen.findByText('Snapshot one')
+      await waitFor(() => expect(screen.getByTestId('version-snapshot-now')).not.toBeDisabled())
+
+      expect(openProjectFileMock).not.toHaveBeenCalled()
+      expect(onOpenChange).not.toHaveBeenCalled()
+      expect(toastMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not let a pending restore invalidate a newer New Project request', async () => {
+    const doc = createDoc()
+    useEditorStore.setState({ doc })
+    const projectId = doc.project.id
+    const documentId = doc.project.documentId ?? projectId
+    const row = snapshotListRow(projectId, documentId)
+    listSnapshotsMock.mockResolvedValue([row])
+    let resolveRead!: (value: unknown) => void
+    readSnapshotMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve
+        }),
+    )
+    const onOpenChange = vi.fn()
+    render(<VersionHistoryDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('Snapshot one')
+    fireEvent.click(screen.getByTestId('version-restore-s1'))
+    await waitFor(() => expect(readSnapshotMock).toHaveBeenCalledTimes(1))
+
+    // New Project invalidates in-flight loads before it waits on its own
+    // confirmation. This older restore must not start an open afterwards.
+    bumpProjectGenerationMock()
+    await act(async () => {
+      resolveRead({ ...row, json: '{"restored":true}' })
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(screen.getByTestId('version-snapshot-now')).not.toBeDisabled())
+
+    expect(openProjectFileMock).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(toastMock).not.toHaveBeenCalled()
   })
 
   it('drops a clear confirmation when the document identity changes', async () => {
@@ -339,7 +922,6 @@ describe('persistence dialogs (0.37.0)', () => {
         savedAt: '2026-01-01T00:00:00.000Z',
         reason: 'manual',
         version: 14,
-        json: '{}',
         bytes: 2,
       },
     ])
@@ -610,5 +1192,27 @@ describe('ReplaceClipDialog (0.37.0)', () => {
     render(<ReplaceClipDialog open onOpenChange={() => {}} />)
     expect(screen.getByRole('button', { name: 'Replace' })).toBeDisabled()
     expect(screen.getByTestId('replace-clip-reason')).toHaveTextContent(/is locked/)
+  })
+})
+
+function ShortcutDisplayProbe() {
+  const shortcut = useShortcutDisplay()
+  return (
+    <span data-testid="shortcut-display-probe">
+      {`${shortcut('missing')}|${shortcut('empty')}|${shortcut('edit.undo')}`}
+    </span>
+  )
+}
+
+describe('shortcut display (0.37.0)', () => {
+  it('renders empty text for a missing binding or an empty combo set', () => {
+    useShortcutStore.setState({
+      resolved: [
+        ...useShortcutStore.getState().resolved,
+        { id: 'empty', label: 'Empty', scope: 'global', combos: [] },
+      ],
+    })
+    render(<ShortcutDisplayProbe />)
+    expect(screen.getByTestId('shortcut-display-probe').textContent).toBe('||Ctrl+Z')
   })
 })

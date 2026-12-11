@@ -22,6 +22,16 @@ export interface ReleaseNotes {
 
 export const releases: ReleaseNotes[] = [
   {
+    version: '0.37.2',
+    date: '2026-12-10',
+    highlights: [
+      'Version History and Recent Projects list from stored metadata, so opening either dialog no longer parses every retained project',
+      'Rows with valid metadata but unreadable, future-version, or cross-project payloads stay listed and are refused on Open or Restore, with Remove or Delete as the recovery path',
+      'Version History row sizes use the stored byte count for display; open, restore, retention, and cleanup still derive from the payload',
+      'Coverage now measures all four browser-bound stores, with an effect-preset suite against a stubbed IndexedDB',
+    ],
+  },
+  {
     version: '0.37.1',
     date: '2026-12-10',
     highlights: [

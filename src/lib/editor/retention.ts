@@ -12,7 +12,9 @@ export interface RetainableRecord {
  * Newest-first retention within both a count and a byte budget. Records that
  * do not fit are returned as evictions; the input order is irrelevant. Times
  * are compared as parsed instants, not raw strings, so an offset-bearing ISO
- * value cannot sort ahead of a later UTC one. Ties put the incoming record
+ * value cannot sort ahead of a later UTC one. `preferred` records keep their
+ * slots ahead of the rest, which lets a caller evict unreadable rows before
+ * readable ones while both budgets still apply. Ties put the incoming record
  * first when the caller marks it, so a same-millisecond save is not evicted
  * in favor of the record it replaces.
  */
@@ -21,8 +23,12 @@ export function planRetention<T extends RetainableRecord>(
   limit: number,
   maxBytes: number,
   incoming: (record: T) => boolean = () => false,
+  preferred: (record: T) => boolean = () => true,
 ): { keep: T[]; evict: T[] } {
   const sorted = [...records].sort((a, b) => {
+    const ap = preferred(a)
+    const bp = preferred(b)
+    if (ap !== bp) return ap ? -1 : 1
     const at = Date.parse(a.savedAt)
     const bt = Date.parse(b.savedAt)
     if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return bt - at

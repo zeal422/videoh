@@ -3,12 +3,13 @@
  *
  * Records are keyed by project id and hold a full serialized project, so a
  * recent project opens without a file picker. Budgets are global: 10 entries
- * and 200 MB. A corrupt record is skipped; one oversized record is skipped
- * instead of evicting every other project.
+ * and 200 MB. A corrupt payload is listed and refused on open, while a
+ * metadata-invalid row or oversized record is skipped without evicting the rest.
  *
- * Listing walks a cursor, validates each payload before offering it as
- * openable, and returns metadata only; the dialog reads one payload through
- * `readRecentProject` when it opens it. Retention also works from metadata.
+ * Listing walks a cursor and returns stored metadata without parsing payloads;
+ * the dialog reads one payload through `readRecentProject` when it opens it,
+ * which validates the payload and its project identity. Retention also works
+ * from metadata.
  */
 import { RECENT_PROJECTS_BYTES, RECENT_PROJECTS_LIMIT } from './constants'
 import { collectMediaHashes } from './media-cleanup-plan'
@@ -28,9 +29,12 @@ export interface RecentProjectSummary {
   updatedAt: string
   savedAt: string
   bytes: number
-  /** Stored payload-length stamp; `bytes` is always derived from the payload. */
-  jsonLength?: number
-  /** Content hashes the retained copy needs, so cleanup keeps its media. */
+  /**
+   * Cached content hashes for the retained copy. Listing copies them only when
+   * the cache is fully valid, so they may be empty for a readable legacy row.
+   * Cleanup must use `listRecentProjectMediaHashes`, which derives the set from
+   * the payload.
+   */
   mediaHashes: string[]
 }
 
@@ -65,7 +69,34 @@ function byteLength(text: string): number {
   return text.length
 }
 
-function parseRecentProject(raw: unknown): RecentProjectRecord | null {
+/**
+ * A cached hash list is usable only when it is dense and every entry is a
+ * valid hash. Copy and validate in one pass so a sparse hole reads as
+ * undefined and an invalid entry stops the copy.
+ */
+function cachedContentHashes(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null
+  const hashes: string[] = []
+  for (let index = 0; index < raw.length; index += 1) {
+    const value: unknown = raw[index]
+    if (!isValidContentHash(value)) return null
+    hashes.push(value)
+  }
+  return hashes
+}
+
+interface RecentProjectShape {
+  projectId: string
+  name: string
+  updatedAt: string
+  savedAt: string
+  json: string
+  storedBytes: unknown
+  cachedHashes: unknown
+}
+
+/** The metadata and payload fields both the listing and open parsers require. */
+function recentProjectShapeOf(raw: unknown): RecentProjectShape | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
   if (typeof record.projectId !== 'string' || record.projectId.trim() === '') return null
@@ -77,32 +108,79 @@ function parseRecentProject(raw: unknown): RecentProjectRecord | null {
     return null
   }
   if (typeof record.json !== 'string' || record.json.trim() === '') return null
-  let mediaHashes: string[]
-  if (Array.isArray(record.mediaHashes) && record.mediaHashes.every(isValidContentHash)) {
-    mediaHashes = [...record.mediaHashes]
-  } else {
-    // The cached list is metadata. A stale or invalid list must not make a
-    // readable payload unopenable or block cleanup; derive the set instead.
-    // A row written before the list existed takes this path too. A corrupt
-    // payload is still not offered as openable and is skipped by listing.
-    try {
-      mediaHashes = collectMediaHashes(parseSerializedDoc(record.json).doc)
-    } catch {
-      return null
-    }
-  }
-  // Both the byte count and its length stamp live in the row, so a stored size
-  // proves nothing. Derive the real UTF-8 size on every read, as the snapshot
-  // store does; this row may have been seeded or edited outside the write path.
-  const jsonLength = record.json.length
   return {
     projectId: record.projectId,
     name: record.name,
     updatedAt: record.updatedAt,
     savedAt: record.savedAt,
     json: record.json,
-    bytes: byteLength(record.json),
-    jsonLength,
+    storedBytes: record.bytes,
+    cachedHashes: record.mediaHashes,
+  }
+}
+
+/** Retention only needs validated metadata and the actual payload byte size. */
+function parseRecentProjectRetention(raw: unknown): RecentProjectSummary | null {
+  const shape = recentProjectShapeOf(raw)
+  if (!shape) return null
+  return {
+    projectId: shape.projectId,
+    name: shape.name,
+    updatedAt: shape.updatedAt,
+    savedAt: shape.savedAt,
+    bytes: byteLength(shape.json),
+    mediaHashes: cachedContentHashes(shape.cachedHashes) ?? [],
+  }
+}
+
+/** Parse the selected copy once for open, reusing its doc for hashes and identity. */
+function parseRecentProjectForOpen(raw: unknown): { record: RecentProjectRecord; doc: Doc } | null {
+  const shape = recentProjectShapeOf(raw)
+  if (!shape) return null
+  let doc: Doc
+  try {
+    doc = parseSerializedDoc(shape.json).doc
+  } catch {
+    return null
+  }
+  const cached = cachedContentHashes(shape.cachedHashes)
+  return {
+    record: {
+      projectId: shape.projectId,
+      name: shape.name,
+      updatedAt: shape.updatedAt,
+      savedAt: shape.savedAt,
+      json: shape.json,
+      bytes: byteLength(shape.json),
+      mediaHashes: cached ?? collectMediaHashes(doc),
+    },
+    doc,
+  }
+}
+
+/**
+ * Shape-only listing parse. The field checks mirror `parseRecentProject`, but
+ * the payload is not parsed: a row is listed from metadata and validated only
+ * when `readRecentProject` opens it. `bytes` is the stored display value when
+ * finite and non-negative, else derived; `mediaHashes` is copied only when the
+ * cached list is fully valid.
+ */
+function parseRecentProjectSummary(raw: unknown): RecentProjectSummary | null {
+  const shape = recentProjectShapeOf(raw)
+  if (!shape) return null
+  const bytes =
+    typeof shape.storedBytes === 'number' &&
+    Number.isFinite(shape.storedBytes) &&
+    shape.storedBytes >= 0
+      ? shape.storedBytes
+      : byteLength(shape.json)
+  const mediaHashes = cachedContentHashes(shape.cachedHashes) ?? []
+  return {
+    projectId: shape.projectId,
+    name: shape.name,
+    updatedAt: shape.updatedAt,
+    savedAt: shape.savedAt,
+    bytes,
     mediaHashes,
   }
 }
@@ -114,7 +192,6 @@ function summaryOf(record: RecentProjectRecord): RecentProjectSummary {
     updatedAt: record.updatedAt,
     savedAt: record.savedAt,
     bytes: record.bytes,
-    jsonLength: record.jsonLength,
     mediaHashes: record.mediaHashes,
   }
 }
@@ -168,7 +245,6 @@ export async function recordRecentProject(
     savedAt,
     json,
     bytes,
-    jsonLength: json.length,
     mediaHashes: collectMediaHashes(doc),
   }
   const database = await openDatabase()
@@ -183,8 +259,8 @@ export async function recordRecentProject(
         const cursor = request.result
         if (cursor) {
           try {
-            const parsed = parseRecentProject(cursor.value)
-            if (parsed) existing.push(summaryOf(parsed))
+            const parsed = parseRecentProjectRetention(cursor.value)
+            if (parsed) existing.push(parsed)
           } catch (error) {
             failure = error instanceof Error ? error : new Error(String(error))
             return
@@ -194,29 +270,85 @@ export async function recordRecentProject(
         }
         try {
           const previous = existing.find((candidate) => candidate.projectId === record.projectId)
-          // A slow older save can finish after a newer save. Its captured
-          // savedAt is earlier, so it must not replace the newer payload.
-          if (previous && Date.parse(previous.savedAt) > Date.parse(record.savedAt)) {
-            return
-          }
           const merged = [
             summaryOf(record),
             ...existing.filter((candidate) => candidate.projectId !== record.projectId),
           ]
-          const { keep, evict } = planRetention(
-            merged,
-            RECENT_PROJECTS_LIMIT,
-            RECENT_PROJECTS_BYTES,
-            (candidate) => candidate.projectId === record.projectId,
-          )
-          // A refused write must not commit evictions for a replacement that
-          // will not be stored. Check the incoming record first, then delete.
-          if (!keep.some((candidate) => candidate.projectId === record.projectId)) {
-            failure = new Error('The recent project list is full')
+          const incoming = (candidate: RecentProjectSummary) =>
+            candidate.projectId === record.projectId
+          const commit = (keep: RecentProjectSummary[], evict: RecentProjectSummary[]) => {
+            // A refused write must not commit evictions for a replacement that
+            // will not be stored. Check the incoming record first, then delete.
+            if (!keep.some((candidate) => candidate.projectId === record.projectId)) {
+              failure = new Error('The recent project list is full')
+              return
+            }
+            for (const candidate of evict) store.delete(candidate.projectId)
+            store.put(record)
+          }
+          const planAndStore = () => {
+            const first = planRetention(
+              merged,
+              RECENT_PROJECTS_LIMIT,
+              RECENT_PROJECTS_BYTES,
+              incoming,
+            )
+            if (first.evict.length === 0) {
+              commit(first.keep, first.evict)
+              return
+            }
+            // Eviction is the only time retention needs payload readability.
+            // Read one stored copy at a time, then prefer readable projects
+            // over unreadable rows while both budgets still apply.
+            const candidates = merged.filter(
+              (candidate) => candidate.projectId !== record.projectId,
+            )
+            const unreadable = new Set<string>()
+            const classify = (index: number) => {
+              if (index >= candidates.length) {
+                const plan = planRetention(
+                  merged,
+                  RECENT_PROJECTS_LIMIT,
+                  RECENT_PROJECTS_BYTES,
+                  incoming,
+                  (candidate) => !unreadable.has(candidate.projectId),
+                )
+                commit(plan.keep, plan.evict)
+                return
+              }
+              const candidate = candidates[index]!
+              const read = store.get(candidate.projectId)
+              read.onsuccess = () => {
+                if (
+                  recentProjectReference(read.result, candidate.projectId).status !== 'readable'
+                ) {
+                  unreadable.add(candidate.projectId)
+                }
+                classify(index + 1)
+              }
+              read.onerror = () => {
+                failure = read.error ?? new Error('Recent project storage failed')
+              }
+            }
+            classify(0)
+          }
+          // A slow older save can finish after a newer save. Its captured
+          // savedAt is earlier, so it must not replace a readable newer payload.
+          // A corrupt newer row is not worth keeping over this readable copy.
+          if (previous && Date.parse(previous.savedAt) > Date.parse(record.savedAt)) {
+            const read = store.get(record.projectId)
+            read.onsuccess = () => {
+              if (recentProjectReference(read.result, record.projectId).status === 'readable') {
+                return
+              }
+              planAndStore()
+            }
+            read.onerror = () => {
+              failure = read.error ?? new Error('Recent project storage failed')
+            }
             return
           }
-          for (const candidate of evict) store.delete(candidate.projectId)
-          store.put(record)
+          planAndStore()
         } catch (error) {
           failure = error instanceof Error ? error : new Error(String(error))
         }
@@ -236,7 +368,11 @@ export async function recordRecentProject(
   }
 }
 
-/** Every valid recent project's metadata, newest first. Corrupt rows are skipped. */
+/**
+ * Every metadata-valid recent project, newest first. The payload is not parsed
+ * here; a corrupt, future-version, or cross-project copy is listed and refused
+ * by `readRecentProject`, so Remove can recover the row.
+ */
 export async function listRecentProjects(): Promise<RecentProjectSummary[]> {
   const database = await openDatabase()
   try {
@@ -247,20 +383,8 @@ export async function listRecentProjects(): Promise<RecentProjectSummary[]> {
       request.onsuccess = () => {
         const cursor = request.result
         if (!cursor) return
-        const parsed = parseRecentProject(cursor.value)
-        if (parsed) {
-          // The dialog hands this JSON to the normal open path. A metadata-valid
-          // row with an unreadable payload, or one whose payload names another
-          // project, must not appear as openable.
-          try {
-            if (parseSerializedDoc(parsed.json).doc.project.id !== parsed.projectId) {
-              throw new Error('The recent project copy belongs to another project')
-            }
-            listed.push(summaryOf(parsed))
-          } catch {
-            // Skip an unreadable copy; the other rows stay usable.
-          }
-        }
+        const parsed = parseRecentProjectSummary(cursor.value)
+        if (parsed) listed.push(parsed)
         cursor.continue()
       }
       request.onerror = () => reject(request.error ?? new Error('Recent project storage failed'))
@@ -291,14 +415,14 @@ export async function readRecentProject(projectId: string): Promise<RecentProjec
       const request = transaction.objectStore(STORE_NAME).get(projectId)
       request.onsuccess = () => resolve(request.result)
       request.onerror = () =>
-        reject(transaction.error ?? new Error('Recent project storage failed'))
+        reject(request.error ?? transaction.error ?? new Error('Recent project storage failed'))
     })
-    const parsed = parseRecentProject(raw)
+    const parsed = parseRecentProjectForOpen(raw)
     if (!parsed) throw new Error('The recent project copy is unreadable')
-    if (parseSerializedDoc(parsed.json).doc.project.id !== parsed.projectId) {
+    if (parsed.doc.project.id !== parsed.record.projectId) {
       throw new Error('The recent project copy belongs to another project')
     }
-    return parsed
+    return parsed.record
   } finally {
     database.close()
   }
@@ -313,7 +437,7 @@ export async function listRecentProjectMediaHashes(projectId: string): Promise<s
       const request = transaction.objectStore(STORE_NAME).get(projectId)
       request.onsuccess = () => resolve(request.result)
       request.onerror = () =>
-        reject(transaction.error ?? new Error('Recent project storage failed'))
+        reject(request.error ?? transaction.error ?? new Error('Recent project storage failed'))
     })
     if (raw === undefined) return []
     const reference = recentProjectReference(raw, projectId)
@@ -348,7 +472,7 @@ export async function recentProjectReferenceStatus(
       const request = transaction.objectStore(STORE_NAME).get(projectId)
       request.onsuccess = () => resolve(request.result)
       request.onerror = () =>
-        reject(transaction.error ?? new Error('Recent project storage failed'))
+        reject(request.error ?? transaction.error ?? new Error('Recent project storage failed'))
     })
     return recentProjectReference(raw, projectId).status
   } finally {
@@ -389,7 +513,7 @@ export async function deleteUnreadableRecentProject(
         }
       }
       request.onerror = () =>
-        reject(transaction.error ?? new Error('Recent project storage failed'))
+        reject(request.error ?? transaction.error ?? new Error('Recent project storage failed'))
       transaction.oncomplete = () => resolve(result)
       transaction.onerror = () =>
         reject(transaction.error ?? new Error('Recent project storage failed'))

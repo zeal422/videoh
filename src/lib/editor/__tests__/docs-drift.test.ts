@@ -517,7 +517,7 @@ function checkCoverageScope(): string | null {
  * Lock its count, keys, module names, source lines, and reason prefix so a
  * coverage change cannot leave a stale register behind without a failure.
  */
-const RESIDUAL_REGISTER_COUNT = 132
+const RESIDUAL_REGISTER_COUNT = 145
 
 interface ResidualRow {
   file: string
@@ -625,6 +625,11 @@ describe('docs test-count claims match the real suite', () => {
   it('the suite is non-empty (the lock must not vacuously pass)', () => {
     expect(files.length).toBeGreaterThan(0)
     expect(total).toBeGreaterThan(0)
+  })
+
+  it('keeps the mock-reset policy the listing spy locks depend on', () => {
+    const config = readFileSync(join(ROOT, 'vitest.config.ts'), 'utf8')
+    expect(config).toMatch(/clearMocks:\s*true/)
   })
 
   it('every doc headline test count matches the suite', () => {

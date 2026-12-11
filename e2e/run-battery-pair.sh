@@ -423,7 +423,20 @@ if [ "$PAIR_TEST" = "1" ]; then
   [ -n "$PAIR_TEST_LEG_CMD" ] || { echo "pair: PAIR_TEST=1 needs PAIR_TEST_LEG_CMD" >&2; exit 9; }
   [ -f "$PAIR_TEST_LEG_CMD" ] || { echo "pair: stub leg not found: $PAIR_TEST_LEG_CMD" >&2; exit 9; }
 else
-  command -v agent-browser >/dev/null 2>&1 || { echo "pair: agent-browser is not on PATH" >&2; exit 9; }
+  # Bun installs global CLIs in $BUN_INSTALL/bin, usually ~/.bun/bin. Some
+  # shells and agent harnesses omit that directory from PATH, so resolve the
+  # driver here and pass it to both leg runners.
+  if ! command -v agent-browser >/dev/null 2>&1; then
+    if [ -n "${BUN_INSTALL:-}" ] && [ -x "$BUN_INSTALL/bin/agent-browser" ]; then
+      PATH="$BUN_INSTALL/bin:$PATH"
+    elif [ -x "$HOME/.bun/bin/agent-browser" ]; then
+      PATH="$HOME/.bun/bin:$PATH"
+    elif [ -x "$PWD/node_modules/.bin/agent-browser" ]; then
+      PATH="$PWD/node_modules/.bin:$PATH"
+    fi
+    export PATH
+  fi
+  command -v agent-browser >/dev/null 2>&1 || { echo "pair: agent-browser is not on PATH; install it with: bun add -g agent-browser" >&2; exit 9; }
   command -v curl >/dev/null 2>&1 || { echo "pair: curl is not on PATH" >&2; exit 9; }
   command -v bun >/dev/null 2>&1 || { echo "pair: bun is not on PATH" >&2; exit 9; }
   [ -f .next/standalone/server.js ] || { echo "pair: run bun run build first" >&2; exit 9; }
